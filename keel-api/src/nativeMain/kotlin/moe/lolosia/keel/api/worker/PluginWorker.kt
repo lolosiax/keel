@@ -1,6 +1,8 @@
 package moe.lolosia.keel.api.worker
 
 import kotlinx.cinterop.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -68,6 +70,9 @@ object PluginWorker {
     ): UInt {
         if (api == null || out == null) return KEEL_ERR_INVALID
         if (api.pointed.abi_version != KEEL_ABI_VERSION) return KEEL_ERR_UNSUPPORTED
+
+        // 本线程就是插件 Worker：先置标记，后续 WorkerOnly 判定与 onWorker 都依赖它
+        PluginThreads.markWorker()
 
         val pluginId = api.pointed.plugin_id
         PluginWorker.pluginId = pluginId
@@ -151,6 +156,8 @@ object PluginWorker {
     }
 
     internal fun disable() {
+        // 先让其它线程上的在途反向请求立即结束，再走生命周期；避免业务协程永久挂起
+        WorkerBroker.cancelAll()
         val instance = plugin
         instance?.onDisable()
         // 与 setup 对称：释放钩子在 onDisable 之后、本地表清空之前执行
@@ -233,6 +240,11 @@ private fun dispatchEventBody(e: KeelEvent) {
     when (kind) {
         KEEL_EVENT_SHUTDOWN.toInt() -> PluginWorker.disable()
 
+        KEEL_EVENT_COMPLETE.toInt() -> {
+            // 反向请求的回包：等待方可能在任意插件线程上；已超时 / 取消的直接丢弃
+            WorkerBroker.complete(e.correlation, e.status, payloadOf(e))
+        }
+
         KEEL_EVENT_COMMAND.toInt() -> when (e.subject) {
             KEEL_SUBJECT_PING.toULong() -> replyComplete(e, KEEL_OK.toInt())
             KEEL_SUBJECT_TIMER.toULong() -> WorkerScheduler.tick()
@@ -311,39 +323,57 @@ private fun replyComplete(request: KeelEvent, status: Int) {
         out.correlation = request.correlation
         out.subject = request.subject
         out.status = status
-        keel_queue_push(inbox, out.ptr, 0u)
+        if (keel_queue_push(inbox, out.ptr, HOST_PUSH_TIMEOUT_MS) != KEEL_OK) {
+            Log.warn("COMPLETE 回包未能投递（subject=${request.subject}）", tag = "HostLink")
+        }
     }
 }
 
-/** 处理 Host 转来的 HTTP 请求：解码快照 → 查路由表 → 回一次性响应。 */
+/**
+ * 处理 Host 转来的 HTTP 请求：复制载荷后立刻回事件循环，业务在 [WorkerScope]（compute）上跑。
+ *
+ * Worker 只做一次字节复制与 `launch`，不再 `runBlocking`；因此 1k 并发请求不会在
+ * 单线程上串行执行，也不会把事件泵卡住。回包从 compute 线程直接投递 Host 收件箱
+ * （C 队列线程安全），不要求回到 Worker。
+ *
+ * release 构建里挂起后取 `Json` 伴生对象会得到 null，所以在 Worker 上一开始就抓一份实例，
+ * 协程里只用这个局部值。
+ */
 private fun handleHttp(event: KeelEvent) {
-    val bytes = if (event.payload_size > 0u) {
-        event.payload?.reinterpret<ByteVar>()?.readBytes(event.payload_size.toInt())
-    } else {
-        null
-    }
-    val request = bytes?.let {
-        try {
-            Json.decodeFromString<HttpRouteRequest>(it.decodeToString())
+    val bytes = payloadOf(event)
+    val correlation = event.correlation
+    val subject = event.subject
+    val json = Json
+
+    WorkerScope.launch {
+        val request = try {
+            json.decodeFromString<HttpRouteRequest>(bytes.decodeToString())
         } catch (e: Throwable) {
             Log.error("HTTP 请求载荷无法解码", cause = e)
-            null
+            replyHttp(
+                json,
+                correlation,
+                subject,
+                PluginRoutes.toWire(HttpResponse(status = 400, body = ResponseBody.Text("bad request"))),
+            )
+            return@launch
         }
-    }
-    if (request == null) {
-        val wire = HttpRouteResponse(status = 400, body = "bad request".encodeToByteArray())
-        replyCompleteWithPayload(event, Json.encodeToString(wire).encodeToByteArray())
-        return
-    }
 
-    // 业务异常自带 HTTP 状态码：在这里就地转成响应，不能让它走错误信封被统一当成 500
-    val response = try {
-        runBlocking {
-            val plugin = PluginWorker.pluginContext
-                ?: return@runBlocking HttpResponse(
-                    status = 503,
-                    body = ResponseBody.Text("plugin context is not ready"),
-                )
+        val plugin = PluginWorker.pluginContext
+        if (plugin == null) {
+            replyHttp(
+                json,
+                correlation,
+                subject,
+                PluginRoutes.toWire(
+                    HttpResponse(status = 503, body = ResponseBody.Text("plugin context is not ready")),
+                ),
+            )
+            return@launch
+        }
+
+        // 业务异常自带 HTTP 状态码：在这里就地转成响应，不能让它走错误信封被统一当成 500
+        val response = try {
             PluginRoutes.dispatch(
                 plugin = plugin,
                 routeId = request.routeId,
@@ -351,12 +381,25 @@ private fun handleHttp(event: KeelEvent) {
                 pathParameters = request.pathParameters,
                 user = request.user,
             )
+        } catch (e: ApiException) {
+            apiErrorResponse(e)
+        } catch (e: CancellationException) {
+            // 停用：scope 已经取消，不再制造回包
+            throw e
+        } catch (e: Throwable) {
+            Log.error("HTTP 处理失败（route=${request.routeId}）", cause = e)
+            HttpResponse(
+                status = 500,
+                body = ResponseBody.Text(e.message ?: "plugin error"),
+            )
         }
-    } catch (e: ApiException) {
-        apiErrorResponse(e)
+        replyHttp(json, correlation, subject, PluginRoutes.toWire(response))
     }
-    val wire = PluginRoutes.toWire(response)
-    replyCompleteWithPayload(event, Json.encodeToString(wire).encodeToByteArray())
+}
+
+/** 把一次 HTTP 响应编码成 COMPLETE 回包。 */
+private fun replyHttp(json: Json, correlation: ULong, subject: ULong, wire: HttpRouteResponse) {
+    replyCompleteWithPayload(subject, correlation, json.encodeToString(wire).encodeToByteArray())
 }
 
 /** `ApiException` → 与 Host 一致的 `{data,code,msg}` 信封，状态码取自异常。 */
@@ -415,7 +458,15 @@ private fun payloadOf(event: KeelEvent): ByteArray =
         ByteArray(0)
     }
 
-/** 向 Host 投一条无待答请求的事件（服务声明等）。 */
+/**
+ * 投递到 Host 收件箱的等待上限。
+ *
+ * Host 收件箱有界；满了就等，让背压回到插件，而不是静默丢事件。
+ * 日志走 [NativePluginLogger] 自己的 0 超时路径（日志可丢）。
+ */
+private const val HOST_PUSH_TIMEOUT_MS = 2000u
+
+/** 向 Host 投一条事件（服务声明、反向请求、通知等）。 */
 internal fun sendToHost(subject: ULong, payload: ByteArray, correlation: ULong = 0uL) {
     val inbox = PluginWorker.hostInbox ?: return
     val buffer = if (payload.isEmpty()) {
@@ -439,8 +490,9 @@ internal fun sendToHost(subject: ULong, payload: ByteArray, correlation: ULong =
         if (buffer != null) {
             keel_event_set_default_release(out.ptr)
         }
-        if (keel_queue_push(inbox, out.ptr, 0u) != KEEL_OK && buffer != null) {
-            keel_event_release_default(null, out.ptr)
+        if (keel_queue_push(inbox, out.ptr, HOST_PUSH_TIMEOUT_MS) != KEEL_OK) {
+            if (buffer != null) keel_event_release_default(null, out.ptr)
+            Log.warn("发往 Host 的事件未能投递（subject=$subject）", tag = "HostLink")
         }
     }
 }
@@ -448,6 +500,16 @@ internal fun sendToHost(subject: ULong, payload: ByteArray, correlation: ULong =
 /** 回一条带载荷的 COMPLETE；载荷用本二进制的 CRT 分配。 */
 internal fun replyCompleteWithPayload(
     request: KeelEvent,
+    payload: ByteArray,
+    status: Int = KEEL_OK.toInt(),
+) {
+    replyCompleteWithPayload(request.subject, request.correlation, payload, status)
+}
+
+/** 按 subject / correlation 回 COMPLETE；供异步路径在 Worker 之外使用。 */
+internal fun replyCompleteWithPayload(
+    subject: ULong,
+    correlation: ULong,
     payload: ByteArray,
     status: Int = KEEL_OK.toInt(),
 ) {
@@ -466,16 +528,17 @@ internal fun replyCompleteWithPayload(
         out.kind = KEEL_EVENT_COMPLETE.toUShort()
         out.source = PluginWorker.pluginId
         out.target = 0uL
-        out.correlation = request.correlation
-        out.subject = request.subject
+        out.correlation = correlation
+        out.subject = subject
         out.status = status
         out.payload = buffer
         out.payload_size = payload.size.toUInt()
         if (buffer != null) {
             keel_event_set_default_release(out.ptr)
         }
-        if (keel_queue_push(inbox, out.ptr, 0u) != KEEL_OK && buffer != null) {
-            keel_event_release_default(null, out.ptr)
+        if (keel_queue_push(inbox, out.ptr, HOST_PUSH_TIMEOUT_MS) != KEEL_OK) {
+            if (buffer != null) keel_event_release_default(null, out.ptr)
+            Log.warn("COMPLETE 回包未能投递（subject=$subject）", tag = "HostLink")
         }
     }
 }

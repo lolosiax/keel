@@ -120,4 +120,19 @@ static inline uint64_t keel_now_ms(void) {
 #endif
 }
 
+/*
+ * 单调时钟，微秒；只用于队列等待时间统计。
+ *
+ * Windows 只有毫秒精度（GetTickCount64），统计值是粗粒度但足够判断水位与趋势。
+ */
+static inline uint64_t keel_now_us(void) {
+#ifdef _WIN32
+    return (uint64_t)GetTickCount64() * 1000ull;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)(ts.tv_nsec / 1000);
+#endif
+}
+
 #endif /* KEEL_PLATFORM_H */

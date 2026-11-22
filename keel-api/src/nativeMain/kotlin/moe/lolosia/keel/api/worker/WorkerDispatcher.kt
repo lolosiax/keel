@@ -29,7 +29,7 @@ internal object WorkerDispatcher : CoroutineDispatcher(), Delay {
         timeMillis: Long,
         continuation: CancellableContinuation<Unit>,
     ) {
-        val handle = WorkerScheduler.schedule(timeMillis.coerceAtLeast(0)) {
+        val handle = WorkerScheduler.scheduleOnWorker(timeMillis.coerceAtLeast(0)) {
             continuation.resume(Unit, null)
         }
         continuation.invokeOnCancellation { handle.cancel() }
@@ -40,7 +40,7 @@ internal object WorkerDispatcher : CoroutineDispatcher(), Delay {
         block: Runnable,
         context: CoroutineContext,
     ): DisposableHandle {
-        val handle = WorkerScheduler.schedule(timeMillis.coerceAtLeast(0)) { block.run() }
+        val handle = WorkerScheduler.scheduleOnWorker(timeMillis.coerceAtLeast(0)) { block.run() }
         return DisposableHandle { handle.cancel() }
     }
 }

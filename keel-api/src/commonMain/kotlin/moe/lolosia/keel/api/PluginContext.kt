@@ -24,7 +24,8 @@ interface PluginContext {
     /**
      * 插件 → Host 的通道：单向通知与带 correlation 的反向请求。
      *
-     * 反向请求只能在 Worker 线程调用；等待期间会继续分发其它事件。
+     * 反向请求可以从任意插件线程调用：不在 Worker 上时经 broker 投递，
+     * 等待期间不会阻塞事件泵；同步签名在非 Worker 线程上会退化为阻塞等待。
      */
     val host: HostLink
 
@@ -53,7 +54,7 @@ interface PluginContext {
      * 跨插件访问用 `ctx.classpath.of("other")`，它只返回不透明引用，不暴露
      * 对方的 `.keel` 路径；插件卸载后旧引用读取会立即失效。
      *
-     * 读取经事件泵反向请求 Host，**只能在 Worker 线程调用**。
+     * 读取经事件泵反向请求 Host，可以从任意插件线程调用。
      */
     val classpath: Classpath
 
@@ -88,7 +89,8 @@ interface PluginContext {
      * - 条目不存在时抛 [IllegalArgumentException]。
      *
      * 用于 `LoadLibrary` / WebView 这类需要真实文件的场景；小文本资源优先用
-     * [classpath]。实现是反向请求，**只能在 Worker 线程调用**；拿到的路径可以
+     * [classpath]。实现是反向请求；在非 Worker 线程调用会告警并跳回 Worker 执行
+     * （`ctx.onWorker { ctx.materialize(...) }` 是显式写法）。拿到的路径可以
      * 交给其它线程使用，但下次加载后旧路径会指向旧目录。
      */
     fun materialize(path: String): String
@@ -104,8 +106,16 @@ interface PluginContext {
     val scheduler: Scheduler
 
     /**
-     * 绑定在插件 Worker 调度器上的作用域：协程只在本线程执行，
-     * 不要在别的线程恢复，也不要跨运行时传递 continuation。
+     * 插件可用的调度器目录（`worker` / `compute` / `io`）。
+     *
+     * 阻塞调用一律放进 `dispatchers.io`；CPU 任务放 `compute`。
+     */
+    val dispatchers: KeelDispatchers
+
+    /**
+     * 插件级协程作用域：默认跑在 `dispatchers.compute` 上，支持并行 HTTP 处理。
+     *
+     * 停用时会被整体取消；需要 Worker 线程亲和的操作显式用 `ctx.onWorker { }`。
      */
     val scope: CoroutineScope
 }

@@ -1,6 +1,8 @@
 package moe.lolosia.keel.api.worker
 
+import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.runBlocking
 import moe.lolosia.keel.api.*
 import moe.lolosia.keel.api.callback.*
 import moe.lolosia.keel.api.config.*
@@ -14,7 +16,7 @@ import moe.lolosia.keel.classpath.*
  * 插件上下文的最小实现。
  *
  * 资源相关能力（[cacheDir] / [materialize] / [classpath]）经反向请求交给 Host；
- * 其余尚未接入的能力访问时会直接报错。
+ * 调度器目录见 [dispatchers]；其余尚未接入的能力访问时会直接报错。
  */
 internal class PluginContextImpl(
     override val metadata: PluginMetadata,
@@ -35,9 +37,34 @@ internal class PluginContextImpl(
     override val classpath: Classpath by lazy { PluginClasspath() }
     override val routes: Routes get() = PluginRoutes
     override val scheduler: Scheduler get() = WorkerScheduler
+    override val dispatchers: KeelDispatchers get() = NativeDispatchers
     override val scope: CoroutineScope get() = WorkerScope
 
-    override fun materialize(path: String): String =
+    /** 非 Worker 线程调用 [materialize] 时只告警一次。 */
+    @Volatile
+    private var warnedMaterialize = false
+
+    /**
+     * 物化资源。
+     *
+     * 不在 Worker 上时先用 [onWorker] 跳回 Worker 再发反向请求；这是同步 API 的兜底，
+     * 高频路径应显式写成 `ctx.onWorker { ctx.materialize(...) }` 以便调用方自己决定调度。
+     */
+    override fun materialize(path: String): String {
+        if (!PluginThreads.isWorker()) {
+            if (!warnedMaterialize) {
+                warnedMaterialize = true
+                Log.warn(
+                    "materialize 在非 Worker 线程被调用；已跳回 Worker 执行，建议显式用 ctx.onWorker",
+                    tag = "Context",
+                )
+            }
+            return runBlocking { onWorker { materializeOnWorker(path) } }
+        }
+        return materializeOnWorker(path)
+    }
+
+    private fun materializeOnWorker(path: String): String =
         ServiceWire.decode(
             MaterializeReply.serializer(),
             host.request(

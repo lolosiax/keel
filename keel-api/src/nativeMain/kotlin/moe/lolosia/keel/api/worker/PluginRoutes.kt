@@ -7,14 +7,15 @@ import moe.lolosia.keel.abi.c.*
 import moe.lolosia.keel.api.Log
 import moe.lolosia.keel.api.PluginContext
 import moe.lolosia.keel.api.debug.Debug
+import moe.lolosia.keel.api.error.WrongThreadException
 import moe.lolosia.keel.api.web.*
 
 /**
  * 插件侧路由表。
  *
  * 两条来源：插件在 `onLoad` 里手写的路由、`keel-router-ksp` 生成的控制器路由；
- * 同 `routeId` 由 [register] 后写覆盖。只在 Worker 线程访问，启用完成后由
- * [publish] 把描述表与权限节点一起发给 Host。
+ * 同 `routeId` 由 [register] 后写覆盖。注册只在 Worker 线程进行（WorkerOnly），
+ * 启用完成后由 [publish] 把描述表与权限节点一起发给 Host；之后分发可以并发读取。
  */
 internal object PluginRoutes : Routes {
 
@@ -35,6 +36,12 @@ internal object PluginRoutes : Routes {
         descriptor: RouteDescriptor,
         handler: suspend (Context) -> HttpResponse,
     ) {
+        if (!PluginThreads.isWorker()) {
+            throw WrongThreadException(
+                "ctx.routes.register",
+                "路由只能在 Worker 线程注册；在协程里请用 ctx.onWorker { ctx.routes.register(...) }",
+            )
+        }
         entries.removeAll { it.descriptor.routeId == descriptor.routeId }
         entries += Entry(descriptor, handler)
     }
@@ -114,8 +121,10 @@ internal object PluginRoutes : Routes {
             event.payload = buffer
             event.payload_size = payload.size.toUInt()
             keel_event_set_default_release(event.ptr)
-            if (keel_queue_push(inbox, event.ptr, 0u) != KEEL_OK) {
+            // 路由表是控制面：满了等一会儿，不能静默丢，否则接口全 404
+            if (keel_queue_push(inbox, event.ptr, 2000u) != KEEL_OK) {
                 keel_event_release_default(null, event.ptr)
+                Log.warn("路由注册事件未能投递（subject=$subject）", tag = "Router")
             }
         }
     }

@@ -1,5 +1,6 @@
 package moe.lolosia.keel.api.worker
 
+import kotlin.concurrent.Volatile
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.*
 import moe.lolosia.keel.api.config.*
@@ -14,7 +15,8 @@ import moe.lolosia.keel.api.service.ServiceWire
  * - `save` 是空操作：Host 每次写入都已经落盘；
  * - `reload` 重新拉取整棵文档。
  *
- * 只能在 Worker 线程调用；等待期间会重入事件泵（与跨模块调用同一规则）。
+ * 可以从任意插件线程调用：`document` 是 volatile 引用，最坏情况是并发首次读取
+ * 各拉一次，结果相同；写入 / reload 的 Host 往返不持锁，不会串行化 HTTPS 请求。
  */
 internal class PluginConfig(
     private val link: HostLink,
@@ -27,6 +29,7 @@ internal class PluginConfig(
         encodeDefaults = true
     }
 
+    @Volatile
     private var document: JsonElement? = null
 
     override fun <T> read(serializer: KSerializer<T>, path: String): T {

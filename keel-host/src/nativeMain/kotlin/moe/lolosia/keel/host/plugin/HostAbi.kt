@@ -23,6 +23,54 @@ internal fun unregisterPluginInbox(pluginId: ULong) {
 internal fun pluginInbox(pluginId: ULong): CPointer<KeelQueue>? = pluginInboxes[pluginId]
 
 /**
+ * 队列统计快照。
+ *
+ * C 侧在队列互斥量内读取，因此 [count] / [peak] 与 push / pop 不会撕裂；
+ * [load] 是当前水位，[saturated] 是 HARD 档（≥85%）。
+ */
+internal class InboxStats(
+    val capacity: UInt,
+    val count: UInt,
+    val peak: UInt,
+    val enqueued: ULong,
+    val dequeued: ULong,
+    val rejected: ULong,
+    val waitMicros: ULong,
+) {
+    val load: Double get() = if (capacity == 0u) 0.0 else count.toDouble() / capacity.toDouble()
+
+    /** HARD 水位：新请求应被拒绝，只保留在途回包。 */
+    val saturated: Boolean get() = capacity != 0u && count.toULong() * 100uL >= capacity.toULong() * 85uL
+
+    /** HIGH 水位：正常投递但需要告警。 */
+    val high: Boolean get() = capacity != 0u && count.toULong() * 100uL >= capacity.toULong() * 50uL
+
+    override fun toString(): String =
+        "count=$count/$capacity peak=$peak enqueued=$enqueued dequeued=$dequeued " +
+            "rejected=$rejected wait=${waitMicros / 1000uL}ms"
+}
+
+private fun statsOf(queue: CPointer<KeelQueue>): InboxStats? = memScoped {
+    val stats = alloc<KeelQueueStats>()
+    if (keel_queue_stats(queue, stats.ptr) != KEEL_OK) return@memScoped null
+    InboxStats(
+        capacity = stats.capacity,
+        count = stats.count,
+        peak = stats.peak,
+        enqueued = stats.enqueued,
+        dequeued = stats.dequeued,
+        rejected = stats.rejected,
+        waitMicros = stats.wait_micros,
+    )
+}
+
+/** Host 收件箱（插件 → Host）的当前水位。 */
+internal fun hostInboxStats(): InboxStats? = statsOf(hostInbox)
+
+/** 某个插件的收件箱（Host → 插件）的当前水位；插件不在线时返回 null。 */
+internal fun pluginInboxStats(pluginId: ULong): InboxStats? = pluginInbox(pluginId)?.let(::statsOf)
+
+/**
  * 唤醒 Host 泵线程：投一条无载荷的 WAKE 事件，让阻塞中的 pop 立刻返回。
  *
  * 供 Ktor 等外部线程在提交请求后调用；事件本身不代表业务。
@@ -44,6 +92,9 @@ internal fun wakeHostPump() {
  *
  * 载荷由 Host 自己的 CRT 分配并挂上默认 release；队列拒收时在这里归还。
  *
+ * [timeoutMs] 是队列满时的等待上限：回包 / 控制面用较大的值，普通转发用小值，
+ * 0 表示不等待。默认由调用方按事件类别显式指定，避免「满了就静默丢」。
+ *
  * @return false 表示目标不在线，或队列已满 / 已关闭
  */
 internal fun pushToPlugin(
@@ -54,6 +105,7 @@ internal fun pushToPlugin(
     status: Int = KEEL_OK.toInt(),
     payload: ByteArray? = null,
     source: ULong = 0uL,
+    timeoutMs: UInt = 0u,
 ): Boolean {
     val inbox = pluginInbox(pluginId) ?: return false
 
@@ -77,7 +129,7 @@ internal fun pushToPlugin(
         if (buffer != null) {
             keel_event_set_default_release(event.ptr)
         }
-        keel_queue_push(inbox, event.ptr, 0u) == KEEL_OK
+        keel_queue_push(inbox, event.ptr, timeoutMs) == KEEL_OK
     }
 
     if (!pushed && buffer != null) {

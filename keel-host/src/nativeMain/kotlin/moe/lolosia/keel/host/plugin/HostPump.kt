@@ -40,6 +40,18 @@ private const val SERVICE_TIMEOUT_MS = 5000L
 /** 业务 subject 从 0x1000 开始；协议 subject 仍由各自的处理器消费。 */
 private const val BUSINESS_SUBJECT_MIN = 0x1000uL
 
+/** 外部线程提交请求的上限；满了就让提交方挂起（背压），不再无界堆积。 */
+private const val INCOMING_CAPACITY = 256
+
+/** 回包 / 控制面事件的投递等待：不能丢，等 Unblocked 的插件泵取走。 */
+private const val REPLY_PUSH_TIMEOUT_MS = 2000u
+
+/** 普通数据面转发的等待：短暂等待取走，超时告警而不是静默丢弃。 */
+private const val FORWARD_PUSH_TIMEOUT_MS = 200u
+
+/** 每插件在途 HTTP 许可；超过后在 Host 入口直接 503。 */
+internal const val MAX_INFLIGHT_HTTP = 64
+
 /**
  * 调试会话期间把等待上限放宽成 [Debug.debugTimeout]。
  *
@@ -97,14 +109,51 @@ internal object HostPump {
 
     private val clock = TimeSource.Monotonic.markNow()
 
-    /** 外部线程投进来的请求；只由泵线程取出。 */
-    private val incoming = Channel<HostRequest>(Channel.UNLIMITED)
+    /**
+     * 外部线程投进来的请求；只由泵线程取出。
+     *
+     * 固定容量：满时 [request] 的 `send` 会挂起调用方（Ktor 协程），
+     * 压力自然回到 HTTP 边缘，而不是在 Host 里无界堆积。
+     */
+    private val incoming = Channel<HostRequest>(INCOMING_CAPACITY)
 
     /** correlation → 在途请求；只在泵线程读写。 */
     private val pending = mutableMapOf<ULong, HostRequest>()
 
     /** Host 分配的 correlation → 插件间在途调用；只在泵线程读写。 */
     private val forwards = mutableMapOf<ULong, Forward>()
+
+    /** 每插件在途 HTTP 许可；跨线程访问，必须经 [admissionLock]。 */
+    private val admissionLock = keel_lock_create() ?: error("创建在途许可锁失败")
+    private val inflight = mutableMapOf<ULong, Int>()
+
+    /** 原子地占用一个在途名额；超过 [MAX_INFLIGHT_HTTP] 返回 false。 */
+    fun tryAdmit(pluginId: ULong): Boolean = withAdmissionLock {
+        val current = inflight[pluginId] ?: 0
+        if (current >= MAX_INFLIGHT_HTTP) return@withAdmissionLock false
+        inflight[pluginId] = current + 1
+        true
+    }
+
+    /** 归还一个在途名额。 */
+    fun releaseAdmission(pluginId: ULong) {
+        withAdmissionLock {
+            val current = inflight[pluginId] ?: return@withAdmissionLock
+            if (current <= 1) inflight.remove(pluginId) else inflight[pluginId] = current - 1
+        }
+    }
+
+    /** 当前在途数量（只读快照，用于告警 / 诊断）。 */
+    fun inflightOf(pluginId: ULong): Int = withAdmissionLock { inflight[pluginId] ?: 0 }
+
+    private inline fun <T> withAdmissionLock(block: () -> T): T {
+        keel_lock_acquire(admissionLock)
+        try {
+            return block()
+        } finally {
+            keel_lock_release(admissionLock)
+        }
+    }
 
     /** 非阻塞地取空当前收件箱。 */
     fun drain() {
@@ -147,10 +196,14 @@ internal object HostPump {
         // correlation 在这里先定下来：它要随 WAITING 快照一起给 IDE，用于跨 image 拼栈
         request.correlation = nextCorrelation()
         Debug.requestStart(request.correlation.toLong(), Log.site(), trace)
-        incoming.send(request)
-        // 泵线程可能正阻塞在 200ms 的 pop 里；投一条 WAKE 让它立刻处理新请求
-        wakeHostPump()
-        return withTimeoutOrNull(effectiveMs) { request.reply.await() }
+        // incoming 有界：满了就挂起提交方（Ktor 协程），而不是无限堆积。
+        // 提交与等待共用一个超时，避免两段各等一次把上游拖到两倍时长。
+        return withTimeoutOrNull(effectiveMs) {
+            incoming.send(request)
+            // 泵线程可能正阻塞在 200ms 的 pop 里；投一条 WAKE 让它立刻处理新请求
+            wakeHostPump()
+            request.reply.await()
+        }
     }
 
     /**
@@ -213,7 +266,14 @@ internal object HostPump {
             warnOnce("kind=$kind->$target", "目标插件不在线")
             return false
         }
-        return keel_queue_push(inbox, event, 0u) == KEEL_OK
+        val status = keel_queue_push(inbox, event, FORWARD_PUSH_TIMEOUT_MS)
+        if (status == KEEL_OK) return true
+        warnOnce(
+            "push-full->$target",
+            "目标插件收件箱拒绝事件（status=$status，${pluginInboxStats(target)}）；" +
+                "Host 不会静默丢弃，调用方会收到超时 / 失败",
+        )
+        return false
     }
 
     private fun warnOnce(key: String, reason: String) {
@@ -547,9 +607,10 @@ internal object HostPump {
             status = status,
             payload = payload,
             source = forward.providerId,
+            timeoutMs = REPLY_PUSH_TIMEOUT_MS,
         )
         if (!pushed) {
-            warnOnce("service-reply->${forward.callerId}", "调用方已离线，丢弃服务回包")
+            warnOnce("service-reply->${forward.callerId}", "调用方已离线或收件箱满，回包未能投递")
         }
     }
 
@@ -566,11 +627,10 @@ internal object HostPump {
                 chain = listOf(KeelErrorEntry(type = "ServiceUnavailableException", message = message)),
             )
         ).encodeToByteArray()
-        pushToPlugin(
-            pluginId = callerId,
-            kind = KEEL_EVENT_COMPLETE.toInt(),
-            subject = subject,
-            correlation = correlation,
+        sendReply(
+            callerId,
+            subject,
+            correlation,
             status = KEEL_ERR_FAILED.toInt(),
             payload = payload,
         )
@@ -619,13 +679,7 @@ internal object HostPump {
         if (oneWay) return
 
         if (result.isSuccess) {
-            pushToPlugin(
-                pluginId = event.source,
-                kind = KEEL_EVENT_COMPLETE.toInt(),
-                subject = event.subject,
-                correlation = event.correlation,
-                payload = result.getOrThrow(),
-            )
+            sendReply(event.source, event.subject, event.correlation, payload = result.getOrThrow())
             return
         }
 
@@ -641,14 +695,43 @@ internal object HostPump {
                 ),
             )
         ).encodeToByteArray()
-        pushToPlugin(
-            pluginId = event.source,
-            kind = KEEL_EVENT_COMPLETE.toInt(),
-            subject = event.subject,
-            correlation = event.correlation,
+        sendReply(
+            event.source,
+            event.subject,
+            event.correlation,
             status = KEEL_ERR_FAILED.toInt(),
             payload = payload,
         )
+    }
+
+    /**
+     * 回一条 COMPLETE。
+     *
+     * 回包不能静默丢：队列满时等 [REPLY_PUSH_TIMEOUT_MS]，仍失败就告警，
+     * 调用方会看到超时而不是「已成功」。
+     */
+    private fun sendReply(
+        pluginId: ULong,
+        subject: ULong,
+        correlation: ULong,
+        status: Int = KEEL_OK.toInt(),
+        payload: ByteArray? = null,
+    ) {
+        val pushed = pushToPlugin(
+            pluginId = pluginId,
+            kind = KEEL_EVENT_COMPLETE.toInt(),
+            subject = subject,
+            correlation = correlation,
+            status = status,
+            payload = payload,
+            timeoutMs = REPLY_PUSH_TIMEOUT_MS,
+        )
+        if (!pushed) {
+            warnOnce(
+                "reply->$pluginId",
+                "回包未能投递（subject=$subject，${pluginInboxStats(pluginId)}）",
+            )
+        }
     }
 
     /** 内置 subject 的实现；后续的 Storage 等加在这里。 */
@@ -880,14 +963,31 @@ internal object HostPump {
         request.correlation = correlation
         request.deadlineMs = nowMs() + request.timeoutMs
 
+        // HARD 水位：先不做无意义的投递与等待，直接让调用方快速失败（Host 回 503 / 504）。
+        // 控制面与在途回包不经过这里，仍然优先。
+        val stats = pluginInboxStats(request.pluginId)
+        if (stats != null && stats.saturated) {
+            warnOnce("hard->${request.pluginId}", "插件收件箱达到 HARD 水位（$stats），拒绝新请求")
+            request.reply.complete(null)
+            return
+        }
+        if (stats != null && stats.high) {
+            warnOnce("high->${request.pluginId}", "插件收件箱达到 HIGH 水位（$stats），新请求将排队")
+        }
+
         val pushed = pushToPlugin(
             pluginId = request.pluginId,
             kind = KEEL_EVENT_COMMAND.toInt(),
             subject = request.subject,
             correlation = correlation,
             payload = request.payload,
+            timeoutMs = FORWARD_PUSH_TIMEOUT_MS,
         )
         if (!pushed) {
+            warnOnce(
+                "start-failed->${request.pluginId}",
+                "请求未能投递（subject=${request.subject}，${pluginInboxStats(request.pluginId)}）",
+            )
             request.reply.complete(null)
             return
         }

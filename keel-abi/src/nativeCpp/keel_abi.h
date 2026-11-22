@@ -399,6 +399,35 @@ void keel_queue_destroy(KeelQueue *queue);
  */
 KeelStatus keel_queue_push(KeelQueue *queue, const KeelEvent *event, uint32_t timeout_ms);
 
+/* 不等待的入队：等价于 `keel_queue_push(queue, event, 0)`，供丢弃策略使用。 */
+KeelStatus keel_queue_try_push(KeelQueue *queue, const KeelEvent *event);
+
+/*
+ * 队列统计快照（只读）。
+ *
+ * 计数在队列互斥量内维护，因此快照与 push / pop 一定是一致的；
+ * `wait_micros` 是 push 在满队列上阻塞等待的累计时间。
+ * [size] 由调用方写 sizeof(KeelQueueStats)，用于版本兼容。
+ */
+typedef struct KeelQueueStats {
+    uint32_t size;
+    uint32_t capacity;
+    uint32_t count;
+    uint32_t peak;
+    uint64_t enqueued;
+    uint64_t dequeued;
+    uint64_t rejected;
+    uint64_t wait_micros;
+} KeelQueueStats;
+
+/*
+ * 取统计快照。
+ *
+ * @return KEEL_OK / KEEL_ERR_INVALID
+ */
+KeelStatus keel_queue_stats(KeelQueue *queue, KeelQueueStats *out);
+
+
 /*
  * 出队。
  *

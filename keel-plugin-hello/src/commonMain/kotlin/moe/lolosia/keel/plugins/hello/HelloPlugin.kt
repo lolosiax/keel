@@ -83,12 +83,12 @@ class HelloPlugin : Plugin {
         )
     }
 
-    /** 协程自检：`ctx.scope` 绑定在 Worker 线程上，`delay` 由插件定时器驱动。 */
+    /** 协程自检：`ctx.scope` 跑在 compute 上，`delay` 由插件级调度器驱动。 */
     private fun checkScope() {
         context.scope.launch {
-            Log.info("协程自检：启动")
+            Log.info("协程自检：启动（onWorker=${context.dispatchers.onWorkerThread}）")
             delay(60)
-            Log.info("协程自检：delay 后在 Worker 线程恢复")
+            Log.info("协程自检：delay 后恢复（onWorker=${context.dispatchers.onWorkerThread}）")
         }
     }
 

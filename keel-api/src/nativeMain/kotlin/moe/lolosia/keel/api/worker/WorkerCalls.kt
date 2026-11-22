@@ -1,9 +1,13 @@
 package moe.lolosia.keel.api.worker
 
+import kotlin.concurrent.Volatile
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeSource
 import kotlinx.cinterop.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import moe.lolosia.keel.abi.c.*
 import moe.lolosia.keel.api.Log
@@ -15,10 +19,11 @@ import moe.lolosia.keel.api.host.HostRequestException
 /** 反向请求的默认超时；与 `doc/basic-stack-design.md` 一致。 */
 private val HOST_TIMEOUT: Duration = 3000.milliseconds
 
-/** 插件自己的 correlation 源；插件之间互不共享。 */
-private var hostCounter = 0uL
-
 private val json = Json { ignoreUnknownKeys = true }
+
+/** 非 Worker 线程走同步 API 时只告警一次，避免高频路径刷屏。 */
+@Volatile
+private var warnedSyncOffWorker = false
 
 /**
  * 单向通知：投给 Host 后立即返回。
@@ -32,18 +37,83 @@ internal fun postToHost(subject: ULong, payload: ByteArray) {
 /**
  * 请求 Host 并等待同 correlation 的 COMPLETE。
  *
- * 等待期间在插件自己的收件箱上重入事件泵：回调、服务调用、定时器都不会被饿死。
- * 只能在 Worker 线程调用；其它线程进入会因为没有 inbox 或事件泵而失败。
+ * - Worker 线程：沿用「等待期间重入事件泵」的实现，启动期 / 生命周期里没有协程也能用；
+ * - 其它线程：经 [WorkerBroker] 投递并阻塞等待（同步 API 的兜底），
+ *   高频路径请改用异步 / `suspend` 版本。
  */
 internal fun callHost(
     subject: ULong,
     payload: ByteArray,
     timeout: Duration = HOST_TIMEOUT,
+): ByteArray =
+    if (PluginThreads.isWorker()) {
+        callHostOnWorker(subject, payload, timeout)
+    } else {
+        if (!warnedSyncOffWorker) {
+            warnedSyncOffWorker = true
+            Log.warn(
+                "在非 Worker 线程调用了同步 HostLink.request（subject=$subject）；" +
+                    "已用阻塞等待兜底，建议改用 ctx.onWorker { } 或异步 API",
+                tag = "HostLink",
+            )
+        }
+        runBlocking { callHostAsync(subject, payload, timeout) }
+    }
+
+/**
+ * 异步请求 Host：任意线程可调用，等待期间只挂起协程，不占用 Worker。
+ *
+ * 回包由 Worker 泵配对后经 [WorkerBroker] 完成，continuation 在调用方原来的调度器上恢复。
+ */
+internal suspend fun callHostAsync(
+    subject: ULong,
+    payload: ByteArray,
+    timeout: Duration = HOST_TIMEOUT,
+): ByteArray {
+    if (PluginWorker.inbox == null || PluginWorker.hostInbox == null) {
+        throw HostRequestException(subject.toLong(), "插件尚未启动，无法请求 Host")
+    }
+
+    val correlation = WorkerBroker.nextCorrelation()
+    val deferred = kotlinx.coroutines.CompletableDeferred<WorkerBroker.Reply>()
+    // 先登记再发送：回包不可能早于登记到达
+    WorkerBroker.register(correlation, deferred)
+    try {
+        sendToHost(subject, payload, correlation)
+    } catch (t: Throwable) {
+        WorkerBroker.discard(correlation)
+        throw t
+    }
+
+    val effectiveMs = Debug.debugTimeout(timeout).inWholeMilliseconds.coerceAtLeast(1)
+    val reply = try {
+        withTimeoutOrNull(effectiveMs) { deferred.await() }
+    } catch (e: CancellationException) {
+        WorkerBroker.discard(correlation)
+        throw e
+    }
+    if (reply == null) {
+        WorkerBroker.discard(correlation)
+        throw timeout(subject)
+    }
+    if (reply.status != KEEL_OK.toInt()) throw remoteFailure(subject, reply.payload)
+    return reply.payload
+}
+
+/**
+ * Worker 线程上的同步实现：在插件自己的收件箱上重入事件泵。
+ *
+ * 回调、服务调用、定时器都不会被饿死；[dispatchEvent] 同时负责完成其它线程的 broker 请求。
+ */
+private fun callHostOnWorker(
+    subject: ULong,
+    payload: ByteArray,
+    timeout: Duration,
 ): ByteArray {
     val inbox = PluginWorker.inbox
         ?: throw HostRequestException(subject.toLong(), "插件尚未启动，无法请求 Host")
 
-    val correlation = ++hostCounter
+    val correlation = WorkerBroker.nextCorrelation()
     sendToHost(subject, payload, correlation)
 
     val deadline = TimeSource.Monotonic.markNow() + Debug.debugTimeout(timeout)

@@ -332,13 +332,26 @@ internal object HostHttp {
         // 而不是泵唤醒后调度器留下的那一串无意义帧
         val callSite = Throwable()
 
-        val reply = HostPump.request(
-            match.pluginId,
-            KEEL_SUBJECT_HTTP.toULong(),
-            payload,
-            30_000,
-            trace,
-        )
+        // 准入：每插件在途上限。超过后立刻 503，不再读更多请求，也不把压力堆进插件。
+        if (!HostPump.tryAdmit(match.pluginId)) {
+            call.respondFailure(
+                HttpStatusCode.ServiceUnavailable,
+                "插件 ${PluginNames.of(match.pluginId)} 在途请求已达上限",
+            )
+            return
+        }
+
+        val reply = try {
+            HostPump.request(
+                match.pluginId,
+                KEEL_SUBJECT_HTTP.toULong(),
+                payload,
+                30_000,
+                trace,
+            )
+        } finally {
+            HostPump.releaseAdmission(match.pluginId)
+        }
         if (reply != null && reply.status != KEEL_OK.toInt()) {
             val error = remoteError(match.pluginId, reply, callSite)
             // 自己记录并返回 JSON，不再把异常抛给 Ktor（避免它再打一遍 Unhandled）

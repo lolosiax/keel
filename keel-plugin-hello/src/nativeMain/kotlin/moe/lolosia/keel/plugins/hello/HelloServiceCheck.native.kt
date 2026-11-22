@@ -4,6 +4,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.builtins.serializer
 import moe.lolosia.keel.api.Log
 import moe.lolosia.keel.api.PluginContext
+import moe.lolosia.keel.api.onWorker
 import moe.lolosia.keel.api.service.ServiceWire
 import moe.lolosia.keel.api.share.PublicApiBridge
 import moe.lolosia.keel.api.share.PublicApiKey
@@ -52,9 +53,10 @@ internal actual fun checkHelloService(context: PluginContext) {
         Log.info("服务自检（suspend）：${api.echo("service-check")}")
     }
 
-    // 等单例注册与权限目录发布后，再取一次聚合目录
+    // 等单例注册与权限目录发布后，再取一次聚合目录。
+    // 定时任务跑在 compute 上，同步的 HostLink 显式 hop 回 Worker，避免走阻塞兜底。
     context.scheduler.schedule(250) {
-        val nodes = context.host.permissionCatalog()
+        val nodes = runBlocking { context.onWorker { context.host.permissionCatalog() } }
         Log.info("权限目录自检：${nodes.size} 个节点 ${nodes.joinToString { it.node }}")
         context.host.invalidateAuthorization()
     }

@@ -1,8 +1,22 @@
 package moe.lolosia.keel.plugins.hello
 
+import kotlin.concurrent.atomics.AtomicInt
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.time.TimeSource
+import kotlinx.coroutines.delay
 import kotlinx.serialization.Serializable
 import moe.lolosia.keel.api.config.*
 import moe.lolosia.keel.api.web.*
+
+/** 探针计数器：HTTP handler 在 compute 上并发执行，只用于冒烟观察。 */
+@OptIn(ExperimentalAtomicApi::class)
+private val probeActive = AtomicInt(0)
+
+@OptIn(ExperimentalAtomicApi::class)
+private val probePeak = AtomicInt(0)
+
+@OptIn(ExperimentalAtomicApi::class)
+private val probeCompleted = AtomicInt(0)
 
 /**
  * 注解式路由的最小示例。
@@ -24,6 +38,23 @@ object HelloController {
     /** `@Body` 的入参类型。 */
     @Serializable
     data class Echo(val text: String)
+
+    /**
+     * 并发探针的返回体。
+     *
+     * [onWorkerThread] 固定为 false 说明 HTTP handler 已经跑在 compute 上；
+     * [peak] 用来观察 1k 并发时是否真的并行。
+     */
+    @Serializable
+    data class Probe(
+        val echo: String?,
+        val onWorkerThread: Boolean,
+        val active: Int,
+        val peak: Int,
+        val completed: Int,
+        val elapsedMs: Long,
+        val hostValue: String? = null,
+    )
 
     /** `GET /api/hello/greeting?name=...`：带权限声明，供 Host 聚合权限节点。 */
     @GET("/greeting")
@@ -87,6 +118,70 @@ object HelloController {
             "context-bridge",
             ctx.userId(),
             "handle=${directory.handleOf(ctx)} components=${componentIds.joinToString(",")} path=$path",
+        )
+    }
+
+    /**
+     * `GET /api/hello/probe?ms=&echo=&host=`：并发 / 调度器 / broker 探针。
+     *
+     * - `ms` 延时多少毫秒（0..30000），用来制造慢请求；
+     * - `echo` 原样回显，便于核对响应与请求的配对；
+     * - `host=true` 时在 handler 内读一次 Host 配置，验证 `ctx.*` 从 compute 线程走 broker。
+     *
+     * 返回里的 `onWorkerThread` 应为 false、`peak` 应大于 1，否则说明入口仍然是串行的。
+     */
+    @GET("/probe")
+    @OptIn(ExperimentalAtomicApi::class)
+    suspend fun probe(
+        ctx: Context,
+        @Query("ms") ms: Int?,
+        @Query("echo") echo: String?,
+        @Query("host") host: Boolean?,
+    ): Probe {
+        val delayMs = (ms ?: 0).coerceIn(0, 30_000)
+        val start = TimeSource.Monotonic.markNow()
+        val active = probeActive.addAndFetch(1)
+        if (active > probePeak.load()) probePeak.store(active)
+        try {
+            if (delayMs > 0) delay(delayMs.toLong())
+            // 主线配置里不一定有 server.name；探针只关心「从 compute 线程能走通 broker」
+            val hostValue = if (host == true) {
+                runCatching { ctx.server.config.read<String>("server.name") }.getOrNull()
+            } else {
+                null
+            }
+            return Probe(
+                echo = echo,
+                onWorkerThread = ctx.plugin.dispatchers.onWorkerThread,
+                active = probeActive.load(),
+                peak = probePeak.load(),
+                completed = probeCompleted.load(),
+                elapsedMs = start.elapsedNow().inWholeMilliseconds,
+                hostValue = hostValue,
+            )
+        } finally {
+            probeActive.addAndFetch(-1)
+            probeCompleted.addAndFetch(1)
+        }
+    }
+
+    /**
+     * `GET /api/hello/worker-only`：验证 WorkerOnly 边界。
+     *
+     * HTTP handler 已经在 compute 上，直接注册路由必须抛 `WrongThreadException`；
+     * 业务代码收到该异常时应在协程里用 `ctx.onWorker { ctx.routes.register(...) }`。
+     */
+    @GET("/worker-only")
+    suspend fun workerOnly(ctx: Context): Greeting {
+        val error = runCatching {
+            ctx.plugin.routes.register(
+                RouteDescriptor(method = "GET", path = "/api/hello/never", routeId = "hello.never"),
+            ) { HttpResponse(status = 204, body = ResponseBody.Empty) }
+        }.exceptionOrNull()
+        return Greeting(
+            "worker-only",
+            ctx.userId(),
+            "rejected=${error != null} message=${error?.message}",
         )
     }
 }
