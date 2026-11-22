@@ -476,6 +476,7 @@ git sparse-checkout set keel-api keel-host keel-launcher doc
 | [doc/public-api-design.md](doc/public-api-design.md) | **`@PublicApi` 讨论稿**：impl + api 两模块下从注解生成 api 工件、跨插件继承的声明方基类影子（`super` / 裸字段 / override 集合）、`create` + `initialization` 远程构造、任何人可 `destroy` 与 Host 句柄表 |
 | [doc/contract-first-public-api.md](doc/contract-first-public-api.md) | **contract-first `@PublicApi`**：`keel.api.mode`（`MIRROR` / `CONTRACT_FIRST`）、Context 组件化、`@LocalMember`、跨界共享对象与释放语义 |
 | [doc/database-orm-plan.md](doc/database-orm-plan.md) | **数据库与 ORM 计划**：能力包 ABI、SQLite 先行 / MariaDB 后补、`keel-orm` 与 KSP 生成物位置、分阶段验收 |
+| [doc/production-runtime-design.md](doc/production-runtime-design.md) | **生产级运行时设计**：事件泵水位 / 弹性 / 背压、流式传输与 SSE、中间件注入点（含 Lua / JS）、ORM 联查、EventBus `@Subscribe`、DI、WebSocket |
 | [doc/config-design.md](doc/config-design.md) | **配置读写**：YAML + 注释保留、分层覆盖、插件配置隔离、原子落盘与变更通知 |
 | [doc/web-design.md](doc/web-design.md) | **Web 路由**：Host 单端口、插件路由注册、Context 快照、流式响应、中间件与鉴权 |
 | [doc/authz-design.md](doc/authz-design.md) | **权限边界**：core 只留 `@Permission` / `Authorizer` SPI，RBAC 默认实现归 `keel-plugin-basic-rbac`（可替换），fail closed |
