@@ -32,6 +32,7 @@ import moe.lolosia.keel.host.console.HostConsole
 import moe.lolosia.keel.host.route.HostPermissionCatalog
 import moe.lolosia.keel.host.route.HostRoutes
 import moe.lolosia.keel.host.shared.HostShared
+import moe.lolosia.keel.host.sse.HostSse
 import moe.lolosia.keel.host.storage.HostStorage
 
 /** 插件间调用的 Host 侧兜底超时；调用方自己的 3s 超时通常先到。 */
@@ -891,6 +892,20 @@ internal object HostPump {
                 // 与真实 stdin 完全同构：一行一条，空行直接丢弃
                 val line = payload?.decodeToString().orEmpty().trimEnd('\r', '\n')
                 if (line.isNotEmpty()) HostConsole.inject(line)
+                ByteArray(0)
+            }
+
+            HostSubjects.SSE_BROADCAST -> {
+                val request = decodePayload(SseBroadcastRequest.serializer(), payload, "SSE 广播")
+                // 授权判定可能反向请求授权插件，必须离开泵线程，否则会自己等自己
+                HostSse.broadcastAsync(
+                    event = request.event,
+                    data = request.data,
+                    toUserId = request.userId,
+                ) { userId ->
+                    val permission = request.permission
+                    permission == null || HostAuth.authorize(userId, listOf(permission))
+                }
                 ByteArray(0)
             }
 

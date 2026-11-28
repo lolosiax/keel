@@ -57,4 +57,31 @@ interface HostLink {
             ),
         )
     }
+
+    /**
+     * 向已登录用户的 SSE 连接广播一个事件。
+     *
+     * @param data 已经序列化好的 JSON 文本，原样写进 `data:` 行
+     * @param permission 非空时只推给拥有该权限节点的用户
+     * @param userId 非空时只推给该用户（插件自己负责确认调用者身份）
+     */
+    fun broadcastSse(
+        event: String,
+        data: String? = null,
+        permission: String? = null,
+        userId: String? = null,
+    ) {
+        post(
+            HostSubjects.SSE_BROADCAST,
+            ServiceWire.encode(
+                serializer<SseBroadcastRequest>(),
+                SseBroadcastRequest(
+                    event = event,
+                    data = data,
+                    permission = permission,
+                    userId = userId,
+                ),
+            ),
+        )
+    }
 }

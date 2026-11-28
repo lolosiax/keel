@@ -83,4 +83,7 @@ object HostSubjects {
      * Host → 提供者复用同一个 subject，载荷是 [SharedCreateCommand]。
      */
     const val PUBLIC_API_CREATE: Long = 0x1017L
+
+    /** 通知：向已登录用户的 SSE 连接广播；载荷见 [SseBroadcastRequest]。 */
+    const val SSE_BROADCAST: Long = 0x1019L
 }

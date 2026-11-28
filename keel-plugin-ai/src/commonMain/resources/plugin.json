@@ -1,0 +1,19 @@
+{
+  "id": "ai",
+  "name": "AI",
+  "logTag": "AI",
+  "color": "#8B5CF6",
+  "version": "0.1.0",
+  "abiVersion": 1,
+  "entry": "keel_plugin_worker_main",
+  "provides": ["ai"],
+  "lib": {
+    "mingwX64": "lib/mingwX64/keel_plugin_ai.dll",
+    "linuxArm64": "lib/linuxArm64/libkeel_plugin_ai.so",
+    "linuxX64": "lib/linuxX64/libkeel_plugin_ai.so"
+  },
+  "resources": "resources/",
+  "requires": ["database"],
+  "authors": ["lolosia"],
+  "description": "通用文本对话（OpenAI 兼容协议）与 Token 用量台账"
+}

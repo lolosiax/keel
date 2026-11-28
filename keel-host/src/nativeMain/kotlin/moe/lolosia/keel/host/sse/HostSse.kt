@@ -1,5 +1,9 @@
 package moe.lolosia.keel.host.sse
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import moe.lolosia.keel.api.Log
@@ -21,6 +25,9 @@ internal object HostSse {
 
     private val lock = Mutex()
     private val entries = mutableMapOf<String, Entry>()
+
+    /** 异步广播用的后台调度器；广播与 HTTP 请求互不阻塞。 */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     /** 同一进程内的自增序号，配合时间戳即可保证标识唯一（不需要加密随机数）。 */
     private var sequence: Long = 0
@@ -59,17 +66,45 @@ internal object HostSse {
     /**
      * 向已绑定用户的连接广播一个事件。
      *
-     * 未绑定用户的连接（登录页那种匿名连接）一律不推；同一用户只判定一次，
-     * [allow] 抛异常按「不放行」处理。队列满或连接已关闭时静默丢帧，不反压调用方。
+     * 未绑定用户的连接（登录页那种匿名连接）一律不推；[toUserId] 非空时只推给该用户，
+     * 同一用户只判定一次权限，[allow] 抛异常按「不放行」处理。
+     * 队列满或连接已关闭时静默丢帧，不反压调用方。
      */
-    suspend fun broadcast(event: String, data: String? = null, allow: (String) -> Boolean = { true }) {
+    suspend fun broadcast(
+        event: String,
+        data: String? = null,
+        toUserId: String? = null,
+        allow: suspend (String) -> Boolean = { true },
+    ) {
         val targets = lock.withLock {
-            entries.values.mapNotNull { entry -> entry.userId?.let { it to entry.source } }
+            entries.values.mapNotNull { entry ->
+                val userId = entry.userId ?: return@mapNotNull null
+                if (toUserId != null && userId != toUserId) return@mapNotNull null
+                userId to entry.source
+            }
         }
         val decided = mutableMapOf<String, Boolean>()
         for ((userId, source) in targets) {
             val allowed = decided.getOrPut(userId) { runCatching { allow(userId) }.getOrDefault(false) }
             if (allowed) source.send(event, data)
+        }
+    }
+
+    /**
+     * 异步广播；供事件泵线程调用。
+     *
+     * 权限判定可能反向请求授权插件（`HostPump.request`），不能占用泵线程同步等待，
+     * 所以这里换到后台调度器执行，失败只记日志（at-most-once）。
+     */
+    fun broadcastAsync(
+        event: String,
+        data: String?,
+        toUserId: String?,
+        allow: suspend (String) -> Boolean,
+    ) {
+        scope.launch {
+            runCatching { broadcast(event, data, toUserId, allow) }
+                .onFailure { Log.warn("SSE 广播失败：${it.message}", tag = "SSE") }
         }
     }
 
