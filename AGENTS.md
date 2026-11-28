@@ -308,6 +308,9 @@ gradlew -p keel-thirdparty publishTpSqliteMingwX64PublicationToMavenLocal "-Pkee
   Host 用 `SHARED_STREAM_PULL` / `SHARED_STREAM_CLOSE` 在 `(handle, stream)` 上转发。
   `Flow<ByteArray>` 走原始字节，泛型按批 CBOR；`Flow` 只能作返回值，不能作参数或嵌套。
   见 [public-api-design.md](doc/public-api-design.md) §8.4。
+- **超时**：当前插件侧 `callHostAsync` 默认 3s、Host 转发 `SHARED_CALL` 默认 5s；
+  目标改为链路心跳 + RST（不设框架级总超时），业务时长用自己的 `withTimeout` 决定。
+  长任务 / AI 用 Job + Progress Flow，见 [public-api-design.md](doc/public-api-design.md) §8.5。
 - 热路径载荷用 Protobuf / CBOR；结构体只在共享头文件里定义，通过指针传，Kotlin 侧不手写布局。
 - 新增 API 时先问三个问题：
   1. 是否需要在两个运行时之间传？需要 → 只留 blittable 面，或改成「句柄 + 事件」。
@@ -519,6 +522,7 @@ git sparse-checkout set keel-api keel-host keel-launcher doc
 | [doc/web-design.md](doc/web-design.md) | **Web 路由**：Host 单端口、插件路由注册、Context 快照、流式响应、中间件与鉴权 |
 | [doc/authz-design.md](doc/authz-design.md) | **权限边界**：core 只留 `@Permission` / `Authorizer` SPI，RBAC 默认实现归 `keel-plugin-basic-rbac`（可替换），fail closed |
 | [doc/basic-stack-design.md](doc/basic-stack-design.md) | **基础栈**：`keel-database-api` 是插件侧查库 klib（ABI + 门面），`keel-database-mariadb` 是 `kind: capability` 驱动包，Host 加载器在 `keel-host`；`keel-plugin-basic-rbac` / `keel-plugin-basic-biz` 的边界、RBAC 与 biz 的交叉裁决、Host 认证/授权强制点与分阶段落地 |
+| [doc/image-design.md](doc/image-design.md) | **图像能力**：`keel-image` 独立库（codec 静态链进 klib）、`keel-plugin-image` 服务插件（`@PublicApi` 契约、内容寻址缓存、`Flow<ByteArray>` 像素）、构建/许可/验证计划 |
 | [doc/capability-design.md](doc/capability-design.md) | **能力插件**：接口在 core、实现按需安装、稳定 C ABI、可卸载；首个示例 Lua 中间件引擎 |
 | [doc/classpath-design.md](doc/classpath-design.md) | **Classpath 与 `.keel`**：资源命名空间、zip / 目录读取、插件包、注册表与卸载语义 |
 | [doc/log-design.md](doc/log-design.md) | **日志归档与订阅**：环形缓冲与容量核算、文本 / 结构化两种视图、插件 Flow 订阅与背压、控制台 / 桌面应用切换 |

@@ -1,0 +1,628 @@
+# 图像能力：`keel-image` 与 `keel-plugin-image` 设计
+
+> 状态：设计稿（2026-11-29）。
+> 前置能力：`keel-thirdparty` 的 png / jpeg / webp / gif 静态库已可构建；
+> `@PublicApi` 的跨运行时 `Flow<T>` 已落地（[public-api-design.md](public-api-design.md) §8.4）。
+>
+> 相关文档：
+> - [thirdparty-licensing.md](thirdparty-licensing.md)：原生库工件、静态链接与许可
+> - [public-api-design.md](public-api-design.md)：`@PublicApi`、共享句柄、`Flow<T>`
+> - [classpath-design.md](classpath-design.md)：独立库 / Host 集成的分层先例
+> - [roadmap.md](roadmap.md)：`modules/codecs` 的迁移去向
+
+---
+
+## 0. 结论
+
+- **`keel-image`**：独立的 KMP / Kotlin-Native 库，**不依赖 `keel-api`**。
+  它只做纯函数式的图像处理：探测、解码、编码、缩放、缩略图、EXIF；
+  cinterop 把 png / jpeg / webp / gif 的静态库嵌进 klib，Maven 消费方只加一行依赖。
+- **`keel-plugin-image`**：常驻的**图片服务插件**，是图片对象的唯一 owner。
+  它用 `@PublicApi` 暴露 `ImageService` / `Image` / `ImageResource`，
+  按内容寻址持有原图、解码结果与缩略图；其他插件拿到的是代理与 `ImageKey`，不是像素。
+- **不是 capability**：编解码是无状态纯函数，做成库最自然；服务插件本身已经做到
+  “全进程一份 codec + 一份缓存”，不需要再引入 C ABI、`void*` 句柄与热替换复杂度。
+  如果将来确实需要让 capability 统一持有 codec，再按 [capability-design.md](capability-design.md) 抽。
+- **不做 `keel-image-full`**：对应 classpath 的先例不成立 —— classpath 的注册表在 Host，
+  图片的 owner 是服务插件。对外只有 `keel-image`、`keel-plugin-image`，
+  以及由 `api/` 生成的 `keel-plugin-image-api`。
+
+---
+
+## 1. 范围
+
+### 做
+
+- 解码 PNG / JPEG / WebP / GIF（v1 只取首帧）；
+- 探测格式、宽高、动画标记；
+- EXIF 方向（1–8）并输出“已摆正”的像素；
+- 缩放、缩略图、裁剪、90° 旋转、水平/垂直翻转；
+- 编码 PNG / JPEG / WebP；
+- 内容寻址存储、解码 LRU、缩略图落盘、去重；
+- 跨插件共享 `Image` 代理；
+- 原始像素按需流式读取：`Flow<ByteArray>` / `ImageResource`；
+- 解压炸弹与尺寸上限保护。
+
+### 不做
+
+- 视频、音频；
+- v1 的动画帧序列（只解首帧，保留 `animated` 标记）；
+- ICC 色彩管理（默认 sRGB，忽略 ICC profile）；
+- 图片编辑历史、图层、滤镜 DSL；
+- 把图片注册成 HTTP URL（服务契约不挂 URL）；
+- `kind: capability` 的能力包形态。
+
+---
+
+## 2. 分层
+
+```text
+插件 A ── ctx.imageService (代理) ──┐
+                                    │  @PublicApi
+                                    ▼
+                          keel-plugin-image（owner）
+                            ├─ ImageService / Image / ImageResource 契约
+                            ├─ 内容寻址存储 + 解码 LRU + 缩略图
+                            └─ keel-image（纯库）
+                                  ├─ cinterop: libpng / libjpeg-turbo
+                                  └─ cinterop: libwebp / giflib
+
+插件 B ── ImageKey / SharedRef ──────┘
+```
+
+| 工件 | 形态 | 依赖 | 内容 |
+| --- | --- | --- | --- |
+| `keel-image` | 独立 KMP klib | 无 `keel-api` | `ImageData`、`ImageCodec`、`ImageOps`、EXIF |
+| `keel-plugin-image` | native 插件（`.keel`） | `keel-api` + `keel-image` | `@Singleton` 图片服务、缓存、存储 |
+| `keel-plugin-image-api` | 生成的 api klib | `keel-api` | `ImageService` / `Image` / `ImageKey` 代理与访问器 |
+
+消费方只依赖 `keel-plugin-image-api`，**不会把 codec 链进自己的 dylib**；
+需要本地解码的插件才额外依赖 `keel-image`。
+
+---
+
+## 3. `keel-image` 库
+
+### 3.1 公开 API
+
+```kotlin
+package moe.lolosia.keel.image
+
+enum class ImageFormat { PNG, JPEG, WEBP, GIF }
+
+/** RGBA8，行优先，左上原点，无行填充，长度 = width * height * 4；直通 alpha。 */
+class ImageData(
+    val width: Int,
+    val height: Int,
+    val pixels: ByteArray,
+    val format: ImageFormat,
+)
+
+class ImageInfo(
+    val width: Int,
+    val height: Int,
+    val format: ImageFormat,
+    val animated: Boolean,
+    val frameCount: Int,
+    val exif: ExifInfo?,
+)
+
+class ExifInfo(
+    val orientation: Int,      // 1..8；解码后像素已经摆正
+    val make: String?,
+    val model: String?,
+    val dateTime: String?,
+)
+
+class DecodeLimits(
+    val maxPixels: Long,
+    val maxDimension: Int,
+) {
+    companion object {
+        val Default = DecodeLimits(
+            maxPixels = 32_000_000L,
+            maxDimension = 16384,
+        )
+    }
+}
+
+class ImageException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+/** 原图像素数超过 full-decode 上限；可以改用 decodeScaled / thumbnail。 */
+class ImageTooLargeException(message: String) : ImageException(message)
+```
+
+```kotlin
+object ImageCodec {
+    fun probe(bytes: ByteArray): ImageInfo
+
+    /** 全尺寸解码；源像素超过 limits.maxPixels 时抛 ImageTooLargeException。 */
+    fun decode(bytes: ByteArray, limits: DecodeLimits = DecodeLimits.Default): ImageData
+
+    /**
+     * 解码时直接缩放到最长边不超过 [maxEdge]。
+     *
+     * 大图（例如 108MP）走这条路径：JPEG 用 DCT scaling、WebP 用 decoder scaling、
+     * PNG / GIF 逐行降采样；内存与输出尺寸成正比，不分配整张原图。
+     */
+    fun decodeScaled(
+        bytes: ByteArray,
+        maxEdge: Int,
+        limits: DecodeLimits = DecodeLimits.Default,
+    ): ImageData
+
+    fun encode(image: ImageData, format: ImageFormat, quality: Int = 90): ByteArray
+}
+
+object ImageOps {
+    fun resize(image: ImageData, width: Int, height: Int): ImageData
+    fun thumbnail(image: ImageData, maxEdge: Int): ImageData
+    fun crop(image: ImageData, x: Int, y: Int, width: Int, height: Int): ImageData
+    fun rotate(image: ImageData, degrees: Int): ImageData
+    fun flip(image: ImageData, horizontal: Boolean, vertical: Boolean): ImageData
+}
+```
+
+- 库是**同步 API**：解码 / 编码是 CPU 密集操作，由调用方决定放在哪个 dispatcher。
+- 公开面只有 Kotlin 类型；`CPointer`、`cinterop`、`UByteVar` 一律不出现在签名里。
+- `probe` 只读头部，不分配像素；`decode` 先 probe 再校验上限，避免解压炸弹。
+- `ImageData` 是不可变数据；`pixels` 由库分配，调用方不要原地修改。
+
+### 3.2 格式矩阵（v1）
+
+| 格式 | 解码 | 编码 | 动画 | EXIF |
+| --- | --- | --- | --- | --- |
+| PNG | 是（8/16 bit、调色板 → RGBA8） | 是 | 否 | `eXIf` chunk |
+| JPEG | 是（YCbCr → RGB，alpha=255） | 是（quality 1–100） | 否 | APP1 手动解析 |
+| WebP | 是（有损 / 无损） | 是（quality 1–100） | 首帧 | RIFF `EXIF` chunk |
+| GIF | 是（首帧） | 否 | 首帧 + `animated` 标记 | 无 |
+
+`frameCount` 在 v1 的语义：静态图 = 1；动画图 = 0（未知，不为了计数而扫描全部帧）。
+
+- **不用 libexif**：LGPL，按 [thirdparty-licensing.md](thirdparty-licensing.md) 只能动态分发；
+  JPEG 的 APP1、PNG 的 `eXIf`、WebP 的 RIFF `EXIF` 都由 Kotlin 侧最小解析。
+- `orientation` 在 `decode` 后应用到像素；`ExifInfo.orientation` 保留原始值。
+- 编码默认**丢弃元数据**（隐私与体积），保留方向后的像素。
+- JPEG 无 alpha：编码时在白底上合成；PNG / WebP 保留 alpha。
+- GIF 只解码不编码；`encode(GIF, …)` 抛 `ImageException`。
+
+### 3.3 尺寸、内存与安全
+
+先看 108MP 的量级：`12000 × 9000 = 108,000,000` 像素。
+
+| 项 | 内存量级 |
+| --- | --- |
+| RGBA8 输出（`ImageData`） | `432,000,000 B` ≈ **412 MiB** |
+| RGB8 输出（JPEG 无 alpha） | `324 MB` ≈ 309 MiB |
+| 16-bit RGBA（若保留 16-bit） | `864 MB` ≈ 824 MiB |
+| EXIF 90° 旋转（源 + 目标） | ≈ **864 MB** |
+| 渐进式 JPEG（系数 + 输出，估算） | ≈ **0.7–1.1 GB** |
+| 有损 WebP（YUV + RGBA） | ≈ **0.6–0.7 GB** |
+| 动画 GIF（`DGifSlurp` 整帧） | `N × 432 MB` |
+
+- 上表是十进制 MB；还有分配器开销与 codec 临时缓冲，峰值可能更高；
+- 渐进式 JPEG 的系数缓冲取决于子采样（4:2:0 / 4:4:4），4:4:4 会明显更大；
+- 有损 WebP 的 YUV 平面约 1.5 B/px，alpha 再叠 108 MB；
+- 动画 GIF 如果整帧 slurp，108MP × 多帧不可接受。
+
+因此 `maxPixels = 32 MP` 的语义是 **full decode 的上限，不是对相机输出的限制**：
+
+- 32MP RGBA8 = 128 MB；按 `concurrency = 2` 就是 256 MB 输出，再加 codec 临时缓冲；
+  RK3566 如果内存紧张，应把 `image.maxPixels` 调到 16–24 MP，实测后定；
+- 108MP 这类图**不 reject 上传**：`ingest` / `probe` / `meta` 只读头部；
+  `thumbnail` / `resize` 走 `decodeScaled`；
+- `decode` / `openPixels` / `resource` / `encode` 作用在“未缩放的 108MP 原图”上时，
+  抛 `ImageTooLargeException`，错误信息里给出 `maxPixels` 与建议
+  （先 `thumbnail` / `decodeScaled`）；
+- `decodeScaled` 的内存 ≈ 输出像素数 × 4 + codec 临时缓冲：
+  例如 256px 缩略图输出约 0.25 MB；JPEG 1/8 DCT scaling 的中间结果约 1.7MP（6.75 MB）；
+- **渐进式 JPEG 是例外**：DCT scaling 只减小输出，系数缓冲仍可能按全尺寸分配；
+  108MP 渐进式要单独限流，或接受 0.3–0.6 GB 的峰值。基准 JPEG / PNG / GIF 的
+  scaled decode 才是有界的；WebP 要看有损 / 无损路径，需实测；
+- `maxDimension = 16384` 仍是硬上限（防止异常头部）：108MP 的 12000×9000 可通过，
+  200MP 的 16384×12288 也在边界内，再大就拒绝；
+- `probe` 只读头部，不分配像素；库本身不持有全局解码缓存。
+
+> 不把 `decode` 做成“超限就静默缩小”：那会让调用方误以为拿到的是全尺寸像素。
+> 缩放是显式的 `decodeScaled` / `thumbnail`，语义清晰。
+
+### 3.4 构建与分发
+
+`keel-image/build.gradle.kts` 关键点：
+
+```kotlin
+plugins {
+    alias(libs.plugins.kotlin.multiplatform)
+    id("moe.lolosia.keel.thirdparty")
+    `maven-publish`
+}
+
+keel {
+    thirdparty {
+        library("png")
+        library("jpeg")
+        library("webp")
+        library("gif")
+    }
+}
+```
+
+- `.def` 里必须写 `staticLibraries`（现有 4 个 def 已经是正确形态），
+  这样 cinterop 会把 `.a` 嵌进 klib 的 `targets/<target>/included/`；
+  消费方只加 klib 依赖，不需要再配 include / libraryPath。
+- 目标：`mingwX64` / `linuxX64` / `linuxArm64`；
+- 产物里随包带 `licenses/` 与 `THIRD-PARTY-NOTICES.md`；
+  png / jpeg / webp / gif 都是宽松许可，静态链接允许。
+- 仓库内开发用 `keel-thirdparty` 的 `stage*` 产物；独立消费用 Maven 上的 klib。
+
+---
+
+## 4. `keel-plugin-image` 服务插件
+
+### 4.1 owner 模型
+
+- 一个常驻的 native 插件，`id = "image"`，默认启用；
+- 它是所有 `Image` 共享对象的 owner；业务插件只拿代理；
+- 业务插件在 `plugin.json` 里声明 `requires: ["image"]`，Host 保证先启用；
+- 服务的生命周期覆盖所有使用方：业务插件停用不会销毁图片；服务停用才会关闭全部句柄。
+
+为什么不让生产者插件自己 owner：
+
+- 生产者一停用，它产生的图片对所有使用方失效；
+- 每个插件各自解码、各自缓存，去重和缩略图复用都做不到；
+- 头像、文件预览这类图片的寿命明显长于上传请求所在的插件调用。
+
+### 4.2 契约
+
+```kotlin
+@PublicApi
+data class ImageKey(val hash: String, val format: ImageFormat)
+
+@PublicApi
+data class ImageMeta(
+    val width: Int,
+    val height: Int,
+    val format: ImageFormat,
+    val animated: Boolean,
+    val frameCount: Int,
+    val exif: ExifInfo?,
+)
+
+@PublicApi
+data class ExifInfo(
+    val orientation: Int,
+    val make: String?,
+    val model: String?,
+    val dateTime: String?,
+)
+
+@PublicApi
+data class ImageCacheStats(
+    val originals: Int,
+    val originalBytes: Long,
+    val decoded: Int,
+    val decodedBytes: Long,
+    val thumbnails: Int,
+    val thumbnailBytes: Long,
+    val hits: Long,
+    val misses: Long,
+)
+```
+
+```kotlin
+@PublicApi
+interface ImageService {
+    /** 存入原图并返回代理；已存在同 hash 时直接命中。 */
+    suspend fun ingest(bytes: ByteArray): Image
+
+    /** 按 key 打开；不存在返回 null。 */
+    suspend fun open(key: ImageKey): Image?
+
+    suspend fun has(key: ImageKey): Boolean
+
+    /** 删除原图、缩略图与内存解码结果。 */
+    suspend fun evict(key: ImageKey)
+
+    suspend fun stats(): ImageCacheStats
+}
+
+@PublicApi
+interface Image {
+    suspend fun key(): ImageKey
+    suspend fun meta(): ImageMeta
+
+    /** 编码成目标格式；quality 对 PNG/GIF 无效。 */
+    suspend fun encode(format: ImageFormat, quality: Int): ByteArray
+
+    /** 精确尺寸；可能拉伸。 */
+    suspend fun resize(width: Int, height: Int): Image
+
+    /** 等比缩放到最长边不超过 maxEdge；不放大。 */
+    suspend fun thumbnail(maxEdge: Int): Image
+
+    /** 原始 RGBA8 像素，按块流出。 */
+    suspend fun openPixels(): Flow<ByteArray>
+
+    /** 可按 offset / length 重复读取的像素资源；不挂 URL。 */
+    suspend fun resource(): ImageResource
+}
+
+@PublicApi
+interface ImageResource {
+    /** 字节数 = width * height * 4。 */
+    suspend fun size(): Long
+
+    /** [offset] / [length] 都是字节；`length = null` 读到结尾。 */
+    suspend fun open(offset: Long, length: Long?): Flow<ByteArray>
+}
+```
+
+约束（由 `@PublicApi` 生成器保证）：
+
+- 全部 `suspend fun`；接口不能有属性；不能有默认参数；
+- `Flow` 只能作返回值；元素类型为 `ByteArray` 时走原始字节；
+- `Image` / `ImageResource` 是共享对象，返回值是代理；
+- `ImageKey` / `ImageMeta` / `ExifInfo` / `ImageCacheStats` 是值类型。
+
+实现侧：
+
+- 服务是 `@Singleton class ImageServiceProvider(ctx: PluginContext) : ImageService`；
+- `ImageHandle` / `ImageResourceHandle` 实现 `SharedExport`（或由服务显式
+  `register`），因为生成的分发器对共享返回值只做 `handleOf`；
+- `ingest` 只做 hash + probe，像素在第一次需要时解码，避免上传路径同步解大图；
+- 服务 v1 只暴露 `resize` / `thumbnail`；`crop` / `rotate` / `flip` 先在
+  `keel-image` 库内提供，有业务需求再扩契约；
+- 对超过 full-decode 上限的原图（例如 108MP）：`meta()` 可用；
+  `thumbnail()` / `resize()` 走 `decodeScaled`；`openPixels()` / `resource()` / `encode()`
+  作用在原图上时抛 `ImageTooLargeException`，提示先缩放。
+
+### 4.3 内容寻址与缓存
+
+```text
+ImageKey.hash = SHA-256(原始编码字节)
+<dataDir>/images/<hash>.<ext>                 原图
+<dataDir>/images/<hash>.meta                  可选：probe 结果缓存
+<cacheDir>/thumbs/<hash>/<maxEdge>.webp        缩略图（服务内部统一编码）
+内存 decoded: LRU，key = hash，value = ImageData（按字节数限额）
+```
+
+- **原图**按内容寻址：同字节只存一份；`ingest` 先算 hash，命中则直接返回；
+- `ImageKey.format` 只是调用方的提示；`open` 以 hash 为准，真实格式由 probe 决定；
+- **缩略图** key = `(hash, maxEdge)`，服务内部统一用 WebP 落盘，重启后可复用；
+  `encode` 的 `format` / `quality` 只影响调用方拿到的那份字节，不影响缩略图缓存；
+- **解码结果**只在内存 LRU（默认 64 MiB），不落盘；冷启动按需重新解码；
+- **派生图**（resize / thumbnail）有独立的派生 key（例如
+  `derive/<parentHash>/resize/<w>x<h>`），只存在于内存，不持久化；
+- `evict` 删除原图与所有派生缓存；已有代理继续持有内存对象，直到被 LRU 淘汰，
+  但后续 `open(key)` 会返回 null。
+
+> 缓存粒度是上一轮遗留的开放项。这里给的是推荐默认：
+> 原图落 `dataDir`、解码结果只在内存、缩略图落 `cacheDir`。
+> 若希望冷启动更快，可把解码结果也落盘，代价是磁盘占用与失效管理。
+
+### 4.4 原始像素与流式
+
+- `openPixels()` 返回 `Flow<ByteArray>`：每块默认 256 KiB 的 RGBA8 字节，
+  顺序为行优先、无填充；最后一块可能更小。
+- `ImageResource.open(offset, length)` 复用一个 Resource 型共享对象：
+  适合按 Range 读取、按需分块；不注册成 HTTP URL。
+- 两者底层都走 `@PublicApi` 的 `Flow<T>`（`SharedStreams` + `SHARED_STREAM_PULL/CLOSE`），
+  不额外发明传输通道。
+- 调用方取消 / 断开时，代理的 `finally` 发 `SHARED_STREAM_CLOSE`，服务侧取消 Flow。
+- 如果需要给浏览器直出，由使用方自己把 `ImageResource` 包成 `Resource` 挂到 `/res/`；
+  图片服务不负责 URL。
+
+### 4.5 并发与 CPU
+
+- `@PublicApi` 的 dispatch 在服务插件 Worker 上执行；**重活不能同步跑在 dispatcher 里**，
+  否则会阻塞该插件的所有共享调用。
+- `ingest` / `decode` / `encode` / `resize` / `thumbnail` 内部用
+  `withContext(ctx.dispatchers.io)` 执行，并用信号量限制并发解码数（默认 2）；
+- `ImageData` 不可变，可跨线程读；缓存表用 `Mutex` 保护，解码期间不持锁；
+- `openPixels` 的 Flow 在 `ctx.scope` 上收集，按块 `emit`，不做整图复制。
+
+### 4.6 生命周期与失败
+
+| 场景 | 行为 |
+| --- | --- |
+| 业务插件停用 | 图片服务不受影响；它持有的代理随插件释放 |
+| 图片服务停用 | Host 关闭该 owner 的全部句柄；使用方收到 `shared object closed` |
+| 服务重新启用 | 使用方重新解析 `ctx.imageService`，用持久化的 `ImageKey` 调 `open` |
+| 原图被 `evict` | `open(key)` 返回 null；派生代理仍可用到内存淘汰 |
+| 解码失败 | `ImageException` → Host 错误回包 → 调用方拿到 `KeelRemoteException` |
+| 尺寸超限 | 同上，错误信息带 `maxPixels` / `maxDimension` |
+
+- 服务重启后，原图与缩略图仍在 `dataDir` / `cacheDir`，`ImageKey` 稳定，可重新打开；
+- 派生图不持久化，重启后需要重新 `resize` / `thumbnail`；
+- Host 的 `HostShared` / `HostSharedStreams` 负责句柄与流的清理，服务不自己维护跨插件表。
+
+### 4.7 配置
+
+| 键 | 默认 | 说明 |
+| --- | --- | --- |
+| `image.maxInputBytes` | 64 MiB | `ingest` 上限；108MP PNG 可能接近，按部署调 |
+| `image.maxPixels` | 32 MP | **full decode** 上限；108MP 走 `decodeScaled` |
+| `image.maxDimension` | 16384 | 单边硬上限 |
+| `image.cache.decodedBytes` | 64 MiB | 内存 LRU |
+| `image.cache.thumbnailBytes` | 128 MiB | 缩略图落盘额度 |
+| `image.thumbnail.defaultEdge` | 256 | 未显式指定时的默认边长 |
+| `image.thumbnail.supersample` | 2 | 先按 `maxEdge * 2` 解码再缩，0 = 关闭 |
+| `image.decode.concurrency` | 2 | 同时解码数 |
+| `image.encode.jpegQuality` | 90 | 默认 JPEG 质量 |
+| `image.encode.webpQuality` | 90 | 默认 WebP 质量 |
+
+配置通过 `ctx.config` 读取，缺省值落在 `plugin.json` / 配置模板里；
+不在代码里散落常量。
+
+### 4.8 观察
+
+- `Log` tag `Image`：`ingest hash=… bytes=… format=…`、`decode ms=…`、
+  `thumb hit=…`、`evict hash=…`；
+- `stats()` 暴露命中率、缓存字节数，供控制台 / 指标插件读取；
+- 不在热路径打印每块像素日志。
+
+---
+
+## 5. 典型流程
+
+### 5.1 上传并生成头像
+
+```kotlin
+val image = ctx.imageService.ingest(bytes)          // 内容寻址、去重
+val key = image.key()                               // 持久化这个 key
+val avatar = image.thumbnail(256)                   // 派生图，服务 own
+val png = avatar.encode(ImageFormat.PNG, 0)         // 小字节，可直接落 storage
+```
+
+### 5.2 另一个插件复用
+
+```kotlin
+val image = ctx.imageService.open(key) ?: return    // key 来自持久化记录
+val thumb = image.thumbnail(128)
+val bytes = thumb.encode(ImageFormat.WEBP, 80)
+```
+
+### 5.3 直接传 `Image` 代理（无 key）
+
+可以。`@PublicApi` 支持共享对象作为参数，传的是 `SharedRef(handle)`，不传像素，也不需要 key：
+
+```kotlin
+// 插件 A
+val image = ctx.imageService.ingest(bytes)
+val result = ctx.processorService.process(image)   // 只传句柄
+
+// 插件 B 的契约
+@PublicApi
+interface ProcessorService {
+    suspend fun process(image: Image): Image
+}
+```
+
+成立条件与边界：
+
+- **B 的契约要认识 `Image` 类型**：`ProcessorService` 所在的 api 工件依赖
+  `keel-plugin-image-api`，这样生成的分发器才能把 `SharedRef` 解码成 `Image` 代理；
+  如果 B 完全不想依赖图片领域，就不该用这个签名，改用 `ByteArray` / `ImageKey` /
+  `ImageResource`。
+- **没有 key 也能用**：key 的职责是持久化、跨重启和跨记录查找；A 手里已经有代理时，
+  直接把句柄递给 B 就够了。
+- **owner 仍是图片服务**：B 调 `image.encode(...)` / `image.openPixels()` 时，
+  请求会经 Host 回到图片服务，不是 B 本地对象；A 停用不会影响这个代理。
+  如果 `image` 是 A 自己 `keel-image` 新建并跨界的对象，则 owner 是 A，A 停用后
+  B 的代理失效 —— 默认设计里图片都应由图片服务 own。
+- **返回值决定新的 owner**：B 原样返回入参代理，owner 不变；B 新建 `Image` 返回，
+  则 B 成为 owner，B 必须存活到使用方释放。
+- **每次 `Image` 方法都是一跳 RPC**：A → B 一次，B → 图片服务一次；不是零成本本地调用，
+  但避免了像素序列化。
+- **超时**：当前插件侧调用默认 3 秒、Host 转发默认 5 秒；目标是改成链路心跳 + RST，
+  不设框架级总超时，业务时长由 `withTimeout` 决定。大图 `encode` / `resize` 走
+  “提交任务 + 进度/结果 Flow”的异步模式（见 [public-api-design.md](public-api-design.md) §8.5）。
+- **没有逐对象 ACL**：拿到句柄就能调它的方法；把代理传给 B 等于授予 B 访问这张图的能力。
+
+数量级上，A → B 传的是 16 字节左右的 `SharedRef`，不是 432MB 的像素；
+这也是“代理 + 内容寻址”相对“传字节”的核心收益。
+
+### 5.4 流式读取原始像素
+
+```kotlin
+val resource = image.resource()
+val totalBytes = resource.size()
+resource.open(offset = 0, length = 256L * 1024).collect { chunk ->
+    // chunk 是 RGBA8 的一段连续字节
+}
+```
+
+---
+
+## 6. 构建、发布与许可
+
+- `keel-image` 发布 klib（含各目标 `.a`）与 `THIRD-PARTY-NOTICES.md`；
+- `keel-plugin-image` 发布 `.keel`，内含本插件 dylib 与 codec（codec 已静态并入 dylib）；
+- `keel-plugin-image-api` 发布生成的 api klib；
+- 消费方：
+  ```kotlin
+  commonMain.dependencies {
+      api("moe.lolosia.keel:keel-plugin-image-api:<version>")
+  }
+  ```
+  `plugin.json`：
+  ```json
+  { "id": "my-plugin", "requires": ["image"] }
+  ```
+- 图片服务自己的 manifest（`provides` 为空：它不是 capability）：
+  ```json
+  {
+    "id": "image",
+    "name": "Image Service",
+    "entry": "keel_plugin_worker_main",
+    "provides": [],
+    "requires": [],
+    "lib": { "mingwX64": "lib/mingwX64/keel_plugin_image.dll" }
+  }
+  ```
+- 许可：zlib / libpng / libjpeg-turbo / libwebp / giflib 都是宽松许可，允许静态；
+  不引入 libexif；`keel-image` 的 Maven 产物与 `.keel` 都要带许可与声明。
+
+---
+
+## 7. 验证计划
+
+### `keel-image`
+
+- 1x1 PNG、带 alpha 的 PNG、16-bit PNG；
+- EXIF orientation 1–8 的 JPEG，确认输出像素已摆正；
+- WebP 有损 / 无损；
+- GIF 静态首帧，`animated` / `frameCount` 正确（静态 1，动画 0 = 未知）；
+- 108MP（12000×9000）JPEG / PNG：`probe` 尺寸正确；
+  `thumbnail(256)` 走 `decodeScaled`，内存峰值 < 32 MB；
+  full `decode` 抛 `ImageTooLargeException`；
+- 108MP 渐进式 JPEG：确认 scaled decode 的实际峰值；如果超过预算，
+  单独加 `maxProgressivePixels` 或拒绝；
+- 超限图片（像素数、单边、输入字节）抛 `ImageException`；
+- encode → decode 往返的尺寸、alpha、格式正确。
+
+### `keel-plugin-image`
+
+- 同字节两次 `ingest` 只存一份；
+- 缩略图落盘后重启服务仍可命中；
+- 两个插件同时 `open(key)` 得到各自代理，互不影响；
+- `openPixels` / `ImageResource` 分块顺序与总字节数正确；
+- 调用方取消后服务侧 Flow 停止；
+- 服务停用 → 使用方收到明确错误；重启后 `open(key)` 恢复；
+- RK3566 上 2 个并发解码的内存峰值与耗时基线。
+
+---
+
+## 8. 分阶段实施
+
+1. **P1 `keel-image` 骨架**：PNG / JPEG 解码、probe、尺寸限制、resize / thumbnail；
+2. **P2 格式补齐**：WebP / GIF、PNG / JPEG / WebP 编码、EXIF 解析与方向；
+3. **P3 `keel-plugin-image`**：契约、内容寻址存储、解码 LRU、缩略图、`Flow` 像素；
+4. **P4 业务接入**：basic-biz 头像改用 `ctx.imageService`；可选 `/res/` 直出；
+5. **P5 后续**：动画帧、ICC、更多格式、capability 形态（仅在确有共享 codec 需求时）。
+
+---
+
+## 9. 开放问题
+
+1. 缓存粒度：是否把解码结果也落盘（当前推荐只在内存）。
+2. 动画：GIF / WebP 的帧序列何时支持；是否返回 `Flow<ImageFrame>`。
+3. ICC：是否引入色彩管理，还是明确只支持 sRGB。
+4. 命名：`ingest` / `decode` / `store` 最终用哪个；`ImageResource` 是否保留。
+5. 上限：32MP 是 full-decode 默认；RK3566 是否降到 16–24MP，需要实测内存与耗时；
+   `decodeScaled` 的源尺寸上限是否要单独放宽。
+6. 派生图 key 的规范：是否允许跨重启命中（当前不持久化）。
+7. 可替换实现：第三方图片服务插件与默认实现同时存在时的加载顺序与 `provides` 约定。
+8. 跨插件图片操作的超时：当前插件侧 3 秒 / Host 5 秒；目标是心跳 + RST、
+   业务 `withTimeout`，大图 `encode` / `resize` 走 Job + 进度 Flow，
+   见 [public-api-design.md](public-api-design.md) §8.5。
+
+---
+
+## 10. 与现有文档的关系
+
+- [public-api-design.md](public-api-design.md) §8.4：`Flow<T>` 的线协议与会话生命周期；
+- [thirdparty-licensing.md](thirdparty-licensing.md)：codec 工件、静态链接与许可；
+- [roadmap.md](roadmap.md)：`modules/codecs` 的迁移去向；
+- [basic-stack-design.md](basic-stack-design.md)：为什么能力包不是默认形态；
+- [classpath-design.md](classpath-design.md)：独立库与 Host 集成的分层先例。

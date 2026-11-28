@@ -309,7 +309,7 @@ data class MiddlewareRegistration(
 | Lua | 纯 C dylib | 首个示例 |
 | WASM | 纯 C 运行时（wasm3/WAMR） | 多语言、强隔离 |
 | QuickJS | 纯 C dylib | 仅当确实需要 JS |
-| 图像 / 视频编解码 | 纯 C / 静态库 | 从 `backend/modules/codecs` 迁移 |
+| 图像 / 视频编解码 | 纯 C / 静态库 | 从 `backend/modules/codecs` 迁移；图像已改为 `keel-image` + `keel-plugin-image`（见 [image-design.md](image-design.md)），视频仍可走 capability |
 | 存储驱动 | C / K/N 均可 | 若要访问 Host 句柄则用 native |
 | OIDC / LDAP | 纯 C 或 native | 认证提供方 |
 

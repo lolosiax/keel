@@ -240,7 +240,7 @@ keel-router-ksp / keel-plugin-ksp（构建期，不在运行时图里）
 | --- | --- | --- |
 | `modules/protocol` | `keel-protocol`（`keel-api` 之上） | 跨插件 DTO / 信封，保持与现有契约兼容 |
 | `modules/core` | `keel-host` 内部 | classpath、日志、文件存储、HTTP 客户端等基础设施 |
-| `modules/codecs` | `keel-plugin-media-codecs` | 图像编解码依赖 C 静态库，适合独立发布与升级 |
+| `modules/codecs` | `keel-image` + `keel-plugin-image` | 编解码纯库独立发布；插件只做内容寻址缓存与共享句柄，见 [image-design.md](image-design.md) |
 | `modules/server` | Host + 若干系统插件 | 路由/拦截器/会话留 Host；用户、权限、文件、媒体、番组等按业务拆插件 |
 | `modules/local` | `keel-plugin-local-service` | 本机 dispatcher 与指标采集 |
 | `modules/client` / `ui` | 不在本仓库 | 客户端与渲染栈不参与插件化 |

@@ -551,6 +551,101 @@ interface ImageResource {
 
 ---
 
+### 8.5 心跳、RST 与长时间调用（待实施）
+
+当前实现有两道硬上限：
+
+| 层 | 常量 | 值 |
+| --- | --- | --- |
+| 插件侧 `callHostAsync` 默认 | `HOST_TIMEOUT` | **3s** |
+| Host 转发 `SHARED_CALL` | `SERVICE_TIMEOUT_MS` | **5s** |
+| `Flow` 单次 pull | `SharedStreams.PULL_WAIT` | 2s（owner 回 `pending`） |
+
+见 [WorkerCalls.kt](../keel-api/src/nativeMain/kotlin/moe/lolosia/keel/api/worker/WorkerCalls.kt#L20) 与
+[HostPump.kt](../keel-host/src/nativeMain/kotlin/moe/lolosia/keel/host/plugin/HostPump.kt#L42)。
+
+后果：
+
+- A → B → C … 的链上，A 只等 B 3s；B 等 C 的时间虽然计入 B，但 **A 不会因为 C 慢而延长**。
+  末端一个 30s 的 AI 调用，A 在 3s 就失败了，即使 B / C 还在跑；
+- Host 的 5s 是第二道闸；即使插件侧放宽，Host 也会在 5s 收掉 forward；
+- 超时只 `discard` correlation，**不会取消 owner**；owner 可能继续跑完，AI 会白烧 token；
+- `Flow` 的 open 也走 `callAsync` 3s，所以 Flow 方法必须快速返回，把重活放进收集阶段。
+
+采纳方向：**不设框架级总超时**。用链路心跳判断“对端事件泵 / Job 是否还活着”，失联发 RST；
+任务能跑多久由业务自己的 `withTimeout` 决定，Kotlin 协程本身不关心时长。
+
+#### 会话与租约
+
+每个在途调用 / 长任务一个 `CallSession`：
+
+- `callId`（本跳唯一）、`rootCallId`（整条链）、`parentCallId`；
+- caller / provider 插件 id、状态（Open / Closing / Closed）；
+- `lastPing` / `lastPong` / `lastData`；
+- 子会话集合，用于向下传播 RST。
+
+每跳与上下游各维持一个租约；数据消息可以替代一次心跳（piggyback），避免全 mesh 心跳。
+
+#### 控制消息
+
+- `CALL_PING` / `CALL_PONG`：携带 `callId` / `rootCallId`、方向、状态；PONG 可带进度；
+- `CALL_RST`：携带 `callId` / `rootCallId`、原因（caller-timeout / caller-gone /
+  provider-gone / provider-error）；
+- 控制面必须有独立优先级或保留车道，不能被业务 inbox 的 HARD 水位挡住，
+  否则繁忙会把心跳饿死，产生误杀；
+- Host 用 `callSessions` 表按 `rootCallId` 路由，插件停用时批量 RST。
+
+#### 两种失联
+
+- **上游检测下游**：连续 N 个周期没有 PONG → 向上抛 `CallAbortedException`，
+  同时 RST 向下；
+- **下游检测上游**：长时间没有 PING / 数据 → 认为调用方已死，取消本地 Job，
+  避免孤儿 AI 任务继续烧 token；
+- **业务 `withTimeout`** 取消代理调用 → 代理 `finally` 发 RST 向下；
+- **Host 检测插件停用** → 向该插件相关的上下游发 RST，并清理会话。
+
+#### RST 语义
+
+- 幂等：同一 `callId` 多次 RST 只生效一次；
+- 向上：调用方拿到明确的“对端失联 / 已取消”异常；
+- 向下：owner 取消协程 / Job，并继续向子会话传播；
+- 非协作式代码（阻塞 C 调用、长解码）只能标记取消，等它回到挂起点；
+  硬杀需要进程级隔离，不在本期范围。
+
+#### 去掉总超时
+
+- `HOST_TIMEOUT` / `SERVICE_TIMEOUT_MS` 不再表示“任务总时长”，改为“控制消息的单次等待”
+  或 `maxSilence`；
+- `callHostAsync` 的超时参数语义改为**静默阈值**；业务要 SLA 自己 `withTimeout`；
+- `Flow` 的 2s `pending` 保留：它是“暂时没数据”，不是失败；会话靠心跳保活；
+- 可选的 deadline 传播（`SharedCall.budgetMs` / `deadlineMs`）仍可作为**业务预算**，
+  但它不再是框架的存活判断；存活由心跳决定。
+
+#### 长任务与 AI
+
+- AI 用 Job + `Flow<Progress>`；心跳按 Job 维护，进度事件兼作数据心跳；
+- 单次 suspend 也可以跑很久，只要链路有心跳；但可取消的长任务建议显式 Job 化，
+  便于重试、恢复和观测；
+- 心跳只证明“活着”，不证明“有进展”；业务 SLA 仍需 `withTimeout` / 进度监控。
+
+#### 成本与误判
+
+- 每跳租约，避免全 mesh；数据消息 piggyback 心跳；
+- 默认 1–2s ping，连续 3 个周期无响应判死；调试期暂停或放宽；
+- GC / CPU 长暂停可能误判：控制车道独立、阈值可调、连续 N 次才 RST；
+- 大量长任务需要每插件在途配额，以及只清理“无心跳会话”的 orphan TTL。
+
+#### 测试
+
+- 杀插件、卡泵、长 GC、调用方取消、双向 RST、重复 RST；
+- 繁忙 inbox 下控制消息仍能通过；
+- 长任务长时间无数据但有心跳，不被误杀；
+- RST 后 owner 侧的协程 / Job 确实停止。
+
+当前 `@PublicApi` 仍受 3s / 5s 限制；这一节是后续实现项，不是现状。
+
+---
+
 ## 9. 一致性与版本
 
 - 生成器把规范化模型（typeId + 成员线名 + 参数/返回类型串，稳定排序）哈希成常量，写进 api 生成物与 provider 的注册载荷。
@@ -574,6 +669,7 @@ interface ImageResource {
 | 2c-2 | 提供者侧：`@Singleton` 实现依赖里的 `@PublicApi` 契约，只生成 dispatcher / 注册 | 已完成 |
 | 2d | 访问器补齐 `ctx.xxxOrNull`；Host 同 typeId / `provides` 首提供者胜出 | 已完成 |
 | 2e | 跨运行时 `Flow<T>`：`SharedStreams`、`Wire.Flow`、`SHARED_STREAM_PULL/CLOSE` | 已完成（见 §8.4） |
+| 2f | 心跳 / RST / 长任务：`CALL_PING/PONG/RST`、`CallSession`、控制车道、业务 `withTimeout` | 待实施（见 §8.5） |
 | 3 | v1 迁移：hello → basic-biz / rbac → 删除 `@ModuleService` | 已完成；rbac 默认实现 `keel-plugin-basic-rbac` 已落地 |
 
 2b 最初采用 V1 提交制：KMP 下 KSP 的 `CodeGenerator` 只能写目标 fragment，commonMain 看不到生成声明；
