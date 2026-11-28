@@ -11,7 +11,7 @@ import moe.lolosia.keel.host.capability.DatabaseSettings
 import moe.lolosia.keel.host.capability.HostCapabilities
 import moe.lolosia.keel.host.classpath.HostClasspath
 import moe.lolosia.keel.host.config.HostConfigs
-import moe.lolosia.keel.host.res.HostResources
+import moe.lolosia.keel.host.res.HostSites
 import moe.lolosia.keel.host.route.HostPermissionCatalog
 import moe.lolosia.keel.host.route.HostRoutes
 import moe.lolosia.keel.host.shared.HostShared
@@ -68,7 +68,7 @@ internal object HostPlugins {
             LogArchive.configure(records, bytes)
         }
         HostStorage.init(dataDir)
-        HostResources.init(dataDir)
+        HostSites.init(dataDir)
         PluginResources.init(cacheDir)
     }
 
@@ -352,7 +352,7 @@ internal object HostPlugins {
             // onEnable 正常返回后才对外提供 SPI，避免半启动的插件接到认证请求
             HostAuth.claim(entry.pluginId, manifest.provides)
             // 声明式资源挂载在插件启动后登记；编程式挂载已随 Worker 的注册表上报
-            HostResources.registerDeclarative(
+            HostSites.registerDeclarative(
                 entry.pluginId,
                 manifest,
                 classpathOf(manifest.id),
@@ -366,7 +366,7 @@ internal object HostPlugins {
             HostRoutes.remove(entry.pluginId)
             HostPermissionCatalog.remove(entry.pluginId)
             HostShared.removePlugin(entry.pluginId)
-            HostResources.removePlugin(entry.pluginId)
+            HostSites.removePlugin(entry.pluginId)
             HostAuth.release(entry.pluginId)
             HostConfigs.release(entry.pluginId)
             HostPluginIds.release(entry.pluginId)
@@ -383,7 +383,7 @@ internal object HostPlugins {
         HostRoutes.remove(entry.pluginId)
         HostPermissionCatalog.remove(entry.pluginId)
         HostShared.removePlugin(entry.pluginId)
-        HostResources.removePlugin(entry.pluginId)
+        HostSites.removePlugin(entry.pluginId)
         HostAuth.release(entry.pluginId)
         HostConfigs.release(entry.pluginId)
         HostPluginIds.release(entry.pluginId)

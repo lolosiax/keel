@@ -41,7 +41,7 @@
 | `HostLinkImpl` | 反向请求依赖 Worker 泵循环 | 非 Worker 线程无法直接使用 `ctx.*` |
 | `HttpRequest.body` | `ByteArray`，Host 一次性 `readRemaining()` | 大上传撑爆内存 |
 | `HttpRouteResponse.body` | `ByteArray`；`ResponseBody.Stream` 无消费方 | 大下载、SSE、WebDAV PUT 不可用 |
-| `HostHttp` | `/healthz`、`/ping`、`/api/sse*`、`/res/*` 与插件分发 | 无 SPA fallback、目录列表与错误页 |
+| `HostHttp` | `/healthz`、`/ping`、`/api/sse*`、插件路由与站点分发 | 无目录列表与错误页 |
 | `PluginWorker.handleHttp` | 在 Worker 上 `runBlocking` 执行 handler | 单插件 HTTP 串行，1000 并发必然排队 / 丢失 |
 | `keel-orm` | 单表查询 / CRUD / 分页 | 无 JOIN、关联、批量装载 |
 | `event/*` | 只有接口；`PluginServer.events` 直接 `error(...)` | EventBus 不可用 |
@@ -367,11 +367,12 @@ Ktor 协程读 body chunk（不占泵线程）
 > 信用窗口暂未使用，每次拉取一块（默认 1 MiB）。请求体方面，Host 先完整收下
 > （超过 64 KiB 落盘），插件再用 `ctx.bodyStream()` 拉取，尚未做到边收边处理。
 >
-> 资源出口（2026-11-28）：`/res/` 已接通，声明式 `plugin.json.mounts`（classpath /
-> storage / file）与编程式 `ctx.resources.mount` 共用 `Resource` / `ResourceResolver`；
-> Host 统一鉴权、Range、ETag、条件请求与 Content-Type，编程式内容经
-> `KEEL_SUBJECT_RESOURCE_RESOLVE/PULL/CLOSE` 分块拉取。详见
-> [web-design.md](web-design.md) §8.1。
+> 站点出口（2026-11-28）：`/` 只做 302，目标由 `server.root-redirect` 或插件
+> `rootRedirect` 决定。声明式 `plugin.json.mounts`（`kind: files | web`，classpath /
+> storage / file）与编程式 `ctx.resources.mount`（固定 files）共用 `Resource` /
+> `ResourceResolver`；Host 统一鉴权、Range、ETag、条件请求、Content-Type 与
+> index / SPA 回退，编程式内容经 `KEEL_SUBJECT_RESOURCE_RESOLVE/PULL/CLOSE` 分块拉取。
+> 同路径按 `server.plugin-priority` 仲裁。详见 [web-design.md](web-design.md) §8.1。
 
 ### 5.5 SSE
 

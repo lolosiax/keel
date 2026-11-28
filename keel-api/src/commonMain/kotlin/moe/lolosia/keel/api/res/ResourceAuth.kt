@@ -3,15 +3,23 @@ package moe.lolosia.keel.api.res
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-/** 资源挂载的鉴权策略；默认必须显式声明公开。 */
+/** 资源 / 站点挂载的鉴权策略；默认不鉴权。 */
 @Serializable
 enum class ResourceAuth {
 
-    /** 不要求登录；适合前端静态资源。 */
+    /** 不做任何鉴权；静态站点、公开资源与 `<img>` 直接引用的文件都用这个。 */
     @SerialName("none")
     None,
 
-    /** 必须登录；配置了 `ResourcePolicy.permission` 时还要有对应权限。 */
-    @SerialName("required")
-    Required,
+    /**
+     * 要求 `Authorization: Bearer <token>`，供 fetch / 原生客户端使用。
+     *
+     * 不使用 Cookie：前后端经常跨域，Cookie 在多数部署里不可用。
+     */
+    @SerialName("bearer")
+    Bearer,
+
+    /** 短时签名 URL（预留）。当前版本注册阶段直接拒绝，尚未实现签名校验。 */
+    @SerialName("signed")
+    Signed,
 }

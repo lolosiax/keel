@@ -220,7 +220,7 @@ Host → 插件：HTTP_STREAM_CANCEL{ correlation }                // 客户端�
 - 剩余：当前仍是「先完整收下再分发」，真正的边收边处理（handler 在 body 未读完时就开始）
   尚未实现；此时客户端中途断开只会让 Host 停止落盘，不会提前通知插件。
 
-### 8.1 资源挂载 `/res/`（2026-11-28）
+### 8.1 站点与资源挂载（2026-11-28）
 
 三层模型，HTTP 语义全部归 Host：
 
@@ -228,26 +228,33 @@ Host → 插件：HTTP_STREAM_CANCEL{ correlation }                // 客户端�
 | --- | --- | --- |
 | `Resource` | `keel-api` `api/res` | 元数据（size / lastModified / etag / contentType）+ `open(offset, length): Flow<ByteArray>` |
 | `ResourceResolver` | 插件 / 内置 | `suspend resolve(name): Resource?`，只做逻辑名映射 |
-| `ResourcePolicy` | 挂载点 | `auth = none / required`、可选 permission、Cache-Control |
+| `ResourcePolicy` | 挂载点 | `auth = none / bearer`（`signed` 预留）、可选 permission、Cache-Control |
 
-- **声明式**：`plugin.json.mounts`，`source` 支持 `classpath` / `storage` / `file`；
-  Host 原生读取，零 ABI。`classpath` 的 root 相对包内 `resources/`，`storage` 相对
-  `<dataRoot>/data/<id>/`，`file` 可写绝对路径。
-- **编程式**：`ctx.resources.mount(prefix, resolver, policy)`，必须在 `onLoad` / `onEnable`
-  注册；resolver 不跨 ABI，Host 只拿 `(pluginId, mountId)`，经
+- **路径模型**：`/` 纯 302，目标取 `server.root-redirect`，否则取权重最高的插件 `rootRedirect`。
+  `/<ctx>/` 或任意绝对路径都可挂站点；`/res/<namespace>/` 只是资源文件的约定，站点可自由
+  申请，但插件路由不得占用 `/res/`。
+- **声明式**：`plugin.json.mounts`，字段 `path`（绝对）、`kind`（`files` / `web`）、
+  `source`（`classpath` / `storage` / `file`）、`root`、`index`、`spa`、`exclude`、
+  `auth`、`permission`、`cacheControl`。`files` 无 index / fallback；`web` 根路径回 index，
+  `spa` 打开时缺失路径回 index，`exclude` 前缀与带扩展名的缺失路径直接 404。
+  `classpath` 的 root 相对包内 `resources/`，`storage` 相对 `<dataRoot>/data/<id>/`，
+  `file` 可写绝对路径或相对 dataRoot。
+- **编程式**：`ctx.resources.mount(path, resolver, policy)`，必须在 `onLoad` / `onEnable`
+  注册；固定 `files` 语义。相对路径映射 `/res/<manifest-id>/<path>/`，绝对路径原样使用。
+  resolver 不跨 ABI，Host 只拿 `(pluginId, mountId)`，经
   `KEEL_SUBJECT_RESOURCE_RESOLVE/PULL/CLOSE` 逐块拉取。
-- **命名空间**：默认 `/res/<manifest-id>/<prefix>/`；绝对前缀必须落在 `/res/` 下，
-  重复前缀拒绝注册。`/res/` 是 Host 保留命名空间，插件路由注册会被拒绝。
-- **鉴权默认 required**，公开资源必须显式写 `none`；配置 permission 时失败回 403，
-  未安装授权实现回 503。
+- **匹配与仲裁**：Host 内建端点最高；普通路由其次（精确路由区分末尾 `/`）；站点按最长
+  路径匹配，同路径按 `server.plugin-priority`（越靠前权重越高）与注册顺序。没有全局 fallback。
+- **鉴权默认 none**：公开资源与 `<img>` 直接引用无需 token；`bearer` 显式用于 fetch /
+  原生客户端，配置 permission 时 403、未装授权实现 503；`signed` 只预留枚举，注册时拒绝。
 - Host 负责 GET/HEAD、单段 Range（206/416）、`ETag` / `If-None-Match`、
   `Last-Modified` / `If-Modified-Since`、`Content-Type`、`Content-Length`、路径归一化与
-  `..` / 反斜杠 / 控制字符拒绝；目录列表与 SPA index fallback 暂未实现。
+  `..` / 反斜杠 / 控制字符拒绝；不做目录列表。
 - 已知边界：`classpath` 条目（尤其 DEFLATED）整条读入内存后再流式写出，适合前端资源；
   大媒体用 `storage` / `file`（真正 `fseek` + 分块读盘）。mingw 的 `file` 大小/偏移
   受 32 位 `long` 限制已用 `_fseeki64` 规避读取，但 `fileSizeOrNull` 仍按 2 GiB 内设计。
-- hello 自检：`/res/hello/web/index.html`（声明式 classpath）、
-  `/res/hello/private/index.html`（required + permission）、
+- hello 自检：`/` → 302 `/hello/`；`/hello/` 与 `/hello/users/123` → index；
+  `/hello/assets/missing.js` → 404；`/res/hello/private/index.html`（bearer + permission）、
   `/res/hello/files/hello.txt`（storage）、`/res/hello/dynamic/hello.txt`（编程式）。
 
 ---

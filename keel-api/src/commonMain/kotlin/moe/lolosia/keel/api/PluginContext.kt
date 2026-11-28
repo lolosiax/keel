@@ -102,12 +102,12 @@ interface PluginContext {
     val routes: Routes
 
     /**
-     * 本插件的只读资源挂载表。
+     * 本插件的只读文件挂载表。
      *
-     * 与 [routes] 一样只在 `onLoad` / `onEnable` 阶段注册；Host 负责 `/res/` 路由、
-     * Range、ETag、鉴权与缓存头，插件只回答「逻辑路径对应哪个资源」。
-     * 声明式挂载写在 `plugin.json` 的 `mounts` 里，适合 classpath / 磁盘 / 存储；
-     * 这里的编程式挂载适合运行时生成或数据库驱动的资源。
+     * 与 [routes] 一样只在 `onLoad` / `onEnable` 阶段注册；Host 负责 Range、ETag、
+     * 鉴权与缓存头，插件只回答「逻辑路径对应哪个资源」。相对路径落在
+     * `/res/<manifest-id>/` 下，绝对路径原样使用；这里是 `files` 语义，没有 index
+     * 与 SPA 回退。需要静态站点请写 `plugin.json` 的 `mounts`（`kind: "web"`）。
      */
     val resources: ResourceMounts
 

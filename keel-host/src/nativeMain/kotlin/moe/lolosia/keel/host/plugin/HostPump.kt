@@ -30,7 +30,7 @@ import moe.lolosia.keel.host.LogHub
 import moe.lolosia.keel.host.auth.HostAuth
 import moe.lolosia.keel.host.config.HostConfigs
 import moe.lolosia.keel.host.console.HostConsole
-import moe.lolosia.keel.host.res.HostResources
+import moe.lolosia.keel.host.res.HostSites
 import moe.lolosia.keel.host.route.HostPermissionCatalog
 import moe.lolosia.keel.host.route.HostRoutes
 import moe.lolosia.keel.host.shared.HostShared
@@ -302,7 +302,7 @@ internal object HostPump {
         val payload = event.payload ?: return true
         if (event.subject == HostSubjects.RESOURCE_REGISTER.toULong()) {
             try {
-                HostResources.registerProgrammatic(
+                HostSites.registerProgrammatic(
                     event.source,
                     ServiceWire.decode(ResourceRegistration.serializer(), payload),
                 )
@@ -797,7 +797,7 @@ internal object HostPump {
                     payload,
                     "资源挂载注册",
                 )
-                HostResources.registerProgrammatic(source, registration)
+                HostSites.registerProgrammatic(source, registration)
                 ByteArray(0)
             }
 

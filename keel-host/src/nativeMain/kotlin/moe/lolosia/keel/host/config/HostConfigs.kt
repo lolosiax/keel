@@ -1,5 +1,6 @@
 package moe.lolosia.keel.host.config
 
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -50,6 +51,30 @@ internal object HostConfigs {
         val config = mainline ?: return null
         return try {
             config.read(Int.serializer(), "server.port")
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * 插件权重：`server.plugin-priority`，越靠前权重越高。
+     *
+     * 用于 `/` 跳转目标的仲裁与同路径站点挂载的选择；缺失或格式错误时返回空表。
+     */
+    fun pluginPriority(): List<String> {
+        val config = mainline ?: return emptyList()
+        return try {
+            config.read(ListSerializer(String.serializer()), "server.plugin-priority")
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /** `server.root-redirect`：`GET /` 的 302 目标；没配时返回 null。 */
+    fun rootRedirect(): String? {
+        val config = mainline ?: return null
+        return try {
+            config.read(String.serializer(), "server.root-redirect").takeIf { it.isNotBlank() }
         } catch (_: Exception) {
             null
         }

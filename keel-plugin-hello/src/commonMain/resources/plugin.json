@@ -11,22 +11,29 @@
     "mingwX64": "lib/mingwX64/keel_plugin_hello.dll"
   },
   "resources": "resources/",
+  "rootRedirect": "/hello/",
   "mounts": [
     {
-      "prefix": "web",
+      "path": "/hello/",
+      "kind": "web",
       "source": "classpath",
       "root": "web",
+      "index": "index.html",
+      "spa": true,
+      "exclude": ["assets/"],
       "auth": "none"
     },
     {
-      "prefix": "private",
+      "path": "/res/hello/private/",
+      "kind": "files",
       "source": "classpath",
       "root": "web",
-      "auth": "required",
+      "auth": "bearer",
       "permission": "hello.greeting"
     },
     {
-      "prefix": "files",
+      "path": "/res/hello/files/",
+      "kind": "files",
       "source": "storage",
       "root": "check",
       "auth": "none"

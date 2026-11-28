@@ -16,7 +16,7 @@ internal object PluginResources : ResourceMounts {
 
     private class Entry(
         val mountId: String,
-        val prefix: String,
+        val path: String,
         val resolver: ResourceResolver,
         val policy: ResourcePolicy,
     )
@@ -36,7 +36,7 @@ internal object PluginResources : ResourceMounts {
     }
 
     override fun mount(
-        prefix: String,
+        path: String,
         resolver: ResourceResolver,
         policy: ResourcePolicy,
     ) {
@@ -47,8 +47,11 @@ internal object PluginResources : ResourceMounts {
             )
         }
         check(!published) { "资源挂载必须在 onLoad / onEnable 阶段注册" }
-        val normalized = normalizePrefix(prefix)
-            ?: throw IllegalArgumentException("非法资源挂载前缀：$prefix")
+        require(policy.auth != ResourceAuth.Signed) {
+            "签名资源尚未启用：$path"
+        }
+        val normalized = normalizePath(path)
+            ?: throw IllegalArgumentException("非法资源挂载路径：$path")
         val mountId = "rm${++nextId}"
         entries += Entry(mountId, normalized, resolver, policy)
     }
@@ -57,7 +60,7 @@ internal object PluginResources : ResourceMounts {
     fun publish() {
         val registration = ResourceRegistration(
             mounts = entries.map {
-                ResourceMountRegistration(it.mountId, it.prefix, it.policy)
+                ResourceMountRegistration(it.mountId, it.path, it.policy)
             },
         )
         sendToHost(
@@ -102,12 +105,13 @@ internal object PluginResources : ResourceMounts {
     }
 
     /**
-     * 归一化挂载前缀：统一 `/`，去掉首尾斜杠；保留「绝对挂载」的前导 `/`。
+     * 归一化挂载路径：统一 `/`，去掉首尾斜杠；保留「绝对挂载」的前导 `/`。
      *
-     * 返回 `null` 表示路径非法。真正是否落在 `/res/` 下由 Host 再校验一次。
+     * 返回 `null` 表示路径非法。相对路径由 Host 拼到 `/res/<manifest-id>/` 下。
      */
-    private fun normalizePrefix(prefix: String): String? {
-        val clean = prefix.trim().replace('\\', '/')
+    private fun normalizePath(path: String): String? {
+        val clean = path.trim().replace('\\', '/')
+        if (clean.any { it.code < 0x20 || it.code == 0x7F }) return null
         val absolute = clean.startsWith("/")
         val segments = clean.trim('/').split('/').filter { it.isNotEmpty() }
         if (segments.any { it == "." || it == ".." || it.contains(':') }) return null

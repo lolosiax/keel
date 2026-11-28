@@ -381,9 +381,10 @@ keel-plugin-<id>/
   请求上下文是 `Context` 快照，**没有 `ctx.call`**；规则见 [doc/web-design.md](doc/web-design.md)。
   大请求体用 `ctx.bodyStream()` / `ctx.bodyBytes()` 分块读取，`ctx.multipart()` 解析表单；
   响应流用 `ResponseBody.Stream`，Host 按 `STREAM_PULL` 逐块拉取（见 web-design §8）。
-  静态 / 动态资源用 `plugin.json.mounts`（classpath / storage / file）或
-  `ctx.resources.mount`（运行时生成）；Host 统一 `/res/`、Range、ETag、鉴权与缓存头，
-  插件路由不得占用 `/res/`。
+  静态站点 / 文件用 `plugin.json.mounts`（`kind: web | files`，来源 classpath / storage / file）
+  或 `ctx.resources.mount`（运行时生成，固定 files 语义）；Host 统一 Range、ETag、鉴权与缓存头。
+  `/` 只做 302，目标由 `server.root-redirect` 或插件 `rootRedirect` 决定；站点路径可任意，
+  同路径按 `server.plugin-priority` 仲裁。插件路由不得占用 `/res/`。
 - **数据库 / ORM**：插件工程显式加 `id("moe.lolosia.keel.database")` 与
   `keel { database { dialect = "sqlite" } }`（不按 `requires` 自动 apply）。
   实体用 `@Table` / `@Id` / `@Column` 写在 `nativeMain`，
@@ -645,7 +646,8 @@ keel-host/src/nativeMain/…/host/capability/           能力包发现 / open /
 keel-host/src/nativeMain/…/host/auth/                 Host 认证授权中间件
 keel-host/src/nativeMain/…/host/config/               YAML 配置读写
 keel-host/src/nativeMain/…/host/res/
-  HostResources                       挂载表、最长前缀匹配、声明式 / 编程式注册
+  HostSites                           站点挂载表、最长路径匹配、插件优先级仲裁
+  SiteKind / SiteMatch / SiteResource   files / web 语义与命中结果
   ClasspathResourceResolver / FileResourceResolver / FileResource
   RemoteResourceResolver / RemoteResource                   编程式挂载的 ABI 代理
 keel-host/src/nativeMain/…/host/route/                路由表与权限目录

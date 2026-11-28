@@ -1,17 +1,9 @@
 package moe.lolosia.keel.host
 
-import io.ktor.http.ContentRange
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
-import io.ktor.http.contentRangeHeaderValue
-import io.ktor.http.defaultForFilePath
-import io.ktor.http.fromHttpToGmtDate
-import io.ktor.http.parseRangesSpecifier
-import io.ktor.http.RangeUnits
-import io.ktor.http.toHttpDate
-import io.ktor.util.date.GMTDate
 import io.ktor.server.application.*
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.*
@@ -19,10 +11,7 @@ import io.ktor.server.request.*
 import io.ktor.server.plugins.cors.routing.CORS
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
-import io.ktor.util.AttributeKey
 import io.ktor.utils.io.*
-import kotlinx.io.readByteArray
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -48,7 +37,6 @@ import moe.lolosia.keel.api.service.ServiceWire
 import moe.lolosia.keel.api.web.HttpRequest
 import moe.lolosia.keel.api.web.HttpRouteRequest
 import moe.lolosia.keel.api.web.HttpRouteResponse
-import moe.lolosia.keel.api.res.ResourceAuth
 import moe.lolosia.keel.api.web.HttpStreamPull
 import moe.lolosia.keel.api.web.HttpStreamWire
 import moe.lolosia.keel.host.auth.*
@@ -56,10 +44,9 @@ import moe.lolosia.keel.host.plugin.HostEvent
 import moe.lolosia.keel.host.plugin.HostPump
 import moe.lolosia.keel.host.plugin.HostRequestBodies
 import moe.lolosia.keel.host.plugin.PluginNames
-import moe.lolosia.keel.host.plugin.StoredRequestBody
-import moe.lolosia.keel.host.res.HostResources
-import moe.lolosia.keel.host.res.ResourceMatch
+import moe.lolosia.keel.host.res.HostSites
 import moe.lolosia.keel.host.route.HostRoutes
+import moe.lolosia.keel.host.route.RouteMatch
 import moe.lolosia.keel.host.sse.HostSse
 import moe.lolosia.keel.host.sse.HostSseContent
 
@@ -68,29 +55,16 @@ import moe.lolosia.keel.host.sse.HostSseContent
  *
  * - `/healthz`：Host 自身存活；
  * - `/ping`：经事件泵向插件发 PING 并等 COMPLETE；
- * - 其余路径：按已注册的路由表分发到插件，载荷是 `HttpRouteRequest` 快照。
+ * - `/api/sse*`：插件推送通道；
+ * - 其余路径：`/` 302 → 插件路由 → 站点挂载（仅 GET / HEAD）→ 404。
  *
  * 请求进入插件时，handler 用 `HostPump.request` 挂起（`suspendCancellableCoroutine`
  * 的等价语义），由泵线程投递并 resume；`ApplicationCall` / `Continuation` 不跨 ABI。
  */
 internal object HostHttp {
 
-    /** 请求体在 Monitoring 阶段读一次，后续分发直接复用（避免二次读流）。 */
-    private val RequestBodyKey = AttributeKey<StoredRequestBody>("keel.http.requestBody")
-
-    /** 小请求体直接随事件载荷下发；超过后落盘，插件按块拉取。 */
-    private const val SMALL_BODY_LIMIT = 64 * 1024
-
-    /** 单次请求体硬上限：1 GiB。 */
-    private const val MAX_BODY_BYTES = 1024L * 1024 * 1024
-
     /** 流式响应单次拉取的最长等待；插件空闲时回 `pending`，Host 继续拉。 */
     private const val STREAM_PULL_TIMEOUT_MS = 30_000L
-
-    /** 出站日志要打印的响应片段，由具体 handler 在响应前写入。 */
-    private val ResponseSnippetKey = AttributeKey<String>("keel.http.responseSnippet")
-
-    private const val BODY_LIMIT = 200
 
     /** SSE 握手：`POST /api/sse` 必须带 `x-upgrade: event-source`。 */
     private const val SSE_UPGRADE_HEADER = "x-upgrade"
@@ -101,20 +75,6 @@ internal object HostHttp {
 
     /** 插件可能比 Host 新：多出来的错误信封字段直接忽略，不要解不出来。 */
     private val JsonLenient = Json { ignoreUnknownKeys = true }
-
-    private fun snippet(bytes: ByteArray): String {
-        val text = bytes.decodeToString()
-        return if (text.length <= BODY_LIMIT) text else
-            text.take(BODY_LIMIT) + "...(${text.length - BODY_LIMIT} more)"
-    }
-
-    private suspend fun ApplicationCall.respondLoggedText(
-        text: String,
-        status: HttpStatusCode = HttpStatusCode.OK,
-    ) {
-        attributes.put(ResponseSnippetKey, snippet(text.encodeToByteArray()))
-        respondText(text, status = status)
-    }
 
     private var engine: EmbeddedServer<*, *>? = null
 
@@ -171,24 +131,16 @@ internal object HostHttp {
 
                 // 请求体只在这里读一次；GET/HEAD 没有语义上的请求体，其余方法（含 WebDAV
                 // 的 PROPFIND / LOCK / MKCOL）一律透传，否则插件拿不到 XML 与上传内容。
-                // 小请求体留在内存随事件载荷下发；超过 [SMALL_BODY_LIMIT] 的落盘，
+                // 小请求体留在内存随事件载荷下发；超过上限的落盘，
                 // 插件经 `ctx.bodyStream()` 分块拉取，避免整包复制进事件泵。
-                val storedBody = try {
-                    call.readRequestBody(method)
-                } catch (_: BodyTooLarge) {
-                    val body = errorBody(413, "请求体超过上限")
-                    call.attributes.put(ResponseSnippetKey, snippet(body.encodeToByteArray()))
-                    call.respondText(body, ContentType.Application.Json, HttpStatusCode.PayloadTooLarge)
-                    return@intercept
-                }
-                call.attributes.put(RequestBodyKey, storedBody)
+                val storedBody = HostHttpBodies.capture(call, method) ?: return@intercept
 
                 HttpLog.inbound(method, path, remote)
                 if (storedBody.length > 0) {
                     HttpLog.inboundBody(
                         remote,
                         if (storedBody.streaming) "[stream ${storedBody.length} bytes]"
-                        else snippet(storedBody.memoryBytes()),
+                        else HostHttpSupport.snippet(storedBody.memoryBytes()),
                     )
                 }
 
@@ -202,16 +154,18 @@ internal object HostHttp {
                         // 对应 ErrorWebFilter：先记完整错误链，再把异常交回引擎
                         HttpLog.error(remote, "$method $path 处理失败", e, Log.site())
                         call.attributes.put(
-                            ResponseSnippetKey,
-                            snippet(e.toString().substringBefore('\n').encodeToByteArray()),
+                            HostHttpSupport.ResponseSnippetKey,
+                            HostHttpSupport.snippet(
+                                e.toString().substringBefore('\n').encodeToByteArray(),
+                            ),
                         )
                         throw e
                     }
                 } finally {
-                    call.attributes.getOrNull(RequestBodyKey)?.let { HostRequestBodies.release(it) }
+                    HostHttpBodies.release(call)
                     val status = call.response.status()?.value ?: 500
                     HttpLog.outbound(status, method, path, remote, mark.elapsedNow().inWholeMilliseconds)
-                    call.attributes.getOrNull(ResponseSnippetKey)?.let {
+                    call.attributes.getOrNull(HostHttpSupport.ResponseSnippetKey)?.let {
                         HttpLog.outboundBody(status, remote, it)
                     }
                 }
@@ -219,20 +173,28 @@ internal object HostHttp {
 
             routing {
                 get("/healthz") {
-                    call.respondLoggedText("ok")
+                    HostHttpSupport.respondLoggedText(call, "ok")
                 }
 
                 get("/ping") {
                     val id = pingPluginId
                     if (id == null) {
-                        call.respondLoggedText("没有已启动的插件", HttpStatusCode.ServiceUnavailable)
+                        HostHttpSupport.respondLoggedText(
+                            call,
+                            "没有已启动的插件",
+                            HttpStatusCode.ServiceUnavailable,
+                        )
                         return@get
                     }
                     val reply = HostPump.request(id, KEEL_SUBJECT_PING.toULong(), null, 2000)
                     if (reply != null && reply.status == KEEL_OK.toInt()) {
-                        call.respondLoggedText("ok")
+                        HostHttpSupport.respondLoggedText(call, "ok")
                     } else {
-                        call.respondLoggedText("插件未响应", HttpStatusCode.GatewayTimeout)
+                        HostHttpSupport.respondLoggedText(
+                            call,
+                            "插件未响应",
+                            HttpStatusCode.GatewayTimeout,
+                        )
                     }
                 }
 
@@ -240,39 +202,47 @@ internal object HostHttp {
                 // 建流请求由浏览器原生 EventSource 发出，带不了自定义头，所以永远是匿名的。
                 post("/api/sse") {
                     if (!call.request.headers[SSE_UPGRADE_HEADER].equals(SSE_UPGRADE_VALUE, ignoreCase = true)) {
-                        call.respondFailure(HttpStatusCode.BadRequest, "缺少 $SSE_UPGRADE_HEADER: $SSE_UPGRADE_VALUE")
+                        HostHttpSupport.respondFailure(
+                            call,
+                            HttpStatusCode.BadRequest,
+                            "缺少 $SSE_UPGRADE_HEADER: $SSE_UPGRADE_VALUE",
+                        )
                         return@post
                     }
                     val id = HostSse.createId()
-                    call.respondLoggedText("""{"code":200,"msg":"success","data":"$id"}""")
+                    HostHttpSupport.respondLoggedText(
+                        call,
+                        """{"code":200,"msg":"success","data":"$id"}""",
+                    )
                 }
 
                 get("/api/sse") {
                     val id = call.request.queryParameters[SSE_ID_PARAM]?.trim()
                     if (id.isNullOrEmpty()) {
-                        call.respondFailure(HttpStatusCode.BadRequest, "缺少查询参数 $SSE_ID_PARAM")
+                        HostHttpSupport.respondFailure(
+                            call,
+                            HttpStatusCode.BadRequest,
+                            "缺少查询参数 $SSE_ID_PARAM",
+                        )
                         return@get
                     }
                     call.respond(HostSseContent(HostSse.open(id)))
                 }
 
                 post("/api/sse/registry") {
-                    val id = sseIdOf(call.attributes.getOrNull(RequestBodyKey)?.memoryBytes())
+                    val id = sseIdOf(HostHttpBodies.get(call)?.memoryBytes())
                     if (id != null) {
                         val headers = call.request.headers.entries()
                             .associate { it.key to it.value.joinToString(",") }
-                        val userId = bearerToken(headers)?.let { token ->
+                        val userId = HostHttpSupport.bearerToken(headers)?.let { token ->
                             runCatching { HostAuth.authenticate(token)?.id }.getOrNull()
                         }
                         if (userId != null) HostSse.bind(id, userId)
                     }
-                    call.respondLoggedText("""{"code":200,"msg":"success","data":{"message":"success"}}""")
-                }
-
-                // Host 独占的资源出口：鉴权、Range、ETag、Content-Type 都在这里统一处理
-                route("/res/{...}") {
-                    get { handleResource(call) }
-                    head { handleResource(call) }
+                    HostHttpSupport.respondLoggedText(
+                        call,
+                        """{"code":200,"msg":"success","data":{"message":"success"}}""",
+                    )
                 }
 
                 route("{...}") {
@@ -317,83 +287,6 @@ internal object HostHttp {
             callerFrames = callSite.toKeelError().chain.firstOrNull()?.frames.orEmpty()
                 .dropWhile { it.symbol.startsWith("kfun:kotlin.Throwable#<init>") },
         )
-    }
-
-    /** 与前端约定的错误体：`{ "data": null, "code": <status>, "msg": "..." }`。 */
-    private fun errorBody(code: Int, message: String): String =
-        """{"data":null,"code":$code,"msg":${jsonString(message)}}"""
-
-    /** 认证 / 授权失败：直接回 JSON 信封，不再进插件。 */
-    private suspend fun ApplicationCall.respondFailure(status: HttpStatusCode, message: String) {
-        val body = errorBody(status.value, message)
-        attributes.put(ResponseSnippetKey, snippet(body.encodeToByteArray()))
-        respondText(body, ContentType.Application.Json, status)
-    }
-
-    /** 取 `Authorization: Bearer <token>`；头名大小写不敏感。 */
-    private fun bearerToken(headers: Map<String, String>): String? =
-        headers.entries
-            .firstOrNull { it.key.equals("Authorization", ignoreCase = true) }
-            ?.value
-            ?.takeIf { it.startsWith("Bearer ", ignoreCase = true) }
-            ?.substring(7)
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-
-    private fun jsonString(text: String): String = buildString {
-        append('"')
-        for (ch in text) {
-            when (ch) {
-                '"' -> append("\\\"")
-                '\\' -> append("\\\\")
-                '\n' -> append("\\n")
-                '\r' -> append("\\r")
-                '\t' -> append("\\t")
-                else -> append(ch)
-            }
-        }
-        append('"')
-    }
-
-    /** 请求体超过硬上限；在 Monitoring 阶段直接回 413。 */
-    private class BodyTooLarge : Exception()
-
-    /**
-     * 读一次请求体：小请求体进内存，大请求体落盘。
-     *
-     * 必须按字节读：WebDAV 的 PUT 是二进制，`receiveText()` 会按 UTF-8 解码把内容弄坏。
-     * 走 `receiveChannel()` 而不是 `receive<ByteArray>()`：后者在空 body 的 OPTIONS
-     * 上会让 Ktor 的转换器解空指针（release 构建直接 ACCESS_VIOLATION）。
-     */
-    private suspend fun ApplicationCall.readRequestBody(method: String): StoredRequestBody {
-        if (method.equals("GET", ignoreCase = true) || method.equals("HEAD", ignoreCase = true)) {
-            return HostRequestBodies.memory(ByteArray(0))
-        }
-        val contentLength = request.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: -1
-        if (contentLength > MAX_BODY_BYTES) throw BodyTooLarge()
-        if (contentLength == 0L) return HostRequestBodies.memory(ByteArray(0))
-
-        val channel = receiveChannel()
-        if (contentLength in 1L..SMALL_BODY_LIMIT.toLong()) {
-            return HostRequestBodies.memory(channel.readRemaining(contentLength).readByteArray())
-        }
-
-        val spool = HostRequestBodies.openSpool()
-        try {
-            val buffer = ByteArray(64 * 1024)
-            var total = 0L
-            while (true) {
-                val read = channel.readAvailable(buffer, 0, buffer.size)
-                if (read <= 0) break
-                total += read
-                if (total > MAX_BODY_BYTES) throw BodyTooLarge()
-                spool.append(buffer, read)
-            }
-            return spool.finish()
-        } catch (t: Throwable) {
-            spool.abort()
-            throw t
-        }
     }
 
     /**
@@ -441,20 +334,60 @@ internal object HostHttp {
         }
     }
 
+    /**
+     * 兜底分发：`/` 跳转 → 插件路由 → 站点 -> 404。
+     *
+     * Ktor 内建的 `/healthz`、`/ping`、`/api/sse*` 已在前面的路由里注册，优先级最高；
+     * 这里只处理它们之外的请求。站点不参与任何全局兜底：没有挂载命中就是 404。
+     */
     private suspend fun dispatch(call: ApplicationCall) {
+        val path = call.request.path()
+        val method = call.request.httpMethod.value
+
+        // `/` 只做 302：目标由 server.root-redirect 或插件 rootRedirect 决定
+        if (path == "/") {
+            if (method.equals(HttpMethod.Get.value, true) || method.equals(HttpMethod.Head.value, true)) {
+                val target = HostSites.rootRedirect()
+                if (target == null) {
+                    HostHttpSupport.respondLoggedText(call, "not found", HttpStatusCode.NotFound)
+                } else {
+                    call.response.headers.append(HttpHeaders.Location, target, safeOnly = false)
+                    call.respond(HttpStatusCode.Found)
+                }
+            } else {
+                HostHttpSupport.respondLoggedText(call, "not found", HttpStatusCode.NotFound)
+            }
+            return
+        }
+
+        // `/res/` 是资源保留命名空间：插件路由（包括根级通配）不得吞掉它
+        val reservedResourcePath = path == "/res" || path.startsWith("/res/")
+        val match = if (reservedResourcePath) null else HostRoutes.match(method, path)
+        if (match != null) {
+            handleRoute(call, match)
+            return
+        }
+
+        // 站点只接受 GET / HEAD；其余方法继续按未命中处理
+        if (method.equals(HttpMethod.Get.value, true) || method.equals(HttpMethod.Head.value, true)) {
+            val site = HostSites.match(path)
+            if (site != null) {
+                HostSitesHttp.handle(call, site)
+                return
+            }
+        }
+        HostHttpSupport.respondLoggedText(call, "not found", HttpStatusCode.NotFound)
+    }
+
+    private suspend fun handleRoute(call: ApplicationCall, match: RouteMatch) {
         // 这一层是 suspend，影子栈看不到；用调用点标注一帧，调试器才能把「谁在等插件」拼全
         val trace = intArrayOf(Debug.bridgeId(Log.site()))
         val remote = remoteInfoOf(call)
         val path = call.request.path()
         val method = call.request.httpMethod.value
-        val match = HostRoutes.match(method, path)
-        if (match == null) {
-            call.respondLoggedText("not found", HttpStatusCode.NotFound)
-            return
-        }
 
         // 请求体已在 Monitoring 阶段读过，这里直接复用，避免二次读流
-        val storedBody = call.attributes.getOrNull(RequestBodyKey)
+        val storedBody = HostHttpBodies.get(call)
             ?: HostRequestBodies.memory(ByteArray(0))
         val request = HttpRequest(
             method = method,
@@ -473,11 +406,11 @@ internal object HostHttp {
                 "$method $path 需要权限 ${match.permissions.joinToString()}，但未安装授权实现",
                 tag = "Auth",
             )
-            call.respondFailure(HttpStatusCode.ServiceUnavailable, "服务未安装授权实现")
+            HostHttpSupport.respondFailure(call, HttpStatusCode.ServiceUnavailable, "服务未安装授权实现")
             return
         }
 
-        val token = bearerToken(request.headers)
+        val token = HostHttpSupport.bearerToken(request.headers)
         val authenticated = if (token == null) {
             null
         } else {
@@ -485,7 +418,7 @@ internal object HostHttp {
                 HostAuth.authenticate(token)
             } catch (e: AuthUnavailableException) {
                 Log.warn("$method $path 认证失败：${e.message}", tag = "Auth")
-                call.respondFailure(HttpStatusCode.ServiceUnavailable, e.message ?: "认证服务不可用")
+                HostHttpSupport.respondFailure(call, HttpStatusCode.ServiceUnavailable, e.message ?: "认证服务不可用")
                 return
             }
         }
@@ -500,7 +433,7 @@ internal object HostHttp {
                 // 只有需要权限判定的路由必须拒绝；其余路由按未富化快照执行
                 if (match.permissions.isNotEmpty()) {
                     Log.warn("$method $path 授权快照不可用：${e.message}", tag = "Auth")
-                    call.respondFailure(HttpStatusCode.ServiceUnavailable, e.message ?: "授权服务不可用")
+                    HostHttpSupport.respondFailure(call, HttpStatusCode.ServiceUnavailable, e.message ?: "授权服务不可用")
                     return
                 }
                 Log.warn("$method $path 授权快照不可用，按空规则继续：${e.message}", tag = "Auth")
@@ -511,24 +444,24 @@ internal object HostHttp {
         // 白名单只免「没登录就 401」，不免权限
         val needsLogin = path.startsWith("/api/") && !HostAuth.isWhitelisted(path)
         if (needsLogin && user == null) {
-            call.respondFailure(HttpStatusCode.Unauthorized, "身份认证失败，请重新登录")
+            HostHttpSupport.respondFailure(call, HttpStatusCode.Unauthorized, "身份认证失败，请重新登录")
             return
         }
 
         if (match.permissions.isNotEmpty()) {
             val userId = user?.id ?: run {
-                call.respondFailure(HttpStatusCode.Unauthorized, "身份认证失败，请重新登录")
+                HostHttpSupport.respondFailure(call, HttpStatusCode.Unauthorized, "身份认证失败，请重新登录")
                 return
             }
             val granted = try {
                 HostAuth.authorize(userId, match.permissions)
             } catch (e: AuthUnavailableException) {
                 Log.warn("$method $path 授权失败：${e.message}", tag = "Auth")
-                call.respondFailure(HttpStatusCode.ServiceUnavailable, e.message ?: "授权服务不可用")
+                HostHttpSupport.respondFailure(call, HttpStatusCode.ServiceUnavailable, e.message ?: "授权服务不可用")
                 return
             }
             if (!granted) {
-                call.respondFailure(HttpStatusCode.Forbidden, "没有权限访问该资源")
+                HostHttpSupport.respondFailure(call, HttpStatusCode.Forbidden, "没有权限访问该资源")
                 return
             }
         }
@@ -553,7 +486,8 @@ internal object HostHttp {
 
         // 准入：每插件在途上限。超过后立刻 503，不再读更多请求，也不把压力堆进插件。
         if (!HostPump.tryAdmit(match.pluginId)) {
-            call.respondFailure(
+            HostHttpSupport.respondFailure(
+                call,
                 HttpStatusCode.ServiceUnavailable,
                 "插件 ${PluginNames.of(match.pluginId)} 在途请求已达上限",
             )
@@ -576,7 +510,7 @@ internal object HostHttp {
             // 自己记录并返回 JSON，不再把异常抛给 Ktor（避免它再打一遍 Unhandled）
             HttpLog.error(remote, "$method $path 处理失败", error, Log.site())
             call.respondText(
-                text = errorBody(500, error.chain.firstOrNull()?.message ?: "插件执行失败"),
+                text = HostHttpSupport.errorBody(500, error.chain.firstOrNull()?.message ?: "插件执行失败"),
                 contentType = ContentType.Application.Json,
                 status = HttpStatusCode.InternalServerError,
             )
@@ -591,14 +525,14 @@ internal object HostHttp {
             }
         }
         if (response == null) {
-            call.respondLoggedText("插件无响应", HttpStatusCode.GatewayTimeout)
+            HostHttpSupport.respondLoggedText(call, "插件无响应", HttpStatusCode.GatewayTimeout)
             return
         }
 
         // 出站日志要打印的响应体（截断）；流式响应只标记存在
         call.attributes.put(
-            ResponseSnippetKey,
-            if (response.streamId != null) "[stream]" else snippet(response.body),
+            HostHttpSupport.ResponseSnippetKey,
+            if (response.streamId != null) "[stream]" else HostHttpSupport.snippet(response.body),
         )
 
         // 插件给的自定义头（WebDAV 的 DAV / Allow / ETag / Content-Range 等）；
@@ -643,222 +577,4 @@ internal object HostHttp {
         }
     }
 
-    /**
-     * `/res/` 的统一出口：鉴权、条件请求、单段 Range、Content-Type 与流式写出。
-     *
-     * 插件 / 声明式 resolver 只提供元数据与内容流；所有 HTTP 语义都在这里完成，
-     * 避免每个插件各写一套不一致的实现。
-     */
-    private suspend fun handleResource(call: ApplicationCall) {
-        val method = call.request.httpMethod.value
-        val path = call.request.path()
-        val match = HostResources.match(path)
-        if (match == null) {
-            call.respondLoggedText("not found", HttpStatusCode.NotFound)
-            return
-        }
-
-        // 鉴权：默认 required，公开挂载必须在策略里显式写 none
-        val policy = match.policy
-        if (policy.auth == ResourceAuth.Required) {
-            val headers = call.request.headers.entries()
-                .associate { it.key to it.value.joinToString(",") }
-            val token = bearerToken(headers)
-            val user = if (token == null) {
-                null
-            } else {
-                try {
-                    HostAuth.authenticate(token)
-                } catch (e: AuthUnavailableException) {
-                    Log.warn("$method $path 认证失败：${e.message}", tag = "Auth")
-                    call.respondFailure(HttpStatusCode.ServiceUnavailable, e.message ?: "认证服务不可用")
-                    return
-                }
-            }
-            if (user == null) {
-                call.respondFailure(HttpStatusCode.Unauthorized, "身份认证失败，请重新登录")
-                return
-            }
-
-            val permission = policy.permission
-            if (permission != null) {
-                if (!HostAuth.hasAuthorizer()) {
-                    call.respondFailure(HttpStatusCode.ServiceUnavailable, "服务未安装授权实现")
-                    return
-                }
-                val granted = try {
-                    HostAuth.authorize(user.id, listOf(permission))
-                } catch (e: AuthUnavailableException) {
-                    Log.warn("$method $path 授权失败：${e.message}", tag = "Auth")
-                    call.respondFailure(HttpStatusCode.ServiceUnavailable, e.message ?: "授权服务不可用")
-                    return
-                }
-                if (!granted) {
-                    call.respondFailure(HttpStatusCode.Forbidden, "没有权限访问该资源")
-                    return
-                }
-            }
-        }
-
-        val resource = try {
-            match.resolver.resolve(match.name)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            Log.warn("$method $path 资源解析失败：${e.message}", tag = "Res")
-            call.respondFailure(HttpStatusCode.InternalServerError, "资源解析失败")
-            return
-        }
-        if (resource == null) {
-            call.respondLoggedText("not found", HttpStatusCode.NotFound)
-            return
-        }
-
-        val size = resource.size
-        val lastModified = resource.lastModified
-        val etag = (resource.etag ?: if (size != null && lastModified != null) {
-            """W/"$size-$lastModified""""
-        } else {
-            null
-        })?.takeIf { value -> value.none { it == '\r' || it == '\n' } }
-
-        etag?.let { call.response.headers.append(HttpHeaders.ETag, it, safeOnly = false) }
-        lastModified?.let {
-            call.response.headers.append(
-                HttpHeaders.LastModified,
-                GMTDate(it).toHttpDate(),
-                safeOnly = false,
-            )
-        }
-        if (policy.cacheControl.isNotBlank()) {
-            call.response.headers.append(
-                HttpHeaders.CacheControl,
-                policy.cacheControl,
-                safeOnly = false,
-            )
-        }
-        if (resource.seekable && size != null) {
-            call.response.headers.append(HttpHeaders.AcceptRanges, "bytes", safeOnly = false)
-        }
-
-        // 条件请求：If-None-Match 优先于 If-Modified-Since
-        val ifNoneMatch = call.request.headers[HttpHeaders.IfNoneMatch]
-        if (etagMatches(ifNoneMatch, etag)) {
-            call.attributes.put(ResponseSnippetKey, "[res ${match.name} 304]")
-            call.respond(HttpStatusCode.NotModified)
-            return
-        }
-        if (ifNoneMatch == null && lastModified != null) {
-            val since = call.request.headers[HttpHeaders.IfModifiedSince]
-            val sinceMs = since?.let {
-                runCatching { it.fromHttpToGmtDate().timestamp }.getOrNull()
-            }
-            if (sinceMs != null && lastModified / 1000 <= sinceMs / 1000) {
-                call.attributes.put(ResponseSnippetKey, "[res ${match.name} 304]")
-                call.respond(HttpStatusCode.NotModified)
-                return
-            }
-        }
-
-        // 单段 Range；资源不可 seek 或长度未知时按 RFC 忽略 Range，返回 200 全量
-        var start = 0L
-        var endExclusive: Long? = size
-        var partial = false
-        val rangeHeader = call.request.headers[HttpHeaders.Range]
-        if (rangeHeader != null && resource.seekable && size != null && size > 0) {
-            val spec = parseRangesSpecifier(rangeHeader)
-            if (spec != null && spec.ranges.size == 1) {
-                val range = resolveRange(spec.ranges.single(), size)
-                if (range == null) {
-                    call.response.headers.append(
-                        HttpHeaders.ContentRange,
-                        "bytes */$size",
-                        safeOnly = false,
-                    )
-                    call.attributes.put(ResponseSnippetKey, "[res ${match.name} 416]")
-                    call.respondFailure(
-                        HttpStatusCode.RequestedRangeNotSatisfiable,
-                        "请求的 Range 超出资源范围",
-                    )
-                    return
-                }
-                start = range.first
-                endExclusive = range.last + 1
-                partial = true
-            }
-        }
-
-        val length = endExclusive?.let { it - start }
-        val status = if (partial) HttpStatusCode.PartialContent else HttpStatusCode.OK
-        val contentType = resource.contentType
-            ?.let { runCatching { ContentType.parse(it) }.getOrNull() }
-            ?: ContentType.defaultForFilePath(match.name)
-
-        if (partial) {
-            call.response.headers.append(
-                HttpHeaders.ContentRange,
-                contentRangeHeaderValue(
-                    range = start until endExclusive!!,
-                    fullLength = size,
-                    unit = RangeUnits.Bytes,
-                ),
-                safeOnly = false,
-            )
-        }
-        val rangeText = if (partial) " range=$start-${endExclusive!! - 1}" else ""
-        call.attributes.put(
-            ResponseSnippetKey,
-            "[res ${match.name} size=${size ?: "?"}$rangeText]",
-        )
-
-        if (method.equals(HttpMethod.Head.value, ignoreCase = true)) {
-            // 用 writer 写空内容：contentLength 由 Ktor 统一写一次头，
-            // 避免再手工 append 后与 respondBytes 的 0 长度头冲突。
-            call.respondBytesWriter(contentType, status, length) { }
-            return
-        }
-
-        try {
-            call.respondBytesWriter(contentType, status, length) {
-                resource.open(start, length).collect { chunk ->
-                    if (chunk.isNotEmpty()) writeFully(chunk)
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            Log.warn("$method $path 资源写出失败：${e.message}", tag = "Res")
-            throw e
-        }
-    }
-
-    private fun resolveRange(range: ContentRange, size: Long): LongRange? = when (range) {
-        is ContentRange.Bounded -> {
-            if (range.from >= size) {
-                null
-            } else {
-                val end = minOf(range.to, size - 1)
-                if (end < range.from) null else range.from..end
-            }
-        }
-
-        is ContentRange.TailFrom -> {
-            if (range.from >= size) null else range.from..(size - 1)
-        }
-
-        is ContentRange.Suffix -> {
-            if (range.lastCount <= 0) null
-            else maxOf(0L, size - range.lastCount)..(size - 1)
-        }
-    }
-
-    private fun etagMatches(header: String?, etag: String?): Boolean {
-        if (header == null || etag == null) return false
-        if (header.trim() == "*") return true
-        val target = normalizeEtag(etag)
-        return header.split(',').any { normalizeEtag(it.trim()) == target }
-    }
-
-    private fun normalizeEtag(value: String): String =
-        value.trim().removePrefix("W/").trim().trim('"')
 }

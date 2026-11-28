@@ -55,15 +55,25 @@ internal object HostRoutes {
      *
      * 通配只允许出现在最后一段，匹配剩余的全部路径（可以为空）；参数值是**未解码的原始段**
      * 用 `/` 拼回去，WebDAV 这类协议自己决定怎么解码，Host 不替它做路径归一化。
+     *
+     * 无通配的精确路由区分末尾 `/`：`/hello` 与 `/hello/` 分别命中不同目标，
+     * 这样插件可以把 SPA 挂到 `/hello/` 而不被同名的 `/hello` 路由吞掉。
      */
     fun match(method: String, path: String): RouteMatch? {
         val snapshot = entries
         val parts = path.trim('/').split('/').filter { it.isNotEmpty() }
+        val pathTrailing = path.length > 1 && path.endsWith('/')
 
         snapshot.forEach entryLoop@ { entry ->
             if (!entry.descriptor.method.equals(method, ignoreCase = true)) return@entryLoop
 
             val pattern = entry.descriptor.path.trim('/').split('/').filter { it.isNotEmpty() }
+            val wildcard = pattern.any { it == "{...}" || (it.startsWith("{") && it.endsWith("...}")) }
+            if (!wildcard) {
+                val patternTrailing = entry.descriptor.path.length > 1 &&
+                    entry.descriptor.path.endsWith('/')
+                if (pathTrailing != patternTrailing) return@entryLoop
+            }
             val params = mutableMapOf<String, String>()
 
             for (index in pattern.indices) {
