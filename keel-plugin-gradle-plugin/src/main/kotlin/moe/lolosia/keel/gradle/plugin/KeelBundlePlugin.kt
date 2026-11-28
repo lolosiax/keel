@@ -27,6 +27,10 @@ class KeelBundlePlugin : Plugin<Project> {
         project.afterEvaluate {
             if (!keelPlugin.enabled) return@afterEvaluate
             val executable = keelPlugin.executable
+            // 示例 / CI 可以不改构建脚本，用 -Pkeel.executable=true 临时出单文件
+            (project.findProperty("keel.executable") as String?)?.let { raw ->
+                executable.enabled = raw.trim().equals("true", ignoreCase = true)
+            }
             if (!executable.enabled) return@afterEvaluate
             // 命令行属性优先于工程里写死的值（CI 用 -Pkeel.buildType=RELEASE 出包）
             (project.findProperty("keel.buildType") as String?)?.let { executable.buildType = it }
@@ -58,12 +62,12 @@ class KeelBundlePlugin : Plugin<Project> {
             val targets = kotlin.targets.withType(KotlinNativeTarget::class.java)
                 .filter { target ->
                     target.binaries.withType(SharedLibrary::class.java).isNotEmpty() &&
-                        (keelPlugin.targets.isEmpty() || target.name in keelPlugin.targets)
+                        (keelPlugin.selectedTargets().isEmpty() || target.name in keelPlugin.selectedTargets())
                 }
             if (targets.isEmpty()) {
                 throw GradleException(
                     "keelPlugin.executable.enabled = true，但没有可打包的 native sharedLib 目标" +
-                        "（keelPlugin.targets = ${keelPlugin.targets}）"
+                        "（keelPlugin.targets = ${keelPlugin.selectedTargets()}）"
                 )
             }
 

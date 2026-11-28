@@ -5,11 +5,13 @@
 .DESCRIPTION
     默认走 linuxX64 + WSL：构建 release Host 与 hello 的 `.keel`，在 WSL 里启动、
     请求 /healthz、/hello、/echo，并检查退出码与崩溃报告。
+    `-SingleFile` 改为构建单 exe（内嵌 bundle + Linux trailer），不依赖 plugins 目录。
     `-Target linuxArm64` 只产出运行目录，不执行（Windows 无法直接跑 arm64），
     目录可直接打包上传到 RK3566。
 
 .EXAMPLE
     pwsh scripts/smoke-linux.ps1
+    pwsh scripts/smoke-linux.ps1 -SingleFile
     pwsh scripts/smoke-linux.ps1 -Target linuxArm64 -ServeMs 12000
 #>
 param(
@@ -17,6 +19,7 @@ param(
     [string]$Target = 'linuxX64',
     [int]$ServeMs = 12000,
     [int]$Port = 18191,
+    [switch]$SingleFile,
     [switch]$SkipBuild
 )
 
@@ -31,40 +34,70 @@ $includes = @(
     '--include-build=../keel-abi',
     '--include-build=../keel-logger-compiler-plugin'
 )
+$suffix = $Target.Substring(0, 1).ToUpper() + $Target.Substring(1)
 
-function Invoke-Gradle([string]$projectDir, [string[]]$tasks) {
-    $args = @('-p', (Join-Path $repo $projectDir)) + $tasks + $includes +
+function Invoke-Gradle([string]$projectDir, [string[]]$tasks, [string[]]$extra = @()) {
+    $args = @('-p', (Join-Path $repo $projectDir)) + $tasks + $includes + $extra +
         @('-Dhttp.proxyHost=', '-Dhttps.proxyHost=', $jvmArgs)
     & $gradlew @args
     if ($LASTEXITCODE -ne 0) { throw "Gradle 失败：$projectDir $($tasks -join ' ')" }
 }
 
 if (-not $SkipBuild) {
-    Invoke-Gradle 'keel-host' @("linkReleaseExecutable$Target")
-    Invoke-Gradle 'keel-plugin-hello' @(
-        'keelPackageRelease',
-        "-Pkeel.targets=$Target",
-        '-Pkeel.buildType=RELEASE'
-    )
+    if ($SingleFile) {
+        # 单 exe 使用 mavenLocal 里的 release launcher；先确保是当前源码构建的版本
+        Invoke-Gradle 'keel-launcher' @(
+            "keelLauncherPackageRelease$suffix",
+            "publishLauncherRelease${suffix}PublicationToMavenLocal"
+        ) @('--include-build=../keel-host')
+        Invoke-Gradle 'keel-plugin-hello' @(
+            'keelExecutable',
+            '-Pkeel.executable=true',
+            "-Pkeel.targets=$Target",
+            '-Pkeel.buildType=RELEASE'
+        )
+    } else {
+        Invoke-Gradle 'keel-host' @("linkReleaseExecutable$Target")
+        Invoke-Gradle 'keel-plugin-hello' @(
+            'keelPackageRelease',
+            "-Pkeel.targets=$Target",
+            '-Pkeel.buildType=RELEASE'
+        )
+    }
 }
-
-$hostExe = Join-Path $repo "keel-host/build/bin/$Target/releaseExecutable/keel-host.kexe"
-if (-not (Test-Path $hostExe)) { throw "找不到 Host：$hostExe" }
-$pluginPackage = Get-ChildItem (Join-Path $repo 'keel-plugin-hello/build/keel') -Filter '*-release.keel' |
-    Sort-Object LastWriteTime | Select-Object -Last 1
-if (-not $pluginPackage) { throw '找不到 hello 的 release .keel，请先构建 keelPackageRelease' }
 
 $runDir = Join-Path $repo "build/smoke-linux/$Target"
 if (Test-Path $runDir) { Remove-Item -Recurse -Force $runDir }
-New-Item -ItemType Directory -Force -Path (Join-Path $runDir 'plugins') | Out-Null
-Copy-Item $hostExe (Join-Path $runDir 'keel-host.kexe')
-Copy-Item $pluginPackage.FullName (Join-Path $runDir 'plugins/keel-plugin-hello.keel')
+New-Item -ItemType Directory -Force -Path $runDir | Out-Null
+
+if ($SingleFile) {
+    $appExe = Join-Path $repo "keel-plugin-hello/build/keel/$Target/keel-plugin-hello"
+    if (-not (Test-Path $appExe)) { throw "找不到单 exe：$appExe" }
+    Copy-Item $appExe (Join-Path $runDir 'keel-plugin-hello')
+    $runExe = 'keel-plugin-hello'
+    $mode = 'single'
+} else {
+    $hostExe = Join-Path $repo "keel-host/build/bin/$Target/releaseExecutable/keel-host.kexe"
+    if (-not (Test-Path $hostExe)) { throw "找不到 Host：$hostExe" }
+    $pluginPackage = Get-ChildItem (Join-Path $repo 'keel-plugin-hello/build/keel') -Filter '*-release.keel' |
+        Sort-Object LastWriteTime | Select-Object -Last 1
+    if (-not $pluginPackage) { throw '找不到 hello 的 release .keel，请先构建 keelPackageRelease' }
+    New-Item -ItemType Directory -Force -Path (Join-Path $runDir 'plugins') | Out-Null
+    Copy-Item $hostExe (Join-Path $runDir 'keel-host.kexe')
+    Copy-Item $pluginPackage.FullName (Join-Path $runDir 'plugins/keel-plugin-hello.keel')
+    $runExe = 'keel-host.kexe'
+    $mode = 'plugins'
+}
 Write-Host "运行目录：$runDir"
 
 if ($Target -eq 'linuxArm64') {
     Write-Host 'linuxArm64 产物已就绪；把整个目录传到板子后执行：'
-    Write-Host '  chmod +x keel-host.kexe'
-    Write-Host "  KEEL_DATA_HOME=`$PWD/data KEEL_CACHE_HOME=`$PWD/cache ./keel-host.kexe --plugins ./plugins --http=$Port --serve-ms=$ServeMs"
+    Write-Host "  chmod +x $runExe"
+    if ($SingleFile) {
+        Write-Host "  KEEL_DATA_HOME=`$PWD/data KEEL_CACHE_HOME=`$PWD/cache ./$runExe --http=$Port --serve-ms=$ServeMs"
+    } else {
+        Write-Host "  KEEL_DATA_HOME=`$PWD/data KEEL_CACHE_HOME=`$PWD/cache ./$runExe --plugins ./plugins --http=$Port --serve-ms=$ServeMs"
+    }
     return
 }
 
@@ -74,13 +107,19 @@ $linuxRepo = '/mnt/' + $repo.Substring(0, 1).ToLower() + $repo.Substring(2).Repl
 $runScript = Join-Path $runDir 'run.sh'
 $bash = @'
 set -e
-PORT="$1"
-SERVE_MS="$2"
+MODE="$1"
+EXE="$2"
+PORT="$3"
+SERVE_MS="$4"
 rm -rf data cache logs
 export KEEL_DATA_HOME="$PWD/data"
 export KEEL_CACHE_HOME="$PWD/cache"
 export NO_COLOR=1
-./keel-host.kexe --plugins ./plugins --http="$PORT" --serve-ms="$SERVE_MS" > host.log 2>&1 &
+if [ "$MODE" = "single" ]; then
+    ./"$EXE" --http="$PORT" --serve-ms="$SERVE_MS" > host.log 2>&1 &
+else
+    ./"$EXE" --plugins ./plugins --http="$PORT" --serve-ms="$SERVE_MS" > host.log 2>&1 &
+fi
 pid=$!
 trap 'kill $pid 2>/dev/null || true' EXIT
 sleep 5
@@ -102,6 +141,12 @@ code=$(curl -sS -m 5 -o /tmp/keel-echo -w '%{http_code}' -X POST \
 echo "PASS /echo -> 200"
 wait $pid
 trap - EXIT
+if [ "$MODE" = "single" ]; then
+    grep -q 'source: embedded://' data/logs/keel-*.log || {
+        echo 'FAIL 未从内嵌 bundle 加载插件'
+        exit 1
+    }
+fi
 if ls data/logs/crash/*.log >/dev/null 2>&1; then
     echo 'FAIL 出现崩溃报告'
     ls data/logs/crash
@@ -114,6 +159,6 @@ Set-Content -Path $runScript -Value $bash -Encoding utf8NoBOM
 (Get-Content $runScript -Raw).Replace("`r`n", "`n") | Set-Content -Path $runScript -Encoding utf8NoBOM -NoNewline
 
 $wslRun = "$linuxRepo/build/smoke-linux/$Target/run.sh"
-& wsl -e bash -lc "rm -rf $wslDir && cp -r '$linuxRepo/build/smoke-linux/$Target' $wslDir && cd $wslDir && chmod +x keel-host.kexe run.sh && bash run.sh $Port $ServeMs"
+& wsl -e bash -lc "rm -rf $wslDir && cp -r '$linuxRepo/build/smoke-linux/$Target' $wslDir && cd $wslDir && chmod +x '$runExe' run.sh && bash run.sh $mode '$runExe' $Port $ServeMs"
 if ($LASTEXITCODE -ne 0) { throw "冒烟失败（退出码 $LASTEXITCODE），日志：$runDir/host.log" }
 Write-Host '冒烟通过'

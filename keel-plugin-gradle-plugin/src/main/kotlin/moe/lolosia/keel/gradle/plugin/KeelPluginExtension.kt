@@ -82,6 +82,21 @@ open class KeelPluginExtension(private val project: Project) {
         targets += name
     }
 
+    /**
+     * 本次构建实际打包的目标：`-Pkeel.targets` 优先，否则用构建脚本里的 `target(...)`。
+     *
+     * 读取时解析而不是在 afterEvaluate 里改写 [targets]，这样单 exe（bundle）与
+     * `.keel` 打包看到的是同一份结果，不受两个插件 afterEvaluate 顺序影响。
+     */
+    fun selectedTargets(): List<String> {
+        val override = (project.findProperty("keel.targets") as String?)
+            ?.split(',')
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            .orEmpty()
+        return override.ifEmpty { targets }
+    }
+
     fun targets(vararg names: String) {
         targets += names
     }

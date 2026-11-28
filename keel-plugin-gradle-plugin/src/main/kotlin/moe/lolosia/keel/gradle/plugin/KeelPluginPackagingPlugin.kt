@@ -185,17 +185,9 @@ class KeelPluginPackagingPlugin : Plugin<Project> {
                 if (!extension.enabled) return@afterEvaluate
                 // 命令行属性优先于工程里写死的值
                 (project.findProperty("keel.buildType") as String?)?.let { extension.buildType = it }
-                // 同一个工程在不同平台出包：-Pkeel.targets=linuxArm64 只打该目标
-                (project.findProperty("keel.targets") as String?)?.let { override ->
-                    val names = override.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-                    if (names.isNotEmpty()) {
-                        extension.targets.clear()
-                        extension.targets += names
-                    }
-                }
 
                 val kotlin = project.extensions.getByType(KotlinMultiplatformExtension::class.java)
-                val selected = extension.targets.ifEmpty { listOf(hostTargetName()) }
+                val selected = extension.selectedTargets().ifEmpty { listOf(hostTargetName()) }
 
                 kotlin.targets.withType(KotlinNativeTarget::class.java).configureEach { target ->
                     if (target.name !in selected) return@configureEach

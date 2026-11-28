@@ -13,7 +13,7 @@ import org.gradle.api.file.ConfigurableFileCollection
  */
 open class KeelExecutableExtension(private val project: Project) {
 
-    /** 是否产出单 exe；默认关闭。 */
+    /** 是否产出单 exe；默认关闭，可用 `-Pkeel.executable=true` 临时覆盖。 */
     var enabled: Boolean = false
 
     /**

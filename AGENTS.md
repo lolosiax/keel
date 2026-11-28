@@ -103,9 +103,13 @@ gradlew -p keel-plugin-hello keelPrepareRun
 # 跨目标出包：只打 linuxArm64，plugin.json 的 lib 表按实际产物自动补全
 gradlew -p keel-plugin-hello keelPackageRelease "-Pkeel.targets=linuxArm64" "-Pkeel.buildType=RELEASE"
 
+# 单 exe：不改构建脚本，命令行开启；输出 build/keel/<target>/<name>[.exe]
+gradlew -p keel-plugin-hello keelExecutable "-Pkeel.executable=true" "-Pkeel.targets=linuxArm64" "-Pkeel.buildType=RELEASE"
+
 # Linux 冒烟（linuxX64 走 WSL；linuxArm64 只产出可上传目录）
 pwsh scripts/smoke-linux.ps1
 pwsh scripts/smoke-linux.ps1 -Target linuxArm64
+pwsh scripts/smoke-linux.ps1 -SingleFile
 
 # V1 提交制：确认插件的 api/ 生成物已经随源码提交（过期则失败）
 gradlew -p keel-plugin-animal keelApiCheck
