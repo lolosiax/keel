@@ -22,7 +22,12 @@ internal object HostRuntime {
         // 中断标志由 HostBootstrap 在启动时就装好；这里只轮询
         // 有 HTTP 但没有显式 serve 选项时常驻，否则服务一启动就退出
         val effectiveServe = serveMillis ?: if (httpPort != null) 0L else null
-        httpPort?.let { HostHttp.start(it, HostPlugins.enabled().firstOrNull()?.pluginId) }
+        httpPort?.let {
+            HostHttp.start(it, HostPlugins.enabled().firstOrNull()?.pluginId)
+            // Ktor 的 native 网络层启动时会安装自己的 SIGINT / SIGTERM 处理器，
+            // 覆盖启动阶段装的那个；这里重装回来，`systemd stop` / Ctrl+C 才能走优雅停机。
+            HostBootstrap.installShutdownHook()
+        }
 
         if (effectiveServe != null) HostConsole.start()
         // 插件、HTTP 与控制台都已就绪；HTTP 的连接绑定在 HostHttp.start 里已经等到
