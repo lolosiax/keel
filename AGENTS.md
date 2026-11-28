@@ -100,6 +100,13 @@ gradlew -p keel-plugin-hello linkReleaseSharedLibLinuxArm64
 # 只组装运行目录（不启动 Host），供 IDE / 调试器使用
 gradlew -p keel-plugin-hello keelPrepareRun
 
+# 跨目标出包：只打 linuxArm64，plugin.json 的 lib 表按实际产物自动补全
+gradlew -p keel-plugin-hello keelPackageRelease "-Pkeel.targets=linuxArm64" "-Pkeel.buildType=RELEASE"
+
+# Linux 冒烟（linuxX64 走 WSL；linuxArm64 只产出可上传目录）
+pwsh scripts/smoke-linux.ps1
+pwsh scripts/smoke-linux.ps1 -Target linuxArm64
+
 # V1 提交制：确认插件的 api/ 生成物已经随源码提交（过期则失败）
 gradlew -p keel-plugin-animal keelApiCheck
 gradlew -p keel-plugin-hello keelApiCheck
@@ -659,4 +666,6 @@ doc/                                   设计与计划
   记忆/实现现状.md                     逐模块实现现状（原任务记忆 §3）
   记忆/验证记录.md                     历史冒烟快照（原任务记忆 §4）
   记忆/踩坑.md                         按主题分组的踩坑（原任务记忆 §7）
+scripts/
+  smoke-linux.ps1                      Linux 冒烟：linuxX64 走 WSL，linuxArm64 产出可上传目录
 ```

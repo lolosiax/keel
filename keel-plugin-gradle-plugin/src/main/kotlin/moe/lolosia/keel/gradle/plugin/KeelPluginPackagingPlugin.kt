@@ -53,6 +53,9 @@ class KeelPluginPackagingPlugin : Plugin<Project> {
 
         // 构建期把 git sha / 提交时间合并进 plugin.json；不改仓库里的源文件
         val processedManifest = project.layout.buildDirectory.file("generated/keel/plugin.json")
+        // 实际打进包的 lib 条目：<target> → lib/<target>/<产物文件名>。
+        // 源 manifest 里的 lib 表是手写的，跨目标构建时容易漏；打包时以这里为准补齐。
+        val libEntries = project.objects.mapProperty(String::class.java, String::class.java)
         val processManifest = project.tasks.register("keelProcessManifest") { task ->
             task.group = "keel"
             task.description = "把构建信息（git sha / 提交时间）合并进 plugin.json"
@@ -60,6 +63,7 @@ class KeelPluginPackagingPlugin : Plugin<Project> {
             val root = project.projectDir
             val providers = project.providers
             task.inputs.file(source)
+            task.inputs.property("keel.libEntries", libEntries)
             task.outputs.file(processedManifest)
             task.doLast {
                 require(source.isFile) { "keelPlugin.manifest 不存在：$source" }
@@ -75,11 +79,18 @@ class KeelPluginPackagingPlugin : Plugin<Project> {
 
                 @Suppress("UNCHECKED_CAST")
                 val json = JsonSlurper().parse(source) as Map<String, Any?>
-                val merged = json + (
+                @Suppress("UNCHECKED_CAST")
+                val declaredLib = (json["lib"] as? Map<*, *>)
+                    ?.entries
+                    ?.associate { it.key.toString() to it.value.toString() }
+                    .orEmpty()
+                val merged = json + mapOf(
                     "buildInfo" to mapOf(
                         "gitSha" to sha,
                         "commitTime" to commitTime,
-                    )
+                    ),
+                    // 包内实际带着哪些目标就以哪些为准；未构建任何 sharedLib 时才回退源文件
+                    "lib" to libEntries.get().ifEmpty { declaredLib },
                 )
                 val out = processedManifest.get().asFile
                 out.parentFile.mkdirs()
@@ -174,6 +185,14 @@ class KeelPluginPackagingPlugin : Plugin<Project> {
                 if (!extension.enabled) return@afterEvaluate
                 // 命令行属性优先于工程里写死的值
                 (project.findProperty("keel.buildType") as String?)?.let { extension.buildType = it }
+                // 同一个工程在不同平台出包：-Pkeel.targets=linuxArm64 只打该目标
+                (project.findProperty("keel.targets") as String?)?.let { override ->
+                    val names = override.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                    if (names.isNotEmpty()) {
+                        extension.targets.clear()
+                        extension.targets += names
+                    }
+                }
 
                 val kotlin = project.extensions.getByType(KotlinMultiplatformExtension::class.java)
                 val selected = extension.targets.ifEmpty { listOf(hostTargetName()) }
@@ -182,6 +201,8 @@ class KeelPluginPackagingPlugin : Plugin<Project> {
                     if (target.name !in selected) return@configureEach
 
                     target.binaries.withType(SharedLibrary::class.java).configureEach { binary ->
+                        // manifest 的 lib 条目按实际产物补全，避免手写表漏目标
+                        libEntries.put(target.name, "lib/${target.name}/${binary.outputFile.name}")
                         val isRelease = binary.buildType.name.equals("RELEASE", ignoreCase = true)
                         val packageFor = when {
                             isRelease -> releasePackageTask

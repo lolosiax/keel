@@ -78,6 +78,7 @@ internal fun pluginInboxStats(pluginId: ULong): InboxStats? = pluginInbox(plugin
 internal fun wakeHostPump() {
     memScoped {
         val event = alloc<KeelEvent>()
+        keel_event_init(event.ptr)
         event.size = sizeOf<KeelEvent>().toUInt()
         event.kind = KEEL_EVENT_COMMAND.toUShort()
         event.source = 0uL
@@ -117,6 +118,7 @@ internal fun pushToPlugin(
 
     val pushed = memScoped {
         val event = alloc<KeelEvent>()
+        keel_event_init(event.ptr)
         event.size = sizeOf<KeelEvent>().toUInt()
         event.kind = kind.toUShort()
         event.source = source

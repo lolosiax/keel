@@ -455,6 +455,15 @@ void keel_lock_release(KeelLock *lock);
  */
 void keel_event_release_default(void *user, const KeelEvent *event);
 
+/*
+ * 把事件清零并填好 size。
+ *
+ * Kotlin 侧的 `alloc<KeelEvent>()` 不初始化内存，未显式赋值的 release / payload
+ * 会残留上一次栈内容；接收方按契约调用 release 时就会 free 野指针。
+ * 所有出站事件分配后必须先调用本函数。
+ */
+void keel_event_init(KeelEvent *event);
+
 /* 载荷分配 / 拷贝：分配方用自己的 CRT，接收方复制后调用 release 归还。 */
 void *keel_payload_alloc(uint32_t size);
 void keel_payload_copy(void *dst, const void *src, uint32_t size);

@@ -63,6 +63,7 @@ internal class NativePluginLogger(
 
         memScoped {
             val event = alloc<KeelEvent>()
+            keel_event_init(event.ptr)
             event.size = sizeOf<KeelEvent>().toUInt()
             event.kind = KEEL_EVENT_LOG.toUShort()
             event.source = pluginId

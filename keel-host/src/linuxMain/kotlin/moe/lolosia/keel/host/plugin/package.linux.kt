@@ -8,9 +8,15 @@ import platform.posix.mkdir
 /** linux 的 `mkdir` 是 POSIX 形式：path + mode。 */
 @OptIn(ExperimentalForeignApi::class)
 internal actual fun mkdirs(path: String) {
+    val normalized = path.replace('\\', '/')
+    val absolute = normalized.startsWith('/')
     var current = ""
-    path.replace('\\', '/').split('/').filter { it.isNotEmpty() }.forEach { part ->
-        current = if (current.isEmpty()) part else "$current/$part"
+    normalized.split('/').filter { it.isNotEmpty() }.forEach { part ->
+        current = when {
+            current.isEmpty() && absolute -> "/$part"
+            current.isEmpty() -> part
+            else -> "$current/$part"
+        }
         mkdir(current, 0x1FFu)
     }
 }

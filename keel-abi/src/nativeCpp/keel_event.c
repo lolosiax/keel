@@ -29,3 +29,9 @@ void keel_event_set_default_release(KeelEvent *event) {
     if (!event) return;
     event->release = keel_event_release_default;
 }
+
+void keel_event_init(KeelEvent *event) {
+    if (!event) return;
+    memset(event, 0, sizeof *event);
+    event->size = (uint32_t)sizeof *event;
+}

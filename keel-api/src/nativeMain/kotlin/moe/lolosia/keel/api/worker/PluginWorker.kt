@@ -316,6 +316,7 @@ private fun replyComplete(request: KeelEvent, status: Int) {
     val inbox = PluginWorker.hostInbox ?: return
     memScoped {
         val out = alloc<KeelEvent>()
+        keel_event_init(out.ptr)
         out.size = sizeOf<KeelEvent>().toUInt()
         out.kind = KEEL_EVENT_COMPLETE.toUShort()
         out.source = PluginWorker.pluginId
@@ -479,6 +480,7 @@ internal fun sendToHost(subject: ULong, payload: ByteArray, correlation: ULong =
 
     memScoped {
         val out = alloc<KeelEvent>()
+        keel_event_init(out.ptr)
         out.size = sizeOf<KeelEvent>().toUInt()
         out.kind = KEEL_EVENT_COMMAND.toUShort()
         out.source = PluginWorker.pluginId
@@ -524,6 +526,7 @@ internal fun replyCompleteWithPayload(
 
     memScoped {
         val out = alloc<KeelEvent>()
+        keel_event_init(out.ptr)
         out.size = sizeOf<KeelEvent>().toUInt()
         out.kind = KEEL_EVENT_COMPLETE.toUShort()
         out.source = PluginWorker.pluginId

@@ -113,6 +113,7 @@ internal object PluginRoutes : Routes {
 
         memScoped {
             val event = alloc<KeelEvent>()
+            keel_event_init(event.ptr)
             event.size = sizeOf<KeelEvent>().toUInt()
             event.kind = KEEL_EVENT_COMMAND.toUShort()
             event.source = PluginWorker.pluginId
