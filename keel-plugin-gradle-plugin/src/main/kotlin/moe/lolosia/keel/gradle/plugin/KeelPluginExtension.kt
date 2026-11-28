@@ -26,6 +26,13 @@ open class KeelPluginExtension(private val project: Project) {
     /** 是否自动给 `commonMainImplementation` 加 `keel-classpath-full`。 */
     var autoAddClasspathFull: Boolean = true
 
+    /**
+     * 是否自动补齐插件实现的通用依赖与 opt-in：
+     * `commonMain` 的 `keel-api`、`plugin.json` 声明 database 时的 `keel-database-api`，
+     * 以及 C 互操作 / uuid / 时间 / 编码这几个实验性 API。
+     */
+    var autoStandardDependencies: Boolean = true
+
     /** 自动添加的版本；默认取 project.version。 */
     var keelVersion: String? = null
 
@@ -51,6 +58,19 @@ open class KeelPluginExtension(private val project: Project) {
      * Host 源码上的断点因为没有 `locationId` 映射而不会命中。
      */
     var runHostDebugDir: String? = null
+
+    /**
+     * 指向本仓库 `keel-host` 的本地 debug 产物（联调 Host 源码时用）。
+     *
+     * 可执行文件与位置表必须来自同一次构建，否则 Host 源码上的断点没有 `locationId`。
+     */
+    fun localHost(
+        executable: String = defaultLocalHostExecutable(),
+        debugDir: String = "../keel-host/build/keel-debug",
+    ) {
+        runHostExecutable = executable
+        runHostDebugDir = debugDir
+    }
 
     /** `keelRun` 的 HTTP 端口；命令行 `-Pkeel.run.port=` 优先。 */
     var runPort: Int = 7191
@@ -126,4 +146,11 @@ open class KeelPluginExtension(private val project: Project) {
     fun runArg(value: String) {
         runArguments += value
     }
+}
+
+/** 本仓库默认的本地 debug Host；Windows 的产物带 `.exe`。 */
+private fun defaultLocalHostExecutable(): String {
+    val target = hostTargetName()
+    val fileName = if (target == "mingwX64") "keel-host.exe" else "keel-host"
+    return "../keel-host/build/bin/$target/debugExecutable/$fileName"
 }

@@ -11,7 +11,7 @@
 > `keel-plugin-ksp` 同时补了重复 typeId 检查。
 > `keel.api.mode`（默认 `MIRROR`）、core / contract-first 生成模式已落地；
 > `keel-api` 已接 KSP，`ContextKey` / `ContextProxy` / `WebContextProxy` /
-> `WebRequestComponentProxy` / `ComponentProxy` 已生成并随仓库提交。
+> `WebRequestComponentProxy` / `ComponentProxy` 已生成到 `build/generated/keel/api`（不入库）。
 > `@PublicApiProvider` 已接线：plugin 模式生成多契约并集分发器并写进 `KeelPluginPublicApi.setup`；
 > core 模式（`keel.provider.dir`）为 `RequestContextImpl` 生成
 > `RequestContextImplDispatcher` / `RequestContextImplProvider.register(...)`。
@@ -65,7 +65,8 @@
 
 - 两遍生成：impl KSP 提取模型 → api 子工程 KSP 生成镜像；
 - 镜像与 impl 可能漂移；
-- 生成物要提交（V1 提交制）或依赖特殊构建顺序（V2 自动制）；
+- 生成物落点与构建顺序（V1 提交制；2026-11-28 已切到构建目录，见
+  [public-api-design.md](public-api-design.md) §4.2）；
 - 跨模块类型身份是“镜像”，IDE 跳转和类型关系不如直接手写契约直观；
 - `Context` 这种 core 契约没有合适的 api 子工程落点。
 
@@ -242,7 +243,8 @@ ksp {
 - 只有插件作者要手写 API 时才切 `CONTRACT_FIRST`；
 - `keel-api` 始终是 `CONTRACT_FIRST`，不走 MIRROR；
 - **同一个构建不允许混用**：不能一部分类型走 MIRROR、另一部分走 CONTRACT_FIRST；
-- `keel.api.dir` 只在 `MIRROR` 模式使用；
+- `keel.api.dir` 是 api 侧生成落点：MIRROR 下由 impl 的 KSP 写入；CONTRACT_FIRST 的
+  api / core 模块用它写 proxy / Key（impl 模块不需要该参数）；
 - 模块级模式决定该构建的生成方式，类型级角色由 `@PublicApi` / `@PublicApiProvider` 决定；
 - 工件坐标不变，仍使用现有 `keel-plugin-<id>` / `-api` 坐标。
 
@@ -252,6 +254,13 @@ api 模块只有两种形态：
 2. **CONTRACT_FIRST 的 api**：api 包是手写契约，配置为 CONTRACT_FIRST；impl 导入它并依赖它。
 
 不存在“生成的 api 又配 CONTRACT_FIRST”这种混合形态。
+
+> **当前落地情况（2026-11-28）**：仓库里只有 `keel-api` 是 CONTRACT_FIRST，属于
+> **core 单模块形态**（契约 + 生成物 + 提供者实现都在同一个 klib，`RequestContextImpl`
+> 直接使用本模块生成的 `RequestContextImplProvider`）。插件的
+> **独立 api 模块形态**（api 子工程手写契约并配置 CONTRACT_FIRST，impl 依赖它并只生成
+> provider 侧）代码路径已支持，但还没有构建脚手架与示例插件；`moe.lolosia.keel.plugin`
+> 目前只给 impl 工程挂 KSP。
 
 ### 4.5 生成落点
 
@@ -448,7 +457,7 @@ keel-api/
 
 - **已落地**：`keel-api` 已应用 KSP（`keel.api.mode=CONTRACT_FIRST`），
   `ContextKey` / `ContextProxy` / `WebContextProxy` / `WebRequestComponentProxy` / `ComponentProxy`
-  由 core 模式生成到 `src/commonMain/kotlin`，随仓库提交（V1 提交制）；
+  由 core 模式生成到 `build/generated/keel/api`（构建产物，不入库）；
 - 其他插件依赖 `keel-api`，直接 import 这些生成物；
 - **不存在“每个 consumer 各生成一份”**；
 - `ContextImpl` 所在插件只生成 provider 侧的 dispatcher / 注册。
@@ -618,7 +627,7 @@ mode == CONTRACT_FIRST:
 本版本不新增签名 / 版本校验：
 
 - `impl` 是否实现 contract 由 Kotlin 编译器保证；
-- `keelApiCheck` 暂不改语义；
+- `keelApiCheck` 已随生成目录迁移退役（2026-11-28）；
 - 跨版本兼容、稳定 `id` 与版本策略后续再补。
 
 ---

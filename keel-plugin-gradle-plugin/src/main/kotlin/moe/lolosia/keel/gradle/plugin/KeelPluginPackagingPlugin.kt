@@ -1,5 +1,6 @@
 package moe.lolosia.keel.gradle.plugin
 
+import com.google.devtools.ksp.gradle.KspExtension
 import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import moe.lolosia.keel.gradle.classpath.KeelStripTask
@@ -11,8 +12,9 @@ import org.gradle.api.Plugin
 import org.gradle.api.Project
 import org.gradle.api.file.CopySpec
 import org.gradle.api.file.DuplicatesStrategy
-import org.gradle.api.tasks.bundling.Zip
+import org.gradle.api.tasks.Sync
 import org.gradle.api.tasks.TaskProvider
+import org.gradle.api.tasks.bundling.Zip
 import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
 import org.jetbrains.kotlin.gradle.plugin.mpp.SharedLibrary
@@ -147,21 +149,72 @@ class KeelPluginPackagingPlugin : Plugin<Project> {
         project.pluginManager.apply("moe.lolosia.keel.bundle")
 
         project.plugins.withId("org.jetbrains.kotlin.multiplatform") {
+            // 目标与 sharedLib 由插件统一建，插件工程不再手写 kotlin { ... }。
+            // 必须在这里（脚本执行前）创建：KSP 只为已存在的目标建 kspKotlin<Target>。
+            // Windows-only 的插件（expect/actual 只有 mingw 实现）在 gradle.properties 里
+            // 设 `keel.standardTargets=false`，自己声明目标。
+            val kotlin = project.extensions.getByType(KotlinMultiplatformExtension::class.java)
+            val standardTargets = (project.findProperty("keel.standardTargets") as String?)
+                ?.toBooleanStrictOrNull() ?: true
+            if (standardTargets) {
+                STANDARD_TARGETS.forEach { name ->
+                    when (name) {
+                        "mingwX64" -> kotlin.mingwX64()
+                        "linuxX64" -> kotlin.linuxX64()
+                        "linuxArm64" -> kotlin.linuxArm64()
+                    }
+                }
+                kotlin.targets.withType(KotlinNativeTarget::class.java).configureEach { target ->
+                    if (target.name !in STANDARD_TARGETS) return@configureEach
+                    // 默认 baseName 就是 project.name，与原来的手写写法一致
+                    if (target.binaries.none { it is SharedLibrary }) target.binaries.sharedLib()
+                }
+            }
+            // 默认层级模板要到 lifecycle 阶段才建这个源集，但 database 插件与本插件
+            // 都要在 afterEvaluate 里给它加依赖，所以先用脚本里同样的 accessor 建出来
+            kotlin.sourceSets.maybeCreate("nativeMain")
+
+            configureApiSync(project)
+
             // KSP 在自己的 afterEvaluate 里创建 `ksp<target>` 配置并固定处理器 classpath，
-            // 处理器依赖必须赶在那一刻挂上，所以这里用 configureEach 而不是 afterEvaluate
+            // 处理器依赖必须赶在那一刻挂上，所以这里用 configureEach 而不是 afterEvaluate。
+            // 目标在 apply 阶段就建好了，回调触发时脚本里的 version 还没赋值，
+            // 因此坐标必须延迟到解析时再拼（否则拿到的是 `unspecified`）。
+            val processorVersion = project.providers.provider {
+                extension.keelVersion ?: project.version.toString()
+            }
             project.configurations.configureEach { configuration ->
                 if (!extension.enabled) return@configureEach
                 if (nativeTargetOf(project, configuration.name) == null) return@configureEach
-                val version = extension.keelVersion ?: project.version.toString()
-                project.dependencies.add(
-                    configuration.name,
-                    "moe.lolosia.keel.toolchain:keel-plugin-ksp:$version",
+                configuration.dependencies.addLater(
+                    processorVersion.map {
+                        project.dependencies.create("moe.lolosia.keel.toolchain:keel-plugin-ksp:$it")
+                    }
                 )
                 // 注解路由：生成 KeelPluginRoutes（keel-plugin-ksp 的 Worker 入口会引用它）
-                project.dependencies.add(
-                    configuration.name,
-                    "moe.lolosia.keel.toolchain:keel-router-ksp:$version",
+                configuration.dependencies.addLater(
+                    processorVersion.map {
+                        project.dependencies.create("moe.lolosia.keel.toolchain:keel-router-ksp:$it")
+                    }
                 )
+            }
+
+            project.afterEvaluate {
+                if (!extension.enabled || !extension.autoStandardDependencies) return@afterEvaluate
+                val version = extension.keelVersion ?: project.version.toString()
+                kotlin.sourceSets.getByName("commonMain").dependencies {
+                    api("moe.lolosia.keel:keel-api:$version")
+                }
+                // 插件实现里常见的实验性 API（C 互操作 / uuid / 时间 / base64）
+                kotlin.sourceSets.all { sourceSet ->
+                    STANDARD_OPT_INS.forEach { sourceSet.languageSettings.optIn(it) }
+                }
+                // plugin.json 声明 requires: ["database"] 时补数据库门面依赖
+                if (readRequires(manifest).contains("database")) {
+                    kotlin.sourceSets.getByName("nativeMain").dependencies {
+                        api("moe.lolosia.keel:keel-database-api:$version")
+                    }
+                }
             }
 
             project.afterEvaluate {
@@ -350,6 +403,33 @@ class KeelPluginPackagingPlugin : Plugin<Project> {
     }
 
     /**
+     * api 子工程存在时，把 `@PublicApi` 产物从 impl 的构建目录同步过去。
+     *
+     * KSP 只能写一个目录；api 模块需要它落在自己的构建目录里，IDE 才会标成源根。
+     * 用 Sync 而不是让 KSP 直接写 api/build：`api:clean` 后会重新拷贝，KSP 仍可 UP-TO-DATE。
+     */
+    private fun configureApiSync(project: Project) {
+        // settings 里 api 目录的工程名不固定（rbac 是 keel-plugin-rbac-api），按目录识别
+        val apiProject = project.rootProject.allprojects.firstOrNull {
+            it !== project && it.projectDir == project.file("api")
+        } ?: return
+
+        val generatedApi = project.layout.buildDirectory.dir("generated/keel/api")
+        project.extensions.configure(KspExtension::class.java) { ksp ->
+            ksp.arg("keel.api.dir", generatedApi.get().asFile.absolutePath)
+        }
+
+        val hostKspTask = "kspKotlin" + hostTargetName().replaceFirstChar { it.uppercaseChar() }
+        project.tasks.register("keelApiGenerate", Sync::class.java) { sync ->
+            sync.group = "keel"
+            sync.description = "把 @PublicApi 的镜像 / 代理 / Key / 访问器同步到 api/build/generated/keel/api"
+            sync.dependsOn(hostKspTask)
+            sync.from(generatedApi)
+            sync.into(apiProject.layout.buildDirectory.dir("generated/keel/api"))
+        }
+    }
+
+    /**
      * `kspMingwX64` / `kspLinuxArm64` 这类配置对应的 native 目标；不是则返回 null。
      *
      * KSP 的命名规则是 `ksp` + 目标名（首字母大写）。
@@ -383,6 +463,17 @@ class KeelPluginPackagingPlugin : Plugin<Project> {
     }
 
     private companion object {
+        /** 所有插件统一产出的目标；api 工件也按这三份发布。 */
+        val STANDARD_TARGETS = listOf("mingwX64", "linuxArm64", "linuxX64")
+
+        /** 插件实现共用的实验性 API opt-in。 */
+        val STANDARD_OPT_INS = listOf(
+            "kotlinx.cinterop.ExperimentalForeignApi",
+            "kotlin.uuid.ExperimentalUuidApi",
+            "kotlin.time.ExperimentalTime",
+            "kotlin.io.encoding.ExperimentalEncodingApi",
+        )
+
         /** `requires` 里的能力 id → 运行期要加的 `.keel` 工件。 */
         val CAPABILITY_ARTIFACTS = mapOf(
             "database" to "keel-database-mariadb",

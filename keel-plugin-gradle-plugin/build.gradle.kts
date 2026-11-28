@@ -38,6 +38,10 @@ gradlePlugin {
             id = "moe.lolosia.keel.plugin"
             implementationClass = "moe.lolosia.keel.gradle.plugin.KeelPluginPackagingPlugin"
         }
+        create("keelPluginApi") {
+            id = "moe.lolosia.keel.plugin.api"
+            implementationClass = "moe.lolosia.keel.gradle.plugin.KeelPluginApiPlugin"
+        }
         create("keelBundle") {
             id = "moe.lolosia.keel.bundle"
             implementationClass = "moe.lolosia.keel.gradle.plugin.KeelBundlePlugin"

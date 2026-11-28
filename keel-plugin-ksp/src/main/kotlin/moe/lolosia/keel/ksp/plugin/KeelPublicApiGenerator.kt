@@ -304,7 +304,7 @@ internal class KeelPublicApiGenerator(
      * core / contract-first 模式：本模块就是 api 工件，没有 `@KeelPluginMain`。
      *
      * 契约已经是手写源码，这里只按 `@PublicApi` 生成消费方需要的 Key 与 Proxy；
-     * 不生成镜像、分发器或单例访问器。落点由 `keel.api.dir` 指定，产物随仓库提交。
+     * 不生成镜像、分发器或单例访问器。落点由 `keel.api.dir` 指定（通常是构建目录，不入库）。
      */
     fun generateContracts(resolver: Resolver, apiDir: String?, providerDir: String? = null) {
         val declarations = resolver.getSymbolsWithAnnotation(PUBLIC_API)
@@ -1012,13 +1012,14 @@ internal class KeelPublicApiGenerator(
 
     // ---------------------------------- 渲染 ----------------------------------
 
-    // ---------------------------------- api 工件（V1 提交制） ----------------------------------
+    // ---------------------------------- api 工件（构建目录） ----------------------------------
 
     /**
-     * 把 api 侧需要的镜像 / 代理 / Key / 访问器直接写进 `api/src/commonMain/kotlin`。
+     * 把 api 侧需要的镜像 / 代理 / Key / 访问器直接写进 `keel.api.dir` 指向的构建目录。
      *
      * KSP 的 `CodeGenerator` 只能写当前编译输出（在 KMP 里是目标 fragment，common 代码看不到），
-     * 所以这里用普通文件写入；落点由 `keel.api.dir` 指定，生成物随仓库提交。
+     * 所以这里用普通文件写入；落点由 `keel.api.dir` 指定（`build/generated/keel/api`），
+     * 由 api 子工程作为源集读入，**不随仓库提交**。
      * 接口与 DTO 的镜像直接搬 impl 的源文件（保留默认值 / `@SerialName` / KDoc），
      * 共享类渲染成无状态桩；代理 / Key / 访问器按需生成。
      * 已存在且不是生成物的文件绝不覆盖。

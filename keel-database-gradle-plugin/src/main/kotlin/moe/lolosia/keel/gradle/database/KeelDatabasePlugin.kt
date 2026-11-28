@@ -42,15 +42,20 @@ class KeelDatabasePlugin : Plugin<Project> {
         }
 
         project.plugins.withId("org.jetbrains.kotlin.multiplatform") {
-            // KSP 在自己的 afterEvaluate 里创建 ksp<target> 配置并固定处理器 classpath
+            // KSP 在自己的 afterEvaluate 里创建 ksp<target> 配置并固定处理器 classpath。
+            // 目标可能由 `moe.lolosia.keel.plugin` 在 apply 阶段提前建好，此时脚本里的
+            // version 还没赋值，所以坐标延迟到解析时再拼。
+            val processorVersion = project.providers.provider {
+                extension.keelVersion ?: project.version.toString()
+            }
             project.configurations.configureEach { configuration ->
                 if (!extension.enabled) return@configureEach
                 val target = generationTarget(project) ?: return@configureEach
                 if (configuration.name != "ksp${target.capitalized()}") return@configureEach
-                val version = extension.keelVersion ?: project.version.toString()
-                project.dependencies.add(
-                    configuration.name,
-                    "moe.lolosia.keel.toolchain:keel-orm-ksp:$version",
+                configuration.dependencies.addLater(
+                    processorVersion.map {
+                        project.dependencies.create("moe.lolosia.keel.toolchain:keel-orm-ksp:$it")
+                    }
                 )
             }
 

@@ -14,8 +14,8 @@ import com.google.devtools.ksp.symbol.*
  * - `<Type>Overrides`：该子类实际覆盖的方法线名集合，登记句柄时上报；
  * - `<Type>Dispatcher`：实例方分发器，只处理覆盖方法（声明方影子只在覆盖时转回来）。
  *
- * 与 api 生成一样采用 V1 提交制：KSP 的代码只能进目标 fragment，commonMain 看不到，
- * 所以直接写入 `keel.glue.dir`（本模块的 `src/commonMain/kotlin`），产物随仓库提交。
+ * 采用与 api 生成相同的落点策略：写到 `keel.glue.dir` 指定的构建目录（由源集读入），
+ * 生成物不入库。
  */
 internal class KeelSubclassGenerator(
     private val logger: KSPLogger,

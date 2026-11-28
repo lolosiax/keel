@@ -125,20 +125,20 @@ impl 源码
 - impl 侧生成物只依赖 impl 自己的注解，不需要读 api。
 - api 侧生成器读模型，不依赖 impl 的编译 classpath；依赖方向仍是「api 从模型生成」。
 
-### 4.2 落点：V1 提交制与 V2 自动制
+### 4.2 生成物落点（2026-11-28 已切 V2）
 
 | 变体 | 落点 | 顺序 | 代价 |
 | --- | --- | --- | --- |
-| **V1 提交制（起步）** | `api/src/commonMain/kotlin` | 无跨工程顺序问题 | 生成结果要提交；`keelApiCheck` 在 CI 比对是否过期 |
-| V2 自动制 | `api/build/generated/keel/api` | `:api:compileKotlin*` 依赖模型任务 | 首次 sync / clean 后 api 短暂报红 |
+| V1 提交制（已退役） | `api/src/commonMain/kotlin` | 无跨工程顺序问题 | 生成结果要提交；`keelApiCheck` 在 CI 比对是否过期 |
+| **V2 自动制（当前）** | KSP 先写 impl 的 `build/generated/keel/api`，`keelApiGenerate` 再 Sync 到 `api/build/generated/keel/api` | 插件自动让 `:api:compileKotlin*` / 源包依赖 `keelApiGenerate` | `api/` 不能脱离 impl 单独构建（预期） |
 
-V1 先跑通，再把落点切到 V2；两者使用同一个生成器，切换只是改输出目录与 sourceSet 挂载。
-
-> **2026-11-21 决定**：生成代码不应随 git 提交，也不应写进用户源码树；V1 提交制
-> 只是过渡。后续把 api 生成也切到 V2，做法与 `keel-database-gradle-plugin` 现在的
-> ORM 接线一致：生成到 `build/` 下的固定目录，由插件挂进对应 sourceSet，并让编译任务
-> 依赖生成任务（KSP2 不支持 commonMain / intermediate 源集，必须由 Gradle 参与排序）。
-> 切换后 `keelApiCheck` 退役，改为 CI 直接构建校验。
+> **2026-11-28 落地**：生成代码不再随 git 提交，也不写进源码树。
+> `moe.lolosia.keel.plugin` 在发现 `api/` 子工程后自动设置 `keel.api.dir` 并注册
+> `keelApiGenerate`（`Sync`），`moe.lolosia.keel.plugin.api` 负责把
+> `build/generated/keel/api` 挂进 api 子工程的 `commonMain`、补目标与发布配置。
+> 于是插件的 api 子工程脚本只剩 `plugins { ...; id("moe.lolosia.keel.plugin.api") }` 三行。
+> IDE 会把生成目录识别为 api 模块的源根，`api:clean` 后也能重新拷贝（KSP 可复用）。
+> `keel-api` 的 contract-first 产物仍在自己的 `build/generated/keel/{api,provider}`；`keelApiCheck` 已退役。
 
 ### 4.3 生成物清单
 
@@ -171,8 +171,8 @@ V1 先跑通，再把落点切到 V2；两者使用同一个生成器，切换�
   - 同名 `XxxProxy` / `XxxKey` / `ctx.xxx` → 跳过 + warning；
   - 访问器依赖的 proxy 或 key 被手写占用 → 访问器也跳过，提示自行接线；
   - 永不覆盖已有文件。
-- `keelApiCheck`（V1）在 CI 重新生成并 diff，防止提交过期产物：各插件构建里的 `keelApiCheck`
-  依赖 `keelApiGenerate`，再检查 `api/src/commonMain` 是否还有未提交改动。
+- `keelApiCheck`（V1）已随 2026-11-28 的落点迁移退役；生成物在
+  `build/generated/keel/api`，CI 直接构建即可，不会再有「提交过期产物」。
 
 ---
 
@@ -453,7 +453,7 @@ else                       → owner            // 纯接口直接给所有者
 
 - 生成器把规范化模型（typeId + 成员线名 + 参数/返回类型串，稳定排序）哈希成常量，写进 api 生成物与 provider 的注册载荷。
 - Host 在 `REGISTER` / `CREATE` 时比对，不一致明确报「api 与实现版本不一致」。
-- `keelApiCheck`（V1）在 CI 重新生成并 diff。
+- 生成物在构建目录、不再入库（2026-11-28），`keelApiCheck` 不再需要。
 - 指纹粒度、api 与插件版本的绑定方式仍在 §11 的未决问题里。
 
 ---
@@ -473,15 +473,17 @@ else                       → owner            // 纯接口直接给所有者
 | 2d | 访问器补齐 `ctx.xxxOrNull`；Host 同 typeId / `provides` 首提供者胜出 | 已完成 |
 | 3 | v1 迁移：hello → basic-biz / rbac → 删除 `@ModuleService` | 已完成；rbac 默认实现 `keel-plugin-basic-rbac` 已落地 |
 
-2b 采用 V1 提交制：KMP 下 KSP 的 `CodeGenerator` 只能写目标 fragment，commonMain 看不到生成声明；
-因此由 impl 侧 KSP 通过 `keel.api.dir` 直接写入 `api/src/commonMain/kotlin`，产物随仓库提交。
+2b 最初采用 V1 提交制：KMP 下 KSP 的 `CodeGenerator` 只能写目标 fragment，commonMain 看不到生成声明；
+因此由 impl 侧 KSP 通过 `keel.api.dir` 直接写入源码树，产物随仓库提交。
+**2026-11-28 已切到 V2**：落点改为 impl 工程的 `build/generated/keel/api`，api 子工程把它挂进
+`commonMain` 源集，编译任务依赖根工程的 `keelApiGenerate`；源码树不再出现生成文件。
 `@PublicApi` 接口与 `@Serializable` DTO / 枚举的镜像直接搬 impl 的源文件（KSP 读不到默认值表达式，
 搬源码才能保住默认参数 / `@SerialName` / KDoc），因此要求一个源文件只放一个顶层声明；
 共享类仍渲染成「无状态桩 + `sharedHandle`」。DTO 按值走 `serializer<T>()`，不生成代理 / Key；
 多参数方法在两侧各生成一个 `@Serializable` Args DTO（`XxxCallXxxArgs` / `XxxDispatchXxxArgs`），
 单参数保持直编码以兼容已有线格式。
 消费方子类（如 `Dog : Animal`）的 `XxxOverrides` 与 `XxxDispatcher` 同样由 KSP 生成，
-通过 `keel.glue.dir` 写回本模块的 `src/commonMain/kotlin`。
+通过 `keel.glue.dir` 写到构建目录（当前没有构建启用它）。
 
 ---
 
@@ -490,8 +492,8 @@ else                       → owner            // 纯接口直接给所有者
 | 风险 / 未决 | 影响 | 处理 |
 | --- | --- | --- |
 | 镜像类型导致「跳到实现」失效 | 调试体验下降 | 生成物带 `// 对应 impl.Xxx` 注释；后续 IDEA 插件补导航 |
-| api 与 impl 漂移 | decode 失败 / 字段错位 | `keelApiCheck`（重新生成 + git diff）已生效；契约指纹（§9）尚未实现 |
-| 跨工程 task 顺序（V2） | clean 后 api 报红 | 默认 V1 提交制；V2 灰度 |
+| api 与 impl 漂移 | decode 失败 / 字段错位 | 每次构建由 impl 侧 KSP 重新生成，不再有提交过期产物的可能；契约指纹（§9）尚未实现 |
+| 跨工程 task 顺序（V2） | clean 后 api 报红 | api 编译依赖 `keelApiGenerate`；已验证 `clean` 后可直接构建 |
 | 基类有非 `open` 成员或无法无参构造 | 影子无法覆盖 / 无法创建 | 生成期校验 |
 | 代理上的 `is` / 私有成员不可用 | 业务代码误以为是本地对象 | 生成 `isXxx()` / `typeName`；未导出成员抛错 |
 | 传出去的句柄没人销毁 | 对象活到所有者停用 | 任何人可销毁；所有者停用时统一清理 |
@@ -501,7 +503,7 @@ else                       → owner            // 纯接口直接给所有者
 未决问题：
 
 1. 模型提取跑在哪个 target（建议宿主机目标），三个目标各验一次。
-2. 生成物写进 `src/` 时是否允许手工修改（建议禁止，由 `keelApiCheck` 覆盖）。
+2. ~~生成物写进 `src/` 时是否允许手工修改~~（2026-11-28 已改为构建目录，问题消失）。
 3. 指纹粒度：整类型一个哈希，还是按方法分片。
 4. `initialization` 是否允许 reset / reopen，还是严格一次性。
 5. 传出去的句柄默认活到所有者停用，还是约定「调用返回后即失效」。

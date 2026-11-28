@@ -36,16 +36,8 @@ keel {
 }
 
 kotlin {
+    // 只有 Windows 实现（expect/actual 仅 mingwX64），所以不自动加标准目标
     mingwX64 { binaries.sharedLib { baseName = "keel-plugin-console" } }
-
-    sourceSets {
-        all {
-            languageSettings.optIn("kotlinx.cinterop.ExperimentalForeignApi")
-        }
-        commonMain.dependencies {
-            api("moe.lolosia.keel:keel-api:${libs.versions.keel.get()}")
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------

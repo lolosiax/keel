@@ -37,13 +37,13 @@ apply(from = "../gradle/publishing.gradle.kts")
  * core / contract-first 模式的 KSP 处理器。
  *
  * 本模块没有 `@KeelPluginMain`，处理器只按 `@PublicApi` 契约生成 proxy / Key；
- * 产物写回 `src/commonMain/kotlin`（V1 提交制），所以 `keel.api.dir` 指向源码目录。
+ * 产物写到构建目录（不入库），编译前由 KSP 重新生成。
  */
 ksp {
     arg("keel.api.mode", "CONTRACT_FIRST")
-    arg("keel.api.dir", file("src/commonMain/kotlin").absolutePath)
-    // 提供者侧分发器落在 nativeMain：RequestContextImpl 是跨 target 共享的实现
-    arg("keel.provider.dir", file("src/nativeMain/kotlin").absolutePath)
+    arg("keel.api.dir", layout.buildDirectory.dir("generated/keel/api").get().asFile.absolutePath)
+    // 提供者侧分发器落在 native 构建目录：RequestContextImpl 是跨 target 共享的实现
+    arg("keel.provider.dir", layout.buildDirectory.dir("generated/keel/provider").get().asFile.absolutePath)
 }
 
 // 处理器依赖必须赶在 KSP 建 `ksp<target>` 配置时挂上（KSP 在 afterEvaluate 里固定 classpath）
@@ -84,6 +84,14 @@ kotlin {
     sourceSets {
         all {
             languageSettings.optIn("kotlinx.cinterop.ExperimentalForeignApi")
+        }
+        commonMain {
+            // contract-first 的 proxy / Key 由 KSP 写到构建目录
+            kotlin.srcDir(layout.buildDirectory.dir("generated/keel/api"))
+        }
+        nativeMain {
+            // 提供者侧 dispatcher / 注册由 KSP 写到构建目录
+            kotlin.srcDir(layout.buildDirectory.dir("generated/keel/provider"))
         }
         commonMain.dependencies {
             api(libs.kotlinx.coroutines.core)

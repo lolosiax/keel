@@ -73,7 +73,9 @@ keel-database-mariadb ──(仅头文件)──> keel-database-api / keel-abi
 - `keel-api` **不得**依赖 `keel-host`、`keel-launcher`、Ktor 或任何第三方服务端库；它是对外承诺的稳定面。
 - `keel-plugin-*` 只能依赖 `keel-api`、`keel-database-api` 与各 `-api` 契约库（以及自己声明的库）；
   需要宿主能力时走 API，不要反向 include `keel-host`。
-- `*-api` 是消费方工件：v2 由 impl 的 `@PublicApi` 生成（镜像 / 代理 / Key / 访问器 / DTO，随仓库提交），
+- `*-api` 是消费方工件：v2 由 impl 的 `@PublicApi` 先生成到 impl 的 `build/generated/keel/api`，
+  再由 `keelApiGenerate` 同步到 `api/build/generated/keel/api`（api 模块自己的源集，IDE 可识别）
+  （镜像 / 代理 / Key / 访问器 / DTO，属构建产物，**不入库**），
   impl **不依赖**自己的 api，生成的访问器同时提供 `ctx.xxx` 与缺席时返回 null 的 `ctx.xxxOrNull`。
 - **可替换能力**（当前只有 rbac）：契约工件的坐标必须中性（`keel-plugin-rbac-api`），默认实现与第三方实现
   都实现同一组接口；第三方实现只依赖该工件，KSP 会顺着它实现的 `@PublicApi` 接口生成分发器。
@@ -111,10 +113,10 @@ pwsh scripts/smoke-linux.ps1
 pwsh scripts/smoke-linux.ps1 -Target linuxArm64
 pwsh scripts/smoke-linux.ps1 -SingleFile
 
-# V1 提交制：确认插件的 api/ 生成物已经随源码提交（过期则失败）
-gradlew -p keel-plugin-animal keelApiCheck
-gradlew -p keel-plugin-hello keelApiCheck
-gradlew -p keel-plugin-basic-biz keelApiCheck
+# api 生成物在 build/generated/keel/api（不入库）；需要时单独重新生成
+gradlew -p keel-plugin-animal keelApiGenerate
+gradlew -p keel-plugin-hello keelApiGenerate
+gradlew -p keel-plugin-basic-biz keelApiGenerate
 
 # IDEA 插件（独立构建，不参与 buildAll）
 gradlew -p keel-idea-plugin buildPlugin
@@ -169,7 +171,7 @@ gradlew -p keel-thirdparty publishTpSqliteMingwX64PublicationToMavenLocal "-Pkee
     晚于 KSP 的 `afterEvaluate` 再加就只有空 classpath，症状是「KSP 跑完但什么都没生成」。
   - `keel-plugin-ksp` 的 `keel.api.mode` 默认 `MIRROR`（impl 生成 api 镜像）；
     `CONTRACT_FIRST` 用于手写契约的 api 模块。`keel-api` 始终是 `CONTRACT_FIRST` 且没有
-    `@KeelPluginMain`（core 模式），只生成 proxy / Key 并写回 `src/commonMain/kotlin`（V1 提交制）。
+    `@KeelPluginMain`（core 模式），只生成 proxy / Key 到 `build/generated/keel/api`（构建产物，不入库）。
   - `@PublicApiProvider(vararg contracts)` 生成「多契约并集」分发器：plugin 模式写进
     `KeelPluginPublicApi.setup` 并登记实例；core 模式用 `keel.provider.dir` 生成
     `<Impl>Dispatcher` 与 `<Impl>Provider.register(directory, impl)`，由实例创建方在跨界时调用。
@@ -323,13 +325,21 @@ ABI 头文件在 [`keel-abi/src/nativeCpp/keel_abi.h`](keel-abi/src/nativeCpp/ke
   - **当前形态（单项目）**：`build.gradle.kts` 里 `plugins { id("moe.lolosia.keel.plugin") }`，
     用 `keel { plugin { target("mingwX64") } }` 选择打包目标；`plugin.json` 放在
     `src/commonMain/resources/plugin.json`，由打包插件复制到 `.keel` 根部。
-  - **契约与 api 工件**：契约与实现同在 `src/commonMain`（`@PublicApi` 接口 + `@Serializable` DTO；
-    `@Singleton` 实现由 KSP 登记）。需要给外部消费时加 `api/` 子工程，`keel.api.dir` 指向它，
-    镜像 / 代理 / Key / 访问器由 KSP 生成并随仓库提交（V1 提交制，`keelApiCheck` 校验）。
+    `mingwX64` / `linuxArm64` / `linuxX64` 三个目标与 `sharedLib`、`commonMain` 的 `keel-api`、
+    `requires: ["database"]` 时的 `keel-database-api`、常用 opt-in 都由插件自动补齐，
+    脚本里不再手写 `kotlin { ... }`（需要额外依赖时再加 `kotlin { sourceSets { ... } }`）。
+    Windows-only 的插件（`expect` / `actual` 只有 mingw 实现，如 `keel-plugin-console`）在
+    自己的 `gradle.properties` 设 `keel.standardTargets=false`，再手写 `kotlin { mingwX64 { ... } }`。
+  - **契约与 api 工件**：契约与实现在 `src/commonMain`（`@PublicApi` 接口 + `@Serializable` DTO；
+    `@Singleton` 实现由 KSP 登记）。需要给外部消费时加 `api/` 子工程，脚本只写
+    `plugins { kotlin.multiplatform; kotlin.serialization; id("moe.lolosia.keel.plugin.api") }`：
+    impl 侧 KSP 生成到 `build/generated/keel/api`，`keelApiGenerate` 再同步到
+    `api/build/generated/keel/api`（镜像 / 代理 / Key / 访问器，属构建产物，**不入库**）。
   - Worker 入口不手写：`moe.lolosia.keel.plugin` 自动 apply KSP，并把 `keel-plugin-ksp`
     挂到每个 native 目标的 `ksp<target>` 配置上；`@KeelPluginMain` 类由处理器生成
     `keel_plugin_worker_main`，开发者只实现 `Plugin` 生命周期钩子。
-- 插件产出**动态库**（`binaries.sharedLib`），`baseName = "keel-plugin-<id>"`；launcher 发行版另行静态并入，不改变插件工程形态。
+- 插件产出**动态库**（`binaries.sharedLib`），`baseName` 默认取工程名（`keel-plugin-<id>`）；
+  launcher 发行版另行静态并入，不改变插件工程形态。
   ⚠️ Kotlin/Native 会把 `baseName` 里的短横线换成下划线（实际产物是 `keel_plugin_hello.dll`），加载器按目录里的实际文件名扫描，不要写死。
 - 插件工程至少包含：
 
@@ -344,7 +354,8 @@ keel-plugin-<id>/
 - **目标形态**：代理、分发器、CBOR 编解码、`plugin.json`、Maven 发布配置由 Gradle 插件 + KSP 生成，
   机制见 [doc/codegen-design.md](doc/codegen-design.md)。
   **当前落地**：`plugin.json` 由开发者手写在 `src/commonMain/resources/`；KSP 已生成 Worker 入口、
-  `@PublicApi` 注册表与 api 工件，依赖解析和发布配置仍手写。
+  `@PublicApi` 注册表与 api 工件；targets / 依赖 / opt-in / api 子工程的发布配置
+  都由 Gradle 插件代劳，脚本里只留 `keel { plugin { ... } }` 与真正的额外依赖。
 - 消费方使用生成的 `ctx.<契约>` / `ctx.<契约>OrNull`；可替换能力按 `OrNull` 缺席降级。
   目前还没有 `keel { plugin { requires(...) } }` 的自动接线。
 - 新增插件 = 在顶层新建 `keel-plugin-<id>/` + 在根 `settings.gradle.kts` 加一行 `includeBuild`；不要塞进某个聚合目录。
@@ -564,7 +575,7 @@ keel-database-mariadb/src/nativeCpp/keel_database_mariadb.c   纯 C 能力包（
 keel-database-sqlite/src/nativeCpp/keel_database_sqlite.c     纯 C 能力包（sqlite3 amalgamation 静态并入）
 keel-plugin-basic-rbac/src/commonMain/…/rbac/api/  RbacReader / RbacAdmin + DTO + ROLE_ID_*（api/ 由 KSP 生成，坐标 keel-plugin-rbac-api）
 keel-plugin-basic-biz/src/commonMain/…/basic/biz/api/  UserDirectory / UserAdmin / AccountAdmin / SettingApi + DTO（@PublicApi）
-keel-plugin-basic-biz/api/src/commonMain/…/basic/biz/api/  由 KSP 生成（V1 提交制，勿手改）
+keel-plugin-basic-biz/api/build/generated/keel/api/…/basic/biz/api/  由 KSP 生成后同步（构建产物，勿手改、不入库）
 keel-api/src/commonMain/kotlin/moe/lolosia/keel/api/
   Plugin / PluginContext / PluginMetadata / PluginRegistry / KeelServer / PluginLogger / Scheduler / TaskHandle
   Log.kt                              统一日志门面（of / 六个级别 / install(LogSink)）
