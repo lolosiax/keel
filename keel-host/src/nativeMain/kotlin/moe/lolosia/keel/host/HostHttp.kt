@@ -8,6 +8,7 @@ import io.ktor.server.application.*
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.*
 import io.ktor.server.request.*
+import io.ktor.server.plugins.cors.routing.CORS
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import io.ktor.util.AttributeKey
@@ -96,6 +97,22 @@ internal object HostHttp {
                 )
             },
         ) {
+            // 前端 dev server / CDN 与 API 不同源，浏览器会先发预检。
+            // 必须早于入站日志与路由注册：预检没有 Authorization，也不该被 401 拦掉。
+            install(CORS) {
+                allowMethod(HttpMethod.Options)
+                allowMethod(HttpMethod.Put)
+                allowMethod(HttpMethod.Delete)
+                allowMethod(HttpMethod.Patch)
+                allowHeader(HttpHeaders.Authorization)
+                // 同时打开 allowNonSimpleContentTypes，否则 JSON 请求的预检会被拒
+                allowHeader(HttpHeaders.ContentType)
+                // 前端取头像会显式带 `Cache-Control: no-cache`，它不是简单头
+                allowHeader(HttpHeaders.CacheControl)
+                allowNonSimpleContentTypes = true
+                anyHost()
+            }
+
             // 入站 / 出站日志：模块列固定 HTTP IN / HTTP OUT [status]，来源列是客户端地址
             intercept(ApplicationCallPipeline.Monitoring) {
                 val mark = TimeSource.Monotonic.markNow()
