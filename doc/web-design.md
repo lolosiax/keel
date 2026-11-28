@@ -220,6 +220,36 @@ Host → 插件：HTTP_STREAM_CANCEL{ correlation }                // 客户端�
 - 剩余：当前仍是「先完整收下再分发」，真正的边收边处理（handler 在 body 未读完时就开始）
   尚未实现；此时客户端中途断开只会让 Host 停止落盘，不会提前通知插件。
 
+### 8.1 资源挂载 `/res/`（2026-11-28）
+
+三层模型，HTTP 语义全部归 Host：
+
+| 层 | 位置 | 职责 |
+| --- | --- | --- |
+| `Resource` | `keel-api` `api/res` | 元数据（size / lastModified / etag / contentType）+ `open(offset, length): Flow<ByteArray>` |
+| `ResourceResolver` | 插件 / 内置 | `suspend resolve(name): Resource?`，只做逻辑名映射 |
+| `ResourcePolicy` | 挂载点 | `auth = none / required`、可选 permission、Cache-Control |
+
+- **声明式**：`plugin.json.mounts`，`source` 支持 `classpath` / `storage` / `file`；
+  Host 原生读取，零 ABI。`classpath` 的 root 相对包内 `resources/`，`storage` 相对
+  `<dataRoot>/data/<id>/`，`file` 可写绝对路径。
+- **编程式**：`ctx.resources.mount(prefix, resolver, policy)`，必须在 `onLoad` / `onEnable`
+  注册；resolver 不跨 ABI，Host 只拿 `(pluginId, mountId)`，经
+  `KEEL_SUBJECT_RESOURCE_RESOLVE/PULL/CLOSE` 逐块拉取。
+- **命名空间**：默认 `/res/<manifest-id>/<prefix>/`；绝对前缀必须落在 `/res/` 下，
+  重复前缀拒绝注册。`/res/` 是 Host 保留命名空间，插件路由注册会被拒绝。
+- **鉴权默认 required**，公开资源必须显式写 `none`；配置 permission 时失败回 403，
+  未安装授权实现回 503。
+- Host 负责 GET/HEAD、单段 Range（206/416）、`ETag` / `If-None-Match`、
+  `Last-Modified` / `If-Modified-Since`、`Content-Type`、`Content-Length`、路径归一化与
+  `..` / 反斜杠 / 控制字符拒绝；目录列表与 SPA index fallback 暂未实现。
+- 已知边界：`classpath` 条目（尤其 DEFLATED）整条读入内存后再流式写出，适合前端资源；
+  大媒体用 `storage` / `file`（真正 `fseek` + 分块读盘）。mingw 的 `file` 大小/偏移
+  受 32 位 `long` 限制已用 `_fseeki64` 规避读取，但 `fileSizeOrNull` 仍按 2 GiB 内设计。
+- hello 自检：`/res/hello/web/index.html`（声明式 classpath）、
+  `/res/hello/private/index.html`（required + permission）、
+  `/res/hello/files/hello.txt`（storage）、`/res/hello/dynamic/hello.txt`（编程式）。
+
 ---
 
 ## 9. 错误、超时与热禁用

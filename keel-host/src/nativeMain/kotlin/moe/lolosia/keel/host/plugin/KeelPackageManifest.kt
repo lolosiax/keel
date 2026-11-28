@@ -25,6 +25,7 @@ data class PluginBuildInfo(
  * @property schemes capability 支持的 URL scheme（当前用于 database）
  * @property dialect capability 声明的方言 id（`sqlite` / `mariadb`），由 Host 下发给插件
  * @property features capability 声明的能力标签，由 Host 下发给插件
+ * @property mounts 声明式资源挂载；Host 直接解析 classpath / storage / file
  */
 @Serializable
 data class KeelPackageManifest(
@@ -43,6 +44,7 @@ data class KeelPackageManifest(
     val lib: Map<String, String> = emptyMap(),
     val resources: String = "resources/",
     val requires: List<String> = emptyList(),
+    val mounts: List<ResourceMountSpec> = emptyList(),
     val authors: List<String> = emptyList(),
     val sha256: String? = null,
     val buildInfo: PluginBuildInfo? = null,

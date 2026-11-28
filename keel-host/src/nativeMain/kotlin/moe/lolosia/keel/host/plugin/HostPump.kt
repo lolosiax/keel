@@ -19,6 +19,7 @@ import moe.lolosia.keel.api.error.KeelErrorPayload
 import moe.lolosia.keel.api.host.*
 import moe.lolosia.keel.api.log.*
 import moe.lolosia.keel.api.messaging.*
+import moe.lolosia.keel.api.res.ResourceRegistration
 import moe.lolosia.keel.api.service.ServiceWire
 import moe.lolosia.keel.api.share.*
 import moe.lolosia.keel.api.storage.*
@@ -29,6 +30,7 @@ import moe.lolosia.keel.host.LogHub
 import moe.lolosia.keel.host.auth.HostAuth
 import moe.lolosia.keel.host.config.HostConfigs
 import moe.lolosia.keel.host.console.HostConsole
+import moe.lolosia.keel.host.res.HostResources
 import moe.lolosia.keel.host.route.HostPermissionCatalog
 import moe.lolosia.keel.host.route.HostRoutes
 import moe.lolosia.keel.host.shared.HostShared
@@ -285,17 +287,30 @@ internal object HostPump {
     /**
      * 处理不依赖原始指针的事件（启动等待期、阻塞请求期间使用）。
      *
-     * 目前只认路由注册；返回 true 表示事件已被消费。
+     * 目前只认路由注册与资源挂载注册；返回 true 表示事件已被消费。
      */
     fun handleSnapshot(event: HostEvent): Boolean {
+        val routeRegister = event.subject == KEEL_SUBJECT_ROUTE_REGISTER.toULong()
+        val resourceRegister = event.subject == HostSubjects.RESOURCE_REGISTER.toULong()
         if (event.kind != KEEL_EVENT_COMMAND.toInt() ||
             event.target != 0uL ||
-            event.subject != KEEL_SUBJECT_ROUTE_REGISTER.toULong()
+            (!routeRegister && !resourceRegister)
         ) {
             return false
         }
 
         val payload = event.payload ?: return true
+        if (event.subject == HostSubjects.RESOURCE_REGISTER.toULong()) {
+            try {
+                HostResources.registerProgrammatic(
+                    event.source,
+                    ServiceWire.decode(ResourceRegistration.serializer(), payload),
+                )
+            } catch (err: Throwable) {
+                Log.warn("资源挂载注册失败：${err.message}", tag = "Res")
+            }
+            return true
+        }
         try {
             val registration = Json.decodeFromString<RouteRegistration>(payload.decodeToString())
             HostRoutes.register(event.source, registration.routes)
@@ -774,6 +789,16 @@ internal object HostPump {
                 val request = decodePayload(HttpBodyRequest.serializer(), payload, "请求体分块")
                 val chunk = HostRequestBodies.read(source, request.streamId)
                 HttpBodyWire.encode(chunk.bytes, chunk.eof)
+            }
+
+            HostSubjects.RESOURCE_REGISTER -> {
+                val registration = decodePayload(
+                    ResourceRegistration.serializer(),
+                    payload,
+                    "资源挂载注册",
+                )
+                HostResources.registerProgrammatic(source, registration)
+                ByteArray(0)
             }
 
             HostSubjects.AUTH_INVALIDATE -> {

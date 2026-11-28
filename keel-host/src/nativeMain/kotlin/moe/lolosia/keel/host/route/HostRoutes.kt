@@ -27,9 +27,18 @@ internal object HostRoutes {
     private var entries: List<Entry> = emptyList()
 
     fun register(pluginId: ULong, descriptors: List<RouteDescriptor>) {
+        // `/res/` 由 Host 的资源挂载独占；插件路由不能抢这个命名空间
+        val accepted = descriptors.filterNot { it.path.trim('/').split('/').firstOrNull() == "res" }
+        if (accepted.size != descriptors.size) {
+            Log.warn(
+                "拒绝 ${descriptors.size - accepted.size} 条 /res/ 下的插件路由；" +
+                    "静态资源请用 ctx.resources.mount 或 plugin.json.mounts",
+                tag = "Router",
+            )
+        }
         entries = entries.filterNot { it.pluginId == pluginId } +
-            descriptors.map { Entry(pluginId, it) }
-        Log.info("registered ${descriptors.size} route(s) for plugin $pluginId", tag = "Router")
+            accepted.map { Entry(pluginId, it) }
+        Log.info("registered ${accepted.size} route(s) for plugin $pluginId", tag = "Router")
     }
 
     /** 插件停用 / 卸载时清掉它的全部路由。 */

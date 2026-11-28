@@ -4,6 +4,7 @@ import kotlinx.coroutines.*
 import moe.lolosia.keel.api.callback.*
 import moe.lolosia.keel.api.config.*
 import moe.lolosia.keel.api.host.*
+import moe.lolosia.keel.api.res.*
 import moe.lolosia.keel.api.share.*
 import moe.lolosia.keel.api.web.*
 import moe.lolosia.keel.classpath.*
@@ -99,6 +100,16 @@ interface PluginContext {
      * 本插件的 HTTP 路由表：注册后由 Worker 在启用时统一发给 Host。
      */
     val routes: Routes
+
+    /**
+     * 本插件的只读资源挂载表。
+     *
+     * 与 [routes] 一样只在 `onLoad` / `onEnable` 阶段注册；Host 负责 `/res/` 路由、
+     * Range、ETag、鉴权与缓存头，插件只回答「逻辑路径对应哪个资源」。
+     * 声明式挂载写在 `plugin.json` 的 `mounts` 里，适合 classpath / 磁盘 / 存储；
+     * 这里的编程式挂载适合运行时生成或数据库驱动的资源。
+     */
+    val resources: ResourceMounts
 
     /** 兼容日志入口；新代码用 [Log]，才能拿到调用点来源。 */
     val logger: PluginLogger

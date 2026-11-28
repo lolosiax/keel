@@ -10,6 +10,7 @@ import moe.lolosia.keel.api.auth.*
 import moe.lolosia.keel.api.command.*
 import moe.lolosia.keel.api.config.*
 import moe.lolosia.keel.api.log.LogTextFormat
+import moe.lolosia.keel.api.res.*
 import moe.lolosia.keel.api.web.*
 
 /**
@@ -51,7 +52,27 @@ class HelloPlugin : Plugin {
                 ),
             )
         }
-        Log.info("loaded ${context.metadata.id}")
+        // 编程式资源挂载：运行时生成的内容也能走 Host 统一的 /res/ 出口
+        context.resources.mount(
+            prefix = "dynamic",
+            resolver = ResourceResolver { name ->
+                when (name) {
+                    "hello.txt" -> ByteArrayResource(
+                        name = name,
+                        bytes = "hello from dynamic resource\n".encodeToByteArray(),
+                        contentType = "text/plain; charset=utf-8",
+                        etag = "\"hello-dynamic-v1\"",
+                    )
+
+                    else -> null
+                }
+            },
+            policy = ResourcePolicy(auth = ResourceAuth.None),
+        )
+        Log.info(
+            "loaded ${context.metadata.id}; resources " +
+                "/res/hello/web/、/res/hello/dynamic/、/res/hello/private/、/res/hello/files/"
+        )
     }
 
     override fun onEnable() {

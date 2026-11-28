@@ -1,9 +1,17 @@
 package moe.lolosia.keel.host
 
+import io.ktor.http.ContentRange
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentRangeHeaderValue
+import io.ktor.http.defaultForFilePath
+import io.ktor.http.fromHttpToGmtDate
+import io.ktor.http.parseRangesSpecifier
+import io.ktor.http.RangeUnits
+import io.ktor.http.toHttpDate
+import io.ktor.util.date.GMTDate
 import io.ktor.server.application.*
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.*
@@ -14,6 +22,7 @@ import io.ktor.server.routing.*
 import io.ktor.util.AttributeKey
 import io.ktor.utils.io.*
 import kotlinx.io.readByteArray
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -39,6 +48,7 @@ import moe.lolosia.keel.api.service.ServiceWire
 import moe.lolosia.keel.api.web.HttpRequest
 import moe.lolosia.keel.api.web.HttpRouteRequest
 import moe.lolosia.keel.api.web.HttpRouteResponse
+import moe.lolosia.keel.api.res.ResourceAuth
 import moe.lolosia.keel.api.web.HttpStreamPull
 import moe.lolosia.keel.api.web.HttpStreamWire
 import moe.lolosia.keel.host.auth.*
@@ -47,6 +57,8 @@ import moe.lolosia.keel.host.plugin.HostPump
 import moe.lolosia.keel.host.plugin.HostRequestBodies
 import moe.lolosia.keel.host.plugin.PluginNames
 import moe.lolosia.keel.host.plugin.StoredRequestBody
+import moe.lolosia.keel.host.res.HostResources
+import moe.lolosia.keel.host.res.ResourceMatch
 import moe.lolosia.keel.host.route.HostRoutes
 import moe.lolosia.keel.host.sse.HostSse
 import moe.lolosia.keel.host.sse.HostSseContent
@@ -141,6 +153,11 @@ internal object HostHttp {
                 allowHeader(HttpHeaders.CacheControl)
                 // SSE 握手：`POST /api/sse` 带 `x-upgrade: event-source`，会触发预检
                 allowHeader("x-upgrade")
+                // 资源请求的 Range / 条件请求是跨源前端会读的响应头
+                exposeHeader(HttpHeaders.ETag)
+                exposeHeader(HttpHeaders.ContentRange)
+                exposeHeader(HttpHeaders.AcceptRanges)
+                exposeHeader(HttpHeaders.LastModified)
                 allowNonSimpleContentTypes = true
                 anyHost()
             }
@@ -250,6 +267,12 @@ internal object HostHttp {
                         if (userId != null) HostSse.bind(id, userId)
                     }
                     call.respondLoggedText("""{"code":200,"msg":"success","data":{"message":"success"}}""")
+                }
+
+                // Host 独占的资源出口：鉴权、Range、ETag、Content-Type 都在这里统一处理
+                route("/res/{...}") {
+                    get { handleResource(call) }
+                    head { handleResource(call) }
                 }
 
                 route("{...}") {
@@ -619,4 +642,223 @@ internal object HostHttp {
             call.respondBytes(response.body, contentType, status)
         }
     }
+
+    /**
+     * `/res/` 的统一出口：鉴权、条件请求、单段 Range、Content-Type 与流式写出。
+     *
+     * 插件 / 声明式 resolver 只提供元数据与内容流；所有 HTTP 语义都在这里完成，
+     * 避免每个插件各写一套不一致的实现。
+     */
+    private suspend fun handleResource(call: ApplicationCall) {
+        val method = call.request.httpMethod.value
+        val path = call.request.path()
+        val match = HostResources.match(path)
+        if (match == null) {
+            call.respondLoggedText("not found", HttpStatusCode.NotFound)
+            return
+        }
+
+        // 鉴权：默认 required，公开挂载必须在策略里显式写 none
+        val policy = match.policy
+        if (policy.auth == ResourceAuth.Required) {
+            val headers = call.request.headers.entries()
+                .associate { it.key to it.value.joinToString(",") }
+            val token = bearerToken(headers)
+            val user = if (token == null) {
+                null
+            } else {
+                try {
+                    HostAuth.authenticate(token)
+                } catch (e: AuthUnavailableException) {
+                    Log.warn("$method $path 认证失败：${e.message}", tag = "Auth")
+                    call.respondFailure(HttpStatusCode.ServiceUnavailable, e.message ?: "认证服务不可用")
+                    return
+                }
+            }
+            if (user == null) {
+                call.respondFailure(HttpStatusCode.Unauthorized, "身份认证失败，请重新登录")
+                return
+            }
+
+            val permission = policy.permission
+            if (permission != null) {
+                if (!HostAuth.hasAuthorizer()) {
+                    call.respondFailure(HttpStatusCode.ServiceUnavailable, "服务未安装授权实现")
+                    return
+                }
+                val granted = try {
+                    HostAuth.authorize(user.id, listOf(permission))
+                } catch (e: AuthUnavailableException) {
+                    Log.warn("$method $path 授权失败：${e.message}", tag = "Auth")
+                    call.respondFailure(HttpStatusCode.ServiceUnavailable, e.message ?: "授权服务不可用")
+                    return
+                }
+                if (!granted) {
+                    call.respondFailure(HttpStatusCode.Forbidden, "没有权限访问该资源")
+                    return
+                }
+            }
+        }
+
+        val resource = try {
+            match.resolver.resolve(match.name)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.warn("$method $path 资源解析失败：${e.message}", tag = "Res")
+            call.respondFailure(HttpStatusCode.InternalServerError, "资源解析失败")
+            return
+        }
+        if (resource == null) {
+            call.respondLoggedText("not found", HttpStatusCode.NotFound)
+            return
+        }
+
+        val size = resource.size
+        val lastModified = resource.lastModified
+        val etag = (resource.etag ?: if (size != null && lastModified != null) {
+            """W/"$size-$lastModified""""
+        } else {
+            null
+        })?.takeIf { value -> value.none { it == '\r' || it == '\n' } }
+
+        etag?.let { call.response.headers.append(HttpHeaders.ETag, it, safeOnly = false) }
+        lastModified?.let {
+            call.response.headers.append(
+                HttpHeaders.LastModified,
+                GMTDate(it).toHttpDate(),
+                safeOnly = false,
+            )
+        }
+        if (policy.cacheControl.isNotBlank()) {
+            call.response.headers.append(
+                HttpHeaders.CacheControl,
+                policy.cacheControl,
+                safeOnly = false,
+            )
+        }
+        if (resource.seekable && size != null) {
+            call.response.headers.append(HttpHeaders.AcceptRanges, "bytes", safeOnly = false)
+        }
+
+        // 条件请求：If-None-Match 优先于 If-Modified-Since
+        val ifNoneMatch = call.request.headers[HttpHeaders.IfNoneMatch]
+        if (etagMatches(ifNoneMatch, etag)) {
+            call.attributes.put(ResponseSnippetKey, "[res ${match.name} 304]")
+            call.respond(HttpStatusCode.NotModified)
+            return
+        }
+        if (ifNoneMatch == null && lastModified != null) {
+            val since = call.request.headers[HttpHeaders.IfModifiedSince]
+            val sinceMs = since?.let {
+                runCatching { it.fromHttpToGmtDate().timestamp }.getOrNull()
+            }
+            if (sinceMs != null && lastModified / 1000 <= sinceMs / 1000) {
+                call.attributes.put(ResponseSnippetKey, "[res ${match.name} 304]")
+                call.respond(HttpStatusCode.NotModified)
+                return
+            }
+        }
+
+        // 单段 Range；资源不可 seek 或长度未知时按 RFC 忽略 Range，返回 200 全量
+        var start = 0L
+        var endExclusive: Long? = size
+        var partial = false
+        val rangeHeader = call.request.headers[HttpHeaders.Range]
+        if (rangeHeader != null && resource.seekable && size != null && size > 0) {
+            val spec = parseRangesSpecifier(rangeHeader)
+            if (spec != null && spec.ranges.size == 1) {
+                val range = resolveRange(spec.ranges.single(), size)
+                if (range == null) {
+                    call.response.headers.append(
+                        HttpHeaders.ContentRange,
+                        "bytes */$size",
+                        safeOnly = false,
+                    )
+                    call.attributes.put(ResponseSnippetKey, "[res ${match.name} 416]")
+                    call.respondFailure(
+                        HttpStatusCode.RequestedRangeNotSatisfiable,
+                        "请求的 Range 超出资源范围",
+                    )
+                    return
+                }
+                start = range.first
+                endExclusive = range.last + 1
+                partial = true
+            }
+        }
+
+        val length = endExclusive?.let { it - start }
+        val status = if (partial) HttpStatusCode.PartialContent else HttpStatusCode.OK
+        val contentType = resource.contentType
+            ?.let { runCatching { ContentType.parse(it) }.getOrNull() }
+            ?: ContentType.defaultForFilePath(match.name)
+
+        if (partial) {
+            call.response.headers.append(
+                HttpHeaders.ContentRange,
+                contentRangeHeaderValue(
+                    range = start until endExclusive!!,
+                    fullLength = size,
+                    unit = RangeUnits.Bytes,
+                ),
+                safeOnly = false,
+            )
+        }
+        val rangeText = if (partial) " range=$start-${endExclusive!! - 1}" else ""
+        call.attributes.put(
+            ResponseSnippetKey,
+            "[res ${match.name} size=${size ?: "?"}$rangeText]",
+        )
+
+        if (method.equals(HttpMethod.Head.value, ignoreCase = true)) {
+            // 用 writer 写空内容：contentLength 由 Ktor 统一写一次头，
+            // 避免再手工 append 后与 respondBytes 的 0 长度头冲突。
+            call.respondBytesWriter(contentType, status, length) { }
+            return
+        }
+
+        try {
+            call.respondBytesWriter(contentType, status, length) {
+                resource.open(start, length).collect { chunk ->
+                    if (chunk.isNotEmpty()) writeFully(chunk)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.warn("$method $path 资源写出失败：${e.message}", tag = "Res")
+            throw e
+        }
+    }
+
+    private fun resolveRange(range: ContentRange, size: Long): LongRange? = when (range) {
+        is ContentRange.Bounded -> {
+            if (range.from >= size) {
+                null
+            } else {
+                val end = minOf(range.to, size - 1)
+                if (end < range.from) null else range.from..end
+            }
+        }
+
+        is ContentRange.TailFrom -> {
+            if (range.from >= size) null else range.from..(size - 1)
+        }
+
+        is ContentRange.Suffix -> {
+            if (range.lastCount <= 0) null
+            else maxOf(0L, size - range.lastCount)..(size - 1)
+        }
+    }
+
+    private fun etagMatches(header: String?, etag: String?): Boolean {
+        if (header == null || etag == null) return false
+        if (header.trim() == "*") return true
+        val target = normalizeEtag(etag)
+        return header.split(',').any { normalizeEtag(it.trim()) == target }
+    }
+
+    private fun normalizeEtag(value: String): String =
+        value.trim().removePrefix("W/").trim().trim('"')
 }

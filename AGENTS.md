@@ -381,6 +381,9 @@ keel-plugin-<id>/
   请求上下文是 `Context` 快照，**没有 `ctx.call`**；规则见 [doc/web-design.md](doc/web-design.md)。
   大请求体用 `ctx.bodyStream()` / `ctx.bodyBytes()` 分块读取，`ctx.multipart()` 解析表单；
   响应流用 `ResponseBody.Stream`，Host 按 `STREAM_PULL` 逐块拉取（见 web-design §8）。
+  静态 / 动态资源用 `plugin.json.mounts`（classpath / storage / file）或
+  `ctx.resources.mount`（运行时生成）；Host 统一 `/res/`、Range、ETag、鉴权与缓存头，
+  插件路由不得占用 `/res/`。
 - **数据库 / ORM**：插件工程显式加 `id("moe.lolosia.keel.database")` 与
   `keel { database { dialect = "sqlite" } }`（不按 `requires` 自动 apply）。
   实体用 `@Table` / `@Id` / `@Column` 写在 `nativeMain`，
@@ -604,6 +607,8 @@ keel-api/src/commonMain/kotlin/moe/lolosia/keel/api/
   web/         Annotations（注解集中例外）/ Context / HttpRequest / HttpResponse / ResponseBody
                UserSnapshot / RouteDescriptor / Routes / GeneratedRoutes / PermissionNode / ApiResult
                HttpStreamPull / HttpStreamChunk / HttpStreamWire / FormPart / MultipartParser
+               res/  Resource / ResourceResolver / ByteArrayResource / ResourcePolicy
+                     ResourceAuth / ResourceMounts / ResourceRegistration 与 resolve/pull 线类型
                ContextProxy / ContextKey / WebContextProxy / WebRequestComponentProxy / ComponentProxy
                （后三组由 keel-plugin-ksp 的 core 模式生成，勿手改）
 keel-api/src/nativeMain/…/api/worker/
@@ -613,6 +618,7 @@ keel-api/src/nativeMain/…/api/worker/
   PluginClasspath / HostClasspathClient       自身 `.keel` + Host 的远程资源视图
   PluginCapabilities / PluginConfig / PluginConsole / PluginStorageImpl
   HttpStreams.kt                      响应流登记与逐块拉取
+  PluginResources / ResourceStreams   资源挂载表与读取会话（RESOURCE_RESOLVE/PULL/CLOSE）
   WorkerScheduler / WorkerScope / WorkerDispatcher
   RequestContextImplDispatcher / RequestContextImplProvider   由 KSP core 模式生成（勿手改）
 keel-api/src/nativeInterop/cinterop/keelabi.def        C ABI 绑定（含 KEEL_CINTEROP）
@@ -638,6 +644,10 @@ keel-host/src/nativeMain/…/host/plugin/
 keel-host/src/nativeMain/…/host/capability/           能力包发现 / open / close / database 选包
 keel-host/src/nativeMain/…/host/auth/                 Host 认证授权中间件
 keel-host/src/nativeMain/…/host/config/               YAML 配置读写
+keel-host/src/nativeMain/…/host/res/
+  HostResources                       挂载表、最长前缀匹配、声明式 / 编程式注册
+  ClasspathResourceResolver / FileResourceResolver / FileResource
+  RemoteResourceResolver / RemoteResource                   编程式挂载的 ABI 代理
 keel-host/src/nativeMain/…/host/route/                路由表与权限目录
 keel-host/src/nativeMain/…/host/shared/               HostShared（@PublicApi 句柄表 / 单例 / 类型路由）
 keel-host/src/nativeMain/…/host/storage/              插件命名空间存储

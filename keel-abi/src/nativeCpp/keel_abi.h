@@ -148,6 +148,30 @@ typedef enum KeelLogLevel {
 #define KEEL_SUBJECT_HTTP_STREAM_CLOSE 13u
 
 /*
+ * 资源解析：Host 向插件查询某个逻辑路径对应的资源元数据。
+ *
+ * 载荷是 CBOR 的 ResourceResolveRequest（mountId / name），插件回 COMPLETE，
+ * 载荷是 CBOR 的 ResourceMeta；found = false 表示 404。
+ */
+#define KEEL_SUBJECT_RESOURCE_RESOLVE 14u
+
+/*
+ * 资源拉取：Host 向插件要资源内容的下一块。
+ *
+ * 载荷是 CBOR 的 ResourcePullRequest（mountId / name / sessionId / offset / length）；
+ * 首次 sessionId 为空，插件据此 resolve + open 并建立会话；插件回 COMPLETE，
+ * 载荷是 CBOR 的 ResourcePullReply（sessionId / bytes / eof / pending / found）。
+ */
+#define KEEL_SUBJECT_RESOURCE_PULL 15u
+
+/*
+ * 资源关闭：客户端断开或写出结束。
+ *
+ * 载荷是 CBOR 的 ResourceCloseRequest（sessionId）；插件据此取消 Flow 并释放资源。
+ */
+#define KEEL_SUBJECT_RESOURCE_CLOSE 16u
+
+/*
  * 认证 SPI：Host 向声明了 `provides: ["authn"]` 的插件询问 token 对应的用户。
  *
  * 请求载荷是 CBOR 的 AuthnRequest（token）；应答是 CBOR 的 AuthnReply，

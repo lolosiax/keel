@@ -11,6 +11,27 @@
     "mingwX64": "lib/mingwX64/keel_plugin_hello.dll"
   },
   "resources": "resources/",
+  "mounts": [
+    {
+      "prefix": "web",
+      "source": "classpath",
+      "root": "web",
+      "auth": "none"
+    },
+    {
+      "prefix": "private",
+      "source": "classpath",
+      "root": "web",
+      "auth": "required",
+      "permission": "hello.greeting"
+    },
+    {
+      "prefix": "files",
+      "source": "storage",
+      "root": "check",
+      "auth": "none"
+    }
+  ],
   "requires": [],
   "authors": ["lolosia"],
   "description": "最小示例插件"

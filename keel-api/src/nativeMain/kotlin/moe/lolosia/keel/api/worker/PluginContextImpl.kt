@@ -7,6 +7,7 @@ import moe.lolosia.keel.api.*
 import moe.lolosia.keel.api.callback.*
 import moe.lolosia.keel.api.config.*
 import moe.lolosia.keel.api.host.*
+import moe.lolosia.keel.api.res.*
 import moe.lolosia.keel.api.service.*
 import moe.lolosia.keel.api.share.*
 import moe.lolosia.keel.api.web.*
@@ -36,6 +37,7 @@ internal class PluginContextImpl(
     }
     override val classpath: Classpath by lazy { PluginClasspath() }
     override val routes: Routes get() = PluginRoutes
+    override val resources: ResourceMounts get() = PluginResources
     override val scheduler: Scheduler get() = WorkerScheduler
     override val dispatchers: KeelDispatchers get() = NativeDispatchers
     override val scope: CoroutineScope get() = WorkerScope

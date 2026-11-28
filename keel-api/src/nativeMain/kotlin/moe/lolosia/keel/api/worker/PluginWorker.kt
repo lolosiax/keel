@@ -17,6 +17,7 @@ import moe.lolosia.keel.api.debug.Debug
 import moe.lolosia.keel.api.error.*
 import moe.lolosia.keel.api.host.*
 import moe.lolosia.keel.api.messaging.*
+import moe.lolosia.keel.api.res.*
 import moe.lolosia.keel.api.service.*
 import moe.lolosia.keel.api.share.*
 import moe.lolosia.keel.api.web.*
@@ -142,6 +143,7 @@ object PluginWorker {
             generated?.let { PluginRoutes.applyGenerated(it) }
             instance.onEnable()
             PluginRoutes.publish()
+            PluginResources.publish()
             out.pointed.on_event = staticCFunction(::dispatch)
             KEEL_OK
         } catch (e: Throwable) {
@@ -172,6 +174,7 @@ object PluginWorker {
         PluginCapabilities.databaseDialect = null
         PluginCapabilities.databaseFeatures = emptyList()
         PluginRoutes.reset()
+        PluginResources.reset()
         PublicApiObjects.reset()
         LogSubscriptions.reset()
         WorkerScheduler.reset()
@@ -251,6 +254,9 @@ private fun dispatchEventBody(e: KeelEvent) {
             KEEL_SUBJECT_HTTP.toULong() -> handleHttp(e)
             KEEL_SUBJECT_HTTP_STREAM_PULL.toULong() -> handleHttpStreamPull(e)
             KEEL_SUBJECT_HTTP_STREAM_CLOSE.toULong() -> handleHttpStreamClose(e)
+            KEEL_SUBJECT_RESOURCE_RESOLVE.toULong() -> handleResourceResolve(e)
+            KEEL_SUBJECT_RESOURCE_PULL.toULong() -> handleResourcePull(e)
+            KEEL_SUBJECT_RESOURCE_CLOSE.toULong() -> handleResourceClose(e)
             KEEL_SUBJECT_CONSOLE.toULong() -> PluginConsole.handle(e)
             HostSubjects.SHARED_CALL.toULong() -> handleSharedCall(e)
             HostSubjects.PUBLIC_API_CREATE.toULong() -> handleSharedCreate(e)
@@ -430,6 +436,46 @@ private fun handleHttpStreamPull(event: KeelEvent) {
 private fun handleHttpStreamClose(event: KeelEvent) {
     val pull = ServiceWire.decode(HttpStreamPull.serializer(), payloadOf(event))
     HttpStreams.close(pull.streamId)
+    replyComplete(event, KEEL_OK.toInt())
+}
+
+/** Host 查询资源元数据；resolve 可能读盘 / 查库，放到 compute 上挂起等待。 */
+private fun handleResourceResolve(event: KeelEvent) {
+    val request = ServiceWire.decode(ResourceResolveRequest.serializer(), payloadOf(event))
+    WorkerScope.launch {
+        try {
+            val meta = PluginResources.resolve(request.mountId, request.name)
+            replyCompleteWithPayload(event, ServiceWire.encode(ResourceMeta.serializer(), meta))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            replyError(event, t)
+        }
+    }
+}
+
+/** Host 拉取资源内容；首次拉取会 resolve + open，后续沿用会话。 */
+private fun handleResourcePull(event: KeelEvent) {
+    val request = ServiceWire.decode(ResourcePullRequest.serializer(), payloadOf(event))
+    WorkerScope.launch {
+        try {
+            val reply = PluginResources.pull(request)
+            replyCompleteWithPayload(
+                event,
+                ServiceWire.encode(ResourcePullReply.serializer(), reply),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            replyError(event, t)
+        }
+    }
+}
+
+/** 客户端断开 / 写出结束：取消资源 Flow 并回包确认。 */
+private fun handleResourceClose(event: KeelEvent) {
+    val request = ServiceWire.decode(ResourceCloseRequest.serializer(), payloadOf(event))
+    PluginResources.close(request.sessionId)
     replyComplete(event, KEEL_OK.toInt())
 }
 

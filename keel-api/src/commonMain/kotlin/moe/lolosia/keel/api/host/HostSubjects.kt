@@ -89,4 +89,12 @@ object HostSubjects {
 
     /** 请求：读取流式请求体的下一块；载荷见 [HttpBodyRequest]，应答见 [HttpBodyReply]。 */
     const val HTTP_BODY: Long = 0x101AL
+
+    /**
+     * 通知：上报本插件的资源挂载表；载荷见
+     * `moe.lolosia.keel.api.res.ResourceRegistration`。
+     *
+     * 与路由注册一样在启用时一次性发送；空表也要发，用于清掉上一轮的旧挂载。
+     */
+    const val RESOURCE_REGISTER: Long = 0x101BL
 }
