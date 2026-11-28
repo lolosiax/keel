@@ -249,6 +249,8 @@ private fun dispatchEventBody(e: KeelEvent) {
             KEEL_SUBJECT_PING.toULong() -> replyComplete(e, KEEL_OK.toInt())
             KEEL_SUBJECT_TIMER.toULong() -> WorkerScheduler.tick()
             KEEL_SUBJECT_HTTP.toULong() -> handleHttp(e)
+            KEEL_SUBJECT_HTTP_STREAM_PULL.toULong() -> handleHttpStreamPull(e)
+            KEEL_SUBJECT_HTTP_STREAM_CLOSE.toULong() -> handleHttpStreamClose(e)
             KEEL_SUBJECT_CONSOLE.toULong() -> PluginConsole.handle(e)
             HostSubjects.SHARED_CALL.toULong() -> handleSharedCall(e)
             HostSubjects.PUBLIC_API_CREATE.toULong() -> handleSharedCreate(e)
@@ -401,6 +403,34 @@ private fun handleHttp(event: KeelEvent) {
 /** 把一次 HTTP 响应编码成 COMPLETE 回包。 */
 private fun replyHttp(json: Json, correlation: ULong, subject: ULong, wire: HttpRouteResponse) {
     replyCompleteWithPayload(subject, correlation, json.encodeToString(wire).encodeToByteArray())
+}
+
+/**
+ * Host 拉取流式响应的下一块。
+ *
+ * 拉取可能等 Flow 产生数据（例如 SSE 空闲），放到 compute 线程挂起等待，
+ * 事件泵继续处理其它请求；没有数据时回 `pending`，Host 会继续拉取。
+ */
+private fun handleHttpStreamPull(event: KeelEvent) {
+    val pull = ServiceWire.decode(HttpStreamPull.serializer(), payloadOf(event))
+    WorkerScope.launch {
+        try {
+            val chunk = HttpStreams.pull(pull.streamId)
+            replyCompleteWithPayload(event, HttpStreamWire.encode(chunk))
+        } catch (e: CancellationException) {
+            // 插件停用：不再制造回包
+            throw e
+        } catch (t: Throwable) {
+            replyError(event, t)
+        }
+    }
+}
+
+/** 客户端断开 / 写出结束：取消 Flow 并回包确认。 */
+private fun handleHttpStreamClose(event: KeelEvent) {
+    val pull = ServiceWire.decode(HttpStreamPull.serializer(), payloadOf(event))
+    HttpStreams.close(pull.streamId)
+    replyComplete(event, KEEL_OK.toInt())
 }
 
 /** `ApiException` → 与 Host 一致的 `{data,code,msg}` 信封，状态码取自异常。 */

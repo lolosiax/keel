@@ -18,4 +18,7 @@ internal object HostLinkImpl : HostLink {
 
     override fun request(subject: Long, payload: ByteArray): ByteArray =
         callHost(subject.toULong(), payload)
+
+    override suspend fun requestAsync(subject: Long, payload: ByteArray): ByteArray =
+        callHostAsync(subject.toULong(), payload)
 }

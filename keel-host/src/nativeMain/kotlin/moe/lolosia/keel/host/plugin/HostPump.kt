@@ -770,6 +770,12 @@ internal object HostPump {
                 ServiceWire.encode(StorageReply.serializer(), StorageReply(data))
             }
 
+            HostSubjects.HTTP_BODY -> {
+                val request = decodePayload(HttpBodyRequest.serializer(), payload, "请求体分块")
+                val chunk = HostRequestBodies.read(source, request.streamId)
+                HttpBodyWire.encode(chunk.bytes, chunk.eof)
+            }
+
             HostSubjects.AUTH_INVALIDATE -> {
                 val request = decodeInvalidate(payload)
                 HostAuth.invalidateAuthentication(request?.token, request?.userId)

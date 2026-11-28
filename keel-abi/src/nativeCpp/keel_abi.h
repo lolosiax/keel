@@ -132,6 +132,22 @@ typedef enum KeelLogLevel {
 #define KEEL_SUBJECT_MESSAGE 11u
 
 /*
+ * 流式响应拉取：Host 向插件要 ResponseBody.Stream 的下一块。
+ *
+ * 载荷是 CBOR 的 HttpStreamPull（streamId），插件回 COMPLETE，
+ * 载荷是 CBOR 的 HttpStreamChunk（bytes / eof / pending）。
+ */
+#define KEEL_SUBJECT_HTTP_STREAM_PULL 12u
+
+/*
+ * 流式响应关闭：客户端断开或写出结束。
+ *
+ * 载荷是 CBOR 的 HttpStreamPull（streamId）；插件据此取消 Flow 并释放底层资源，
+ * 回一条 COMPLETE 表示已经清理完毕。
+ */
+#define KEEL_SUBJECT_HTTP_STREAM_CLOSE 13u
+
+/*
  * 认证 SPI：Host 向声明了 `provides: ["authn"]` 的插件询问 token 对应的用户。
  *
  * 请求载荷是 CBOR 的 AuthnRequest（token）；应答是 CBOR 的 AuthnReply，

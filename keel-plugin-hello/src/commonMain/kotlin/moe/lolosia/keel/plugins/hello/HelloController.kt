@@ -4,6 +4,7 @@ import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.time.TimeSource
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.*
 import kotlinx.serialization.Serializable
 import moe.lolosia.keel.api.config.*
 import moe.lolosia.keel.api.web.*
@@ -70,6 +71,51 @@ object HelloController {
     /** `GET /api/hello/plain`：字符串返回值按 `text/plain` 原样输出，不包信封。 */
     @GET("/plain")
     fun plain(): String = "plain ok"
+
+    /** `GET /api/hello/stream`：验证 `ResponseBody.Stream` 的分块输出。 */
+    @GET("/stream")
+    fun stream(): HttpResponse = HttpResponse(
+        headers = mapOf("Cache-Control" to "no-cache"),
+        body = ResponseBody.Stream(
+            flow = flow {
+                repeat(3) { index ->
+                    emit("chunk-${index + 1}\n".encodeToByteArray())
+                    delay(20)
+                }
+            },
+            contentType = "text/plain; charset=utf-8",
+        ),
+        envelope = false,
+    )
+
+    /** `POST /api/hello/raw`：流式读取请求体，只统计字节数。 */
+    @POST("/raw")
+    suspend fun raw(ctx: Context): Greeting {
+        var total = 0L
+        var chunks = 0
+        ctx.bodyStream().collect {
+            total += it.size
+            chunks++
+        }
+        val request = ctx.request()
+        return Greeting(
+            "raw",
+            ctx.userId(),
+            "bytes=$total chunks=$chunks length=${request.bodyLength} streaming=${request.streaming}",
+        )
+    }
+
+    /** `POST /api/hello/upload`：解析 multipart/form-data，返回字段名 / 文件名 / 大小。 */
+    @POST("/upload")
+    suspend fun upload(ctx: Context): Greeting {
+        val part = ctx.multipart().firstOrNull { it.name == "file" }
+            ?: throw ApiException(400, "缺少 file 字段")
+        return Greeting(
+            "upload",
+            ctx.userId(),
+            "name=${part.name} file=${part.fileName} bytes=${part.bytes.size} type=${part.contentType}",
+        )
+    }
 
     /** `GET /api/hello/config`：读插件私有配置，验证本地快照与启动期读取。 */
     @GET("/config")

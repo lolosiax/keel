@@ -86,4 +86,7 @@ object HostSubjects {
 
     /** 通知：向已登录用户的 SSE 连接广播；载荷见 [SseBroadcastRequest]。 */
     const val SSE_BROADCAST: Long = 0x1019L
+
+    /** 请求：读取流式请求体的下一块；载荷见 [HttpBodyRequest]，应答见 [HttpBodyReply]。 */
+    const val HTTP_BODY: Long = 0x101AL
 }

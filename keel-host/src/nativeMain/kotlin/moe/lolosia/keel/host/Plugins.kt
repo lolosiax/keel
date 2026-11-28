@@ -10,6 +10,7 @@ import moe.lolosia.keel.host.classpath.HostClasspath
 import moe.lolosia.keel.host.config.HostConfigs
 import moe.lolosia.keel.host.plugin.HostPlugins
 import moe.lolosia.keel.host.plugin.HostPump
+import moe.lolosia.keel.host.plugin.HostRequestBodies
 import moe.lolosia.keel.host.plugin.PluginBundle
 import moe.lolosia.keel.host.plugin.mkdirs
 import platform.posix.getenv
@@ -92,6 +93,7 @@ private fun startHost(
 
     val host = HostClasspath(EmptyClasspath)
     HostPlugins.init(host, dirs.dataRoot, dirs.cacheRoot, dir)
+    HostRequestBodies.init(dirs.cacheRoot)
     val result = HostPlugins.loadAll(bundle)
 
     Log.info("data: ${dirs.dataRoot}", tag = "Loader")

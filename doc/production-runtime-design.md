@@ -361,6 +361,12 @@ Ktor 协程读 body chunk（不占泵线程）
 
 `ResponseBody.Stream` 不再被序列化成 `HttpRouteResponse.body`。插件先回一条 `STREAM_OPEN`，Host 记下 `streamId` 并与 correlation 关联，然后用 `respondBytesWriter` 边拉边写。非流响应仍走现有单块路径。
 
+> 当前落地（2026-11-28）：`STREAM_OPEN` 由 `HttpRouteResponse.streamId` 表达；
+> Host 用 `KEEL_SUBJECT_HTTP_STREAM_PULL` 逐块拉取，客户端断开 / 写完时发
+> `KEEL_SUBJECT_HTTP_STREAM_CLOSE`；分块载荷是「1 字节标志 + 原始字节」。
+> 信用窗口暂未使用，每次拉取一块（默认 1 MiB）。请求体方面，Host 先完整收下
+> （超过 64 KiB 落盘），插件再用 `ctx.bodyStream()` 拉取，尚未做到边收边处理。
+
 ### 5.5 SSE
 
 SSE 只是 `contentType=text/event-stream` 的流：

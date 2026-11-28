@@ -1,8 +1,11 @@
 package moe.lolosia.keel.api.web
 
+import kotlinx.coroutines.flow.*
 import moe.lolosia.keel.api.KeelServer
 import moe.lolosia.keel.api.PluginContext
 import moe.lolosia.keel.api.config.Config
+import moe.lolosia.keel.api.host.*
+import moe.lolosia.keel.api.service.ServiceWire
 
 /**
  * `Context` 上的语法糖：核心契约只留组件，具体能力由这里按业务追加。
@@ -40,9 +43,69 @@ suspend fun Context.userId(): String? = user()?.id
 
 suspend fun Context.query(name: String): String? = request().query[name]?.firstOrNull()
 
-suspend fun Context.header(name: String): String? = request().headers[name]
+suspend fun Context.header(name: String): String? =
+    request().headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
 
+/** 完整请求体；大请求体请改用 [bodyStream]。 */
 suspend fun Context.body(): ByteArray = request().body
+
+/**
+ * 按块读取请求体。
+ *
+ * 小请求体直接返回 `body` 一块；大请求体经 Host 分块拉取，
+ * 内存占用与单块大小成正比。只能在 Web handler 的本地上下文里调用，且只能读一次。
+ */
+suspend fun Context.bodyStream(): Flow<ByteArray> {
+    val request = request()
+    if (!request.streaming) {
+        return if (request.body.isEmpty()) emptyFlow() else flowOf(request.body)
+    }
+    val streamId = request.bodyStreamId ?: return emptyFlow()
+    val host = plugin.host
+    return flow {
+        while (true) {
+            val reply = HttpBodyWire.decode(
+                host.requestAsync(
+                    HostSubjects.HTTP_BODY,
+                    ServiceWire.encode(HttpBodyRequest.serializer(), HttpBodyRequest(streamId)),
+                ),
+            )
+            if (reply.bytes.isNotEmpty()) emit(reply.bytes)
+            if (reply.eof) break
+        }
+    }
+}
+
+/**
+ * 读取完整请求体；超过 [maxBytes] 抛 413。
+ *
+ * 大文件上传请直接消费 [bodyStream]，不要一次性读入内存。
+ */
+suspend fun Context.bodyBytes(maxBytes: Int = DEFAULT_BODY_BYTES): ByteArray {
+    val request = request()
+    if (!request.streaming) {
+        if (request.body.size > maxBytes) throw ApiException(413, "请求体超过 $maxBytes 字节")
+        return request.body
+    }
+    if (request.bodyLength > maxBytes) throw ApiException(413, "请求体超过 $maxBytes 字节")
+    val chunks = mutableListOf<ByteArray>()
+    var total = 0
+    bodyStream().collect { chunk ->
+        total += chunk.size
+        if (total > maxBytes) throw ApiException(413, "请求体超过 $maxBytes 字节")
+        chunks += chunk
+    }
+    return ByteArray(total).also { result ->
+        var offset = 0
+        for (chunk in chunks) {
+            chunk.copyInto(result, offset)
+            offset += chunk.size
+        }
+    }
+}
+
+/** [bodyBytes] 的默认上限：16 MiB。 */
+private const val DEFAULT_BODY_BYTES: Int = 16 * 1024 * 1024
 
 /**
  * 与 backend 的 `ctx.hasPermission` 同义；未登录 / 权限不足返回 false。

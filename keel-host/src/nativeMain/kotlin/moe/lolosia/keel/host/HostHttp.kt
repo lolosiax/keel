@@ -14,7 +14,9 @@ import io.ktor.server.routing.*
 import io.ktor.util.AttributeKey
 import io.ktor.utils.io.*
 import kotlinx.io.readByteArray
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -24,6 +26,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlin.time.TimeSource
 import moe.lolosia.keel.abi.c.KEEL_OK
 import moe.lolosia.keel.abi.c.KEEL_SUBJECT_HTTP
+import moe.lolosia.keel.abi.c.KEEL_SUBJECT_HTTP_STREAM_CLOSE
+import moe.lolosia.keel.abi.c.KEEL_SUBJECT_HTTP_STREAM_PULL
 import moe.lolosia.keel.abi.c.KEEL_SUBJECT_PING
 import moe.lolosia.keel.api.Log
 import moe.lolosia.keel.api.debug.Debug
@@ -31,13 +35,18 @@ import moe.lolosia.keel.api.error.KeelErrorEntry
 import moe.lolosia.keel.api.error.KeelErrorPayload
 import moe.lolosia.keel.api.error.KeelRemoteException
 import moe.lolosia.keel.api.error.toKeelError
+import moe.lolosia.keel.api.service.ServiceWire
 import moe.lolosia.keel.api.web.HttpRequest
 import moe.lolosia.keel.api.web.HttpRouteRequest
 import moe.lolosia.keel.api.web.HttpRouteResponse
+import moe.lolosia.keel.api.web.HttpStreamPull
+import moe.lolosia.keel.api.web.HttpStreamWire
 import moe.lolosia.keel.host.auth.*
 import moe.lolosia.keel.host.plugin.HostEvent
 import moe.lolosia.keel.host.plugin.HostPump
+import moe.lolosia.keel.host.plugin.HostRequestBodies
 import moe.lolosia.keel.host.plugin.PluginNames
+import moe.lolosia.keel.host.plugin.StoredRequestBody
 import moe.lolosia.keel.host.route.HostRoutes
 import moe.lolosia.keel.host.sse.HostSse
 import moe.lolosia.keel.host.sse.HostSseContent
@@ -55,7 +64,16 @@ import moe.lolosia.keel.host.sse.HostSseContent
 internal object HostHttp {
 
     /** 请求体在 Monitoring 阶段读一次，后续分发直接复用（避免二次读流）。 */
-    private val RequestBodyKey = AttributeKey<ByteArray>("keel.http.requestBody")
+    private val RequestBodyKey = AttributeKey<StoredRequestBody>("keel.http.requestBody")
+
+    /** 小请求体直接随事件载荷下发；超过后落盘，插件按块拉取。 */
+    private const val SMALL_BODY_LIMIT = 64 * 1024
+
+    /** 单次请求体硬上限：1 GiB。 */
+    private const val MAX_BODY_BYTES = 1024L * 1024 * 1024
+
+    /** 流式响应单次拉取的最长等待；插件空闲时回 `pending`，Host 继续拉。 */
+    private const val STREAM_PULL_TIMEOUT_MS = 30_000L
 
     /** 出站日志要打印的响应片段，由具体 handler 在响应前写入。 */
     private val ResponseSnippetKey = AttributeKey<String>("keel.http.responseSnippet")
@@ -135,18 +153,27 @@ internal object HostHttp {
                 val path = call.request.path()
 
                 // 请求体只在这里读一次；GET/HEAD 没有语义上的请求体，其余方法（含 WebDAV
-                // 的 PROPFIND / LOCK / MKCOL）一律透传，否则插件拿不到 XML 与上传内容
-                // 必须按字节读：WebDAV 的 PUT 是二进制，receiveText() 会按 UTF-8 解码把内容弄坏。
-                // 走 receiveChannel 而不是 receive<ByteArray>()：后者在空 body 的 OPTIONS
-                // 上会让 Ktor 的转换器解空指针（release 构建直接 ACCESS_VIOLATION）。
-                val requestBody = when (method) {
-                    "GET", "HEAD" -> ByteArray(0)
-                    else -> call.receiveChannel().readRemaining().readByteArray()
+                // 的 PROPFIND / LOCK / MKCOL）一律透传，否则插件拿不到 XML 与上传内容。
+                // 小请求体留在内存随事件载荷下发；超过 [SMALL_BODY_LIMIT] 的落盘，
+                // 插件经 `ctx.bodyStream()` 分块拉取，避免整包复制进事件泵。
+                val storedBody = try {
+                    call.readRequestBody(method)
+                } catch (_: BodyTooLarge) {
+                    val body = errorBody(413, "请求体超过上限")
+                    call.attributes.put(ResponseSnippetKey, snippet(body.encodeToByteArray()))
+                    call.respondText(body, ContentType.Application.Json, HttpStatusCode.PayloadTooLarge)
+                    return@intercept
                 }
-                call.attributes.put(RequestBodyKey, requestBody)
+                call.attributes.put(RequestBodyKey, storedBody)
 
                 HttpLog.inbound(method, path, remote)
-                if (requestBody.isNotEmpty()) HttpLog.inboundBody(remote, snippet(requestBody))
+                if (storedBody.length > 0) {
+                    HttpLog.inboundBody(
+                        remote,
+                        if (storedBody.streaming) "[stream ${storedBody.length} bytes]"
+                        else snippet(storedBody.memoryBytes()),
+                    )
+                }
 
                 try {
                     proceed()
@@ -164,6 +191,7 @@ internal object HostHttp {
                         throw e
                     }
                 } finally {
+                    call.attributes.getOrNull(RequestBodyKey)?.let { HostRequestBodies.release(it) }
                     val status = call.response.status()?.value ?: 500
                     HttpLog.outbound(status, method, path, remote, mark.elapsedNow().inWholeMilliseconds)
                     call.attributes.getOrNull(ResponseSnippetKey)?.let {
@@ -212,7 +240,7 @@ internal object HostHttp {
                 }
 
                 post("/api/sse/registry") {
-                    val id = sseIdOf(call.attributes.getOrNull(RequestBodyKey))
+                    val id = sseIdOf(call.attributes.getOrNull(RequestBodyKey)?.memoryBytes())
                     if (id != null) {
                         val headers = call.request.headers.entries()
                             .associate { it.key to it.value.joinToString(",") }
@@ -304,6 +332,92 @@ internal object HostHttp {
         append('"')
     }
 
+    /** 请求体超过硬上限；在 Monitoring 阶段直接回 413。 */
+    private class BodyTooLarge : Exception()
+
+    /**
+     * 读一次请求体：小请求体进内存，大请求体落盘。
+     *
+     * 必须按字节读：WebDAV 的 PUT 是二进制，`receiveText()` 会按 UTF-8 解码把内容弄坏。
+     * 走 `receiveChannel()` 而不是 `receive<ByteArray>()`：后者在空 body 的 OPTIONS
+     * 上会让 Ktor 的转换器解空指针（release 构建直接 ACCESS_VIOLATION）。
+     */
+    private suspend fun ApplicationCall.readRequestBody(method: String): StoredRequestBody {
+        if (method.equals("GET", ignoreCase = true) || method.equals("HEAD", ignoreCase = true)) {
+            return HostRequestBodies.memory(ByteArray(0))
+        }
+        val contentLength = request.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: -1
+        if (contentLength > MAX_BODY_BYTES) throw BodyTooLarge()
+        if (contentLength == 0L) return HostRequestBodies.memory(ByteArray(0))
+
+        val channel = receiveChannel()
+        if (contentLength in 1L..SMALL_BODY_LIMIT.toLong()) {
+            return HostRequestBodies.memory(channel.readRemaining(contentLength).readByteArray())
+        }
+
+        val spool = HostRequestBodies.openSpool()
+        try {
+            val buffer = ByteArray(64 * 1024)
+            var total = 0L
+            while (true) {
+                val read = channel.readAvailable(buffer, 0, buffer.size)
+                if (read <= 0) break
+                total += read
+                if (total > MAX_BODY_BYTES) throw BodyTooLarge()
+                spool.append(buffer, read)
+            }
+            return spool.finish()
+        } catch (t: Throwable) {
+            spool.abort()
+            throw t
+        }
+    }
+
+    /**
+     * 把插件的流式响应写进 Ktor。
+     *
+     * 每次拉取都是 [HostPump.request]：泵线程只负责转发与配对，等待发生在 Ktor 协程上；
+     * 客户端断开时 `respondBytesWriter` 抛异常，finally 会发 CLOSE 让插件释放 Flow。
+     */
+    private suspend fun writeStream(
+        call: ApplicationCall,
+        pluginId: ULong,
+        streamId: String,
+        contentType: ContentType?,
+        status: HttpStatusCode,
+    ) {
+        call.respondBytesWriter(contentType, status) {
+            try {
+                while (true) {
+                    val reply = HostPump.request(
+                        pluginId,
+                        KEEL_SUBJECT_HTTP_STREAM_PULL.toULong(),
+                        ServiceWire.encode(HttpStreamPull.serializer(), HttpStreamPull(streamId)),
+                        STREAM_PULL_TIMEOUT_MS,
+                    )
+                    if (reply == null || reply.status != KEEL_OK.toInt()) break
+                    val chunk = runCatching {
+                        HttpStreamWire.decode(reply.payload ?: ByteArray(0))
+                    }.getOrNull() ?: break
+                    if (chunk.bytes.isNotEmpty()) writeFully(chunk.bytes)
+                    if (chunk.eof) break
+                }
+            } finally {
+                // 客户端断开时当前协程已取消；CLOSE 必须送出去，插件才能释放 Flow
+                withContext(NonCancellable) {
+                    runCatching {
+                        HostPump.request(
+                            pluginId,
+                            KEEL_SUBJECT_HTTP_STREAM_CLOSE.toULong(),
+                            ServiceWire.encode(HttpStreamPull.serializer(), HttpStreamPull(streamId)),
+                            1000,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     private suspend fun dispatch(call: ApplicationCall) {
         // 这一层是 suspend，影子栈看不到；用调用点标注一帧，调试器才能把「谁在等插件」拼全
         val trace = intArrayOf(Debug.bridgeId(Log.site()))
@@ -317,13 +431,17 @@ internal object HostHttp {
         }
 
         // 请求体已在 Monitoring 阶段读过，这里直接复用，避免二次读流
-        val body = call.attributes.getOrNull(RequestBodyKey) ?: ByteArray(0)
+        val storedBody = call.attributes.getOrNull(RequestBodyKey)
+            ?: HostRequestBodies.memory(ByteArray(0))
         val request = HttpRequest(
             method = method,
             path = path,
             query = call.request.queryParameters.entries().associate { it.key to it.value },
             headers = call.request.headers.entries().associate { it.key to it.value.joinToString(",") },
-            body = body,
+            body = storedBody.memoryBytes(),
+            streaming = storedBody.streaming,
+            bodyStreamId = storedBody.id,
+            bodyLength = storedBody.length,
         )
 
         // 带 @Permission 但没装授权实现：fail closed，不能因为「看起来是公开路由」就放行
@@ -454,8 +572,11 @@ internal object HostHttp {
             return
         }
 
-        // 出站日志要打印的响应体（截断）
-        call.attributes.put(ResponseSnippetKey, snippet(response.body))
+        // 出站日志要打印的响应体（截断）；流式响应只标记存在
+        call.attributes.put(
+            ResponseSnippetKey,
+            if (response.streamId != null) "[stream]" else snippet(response.body),
+        )
 
         // 插件给的自定义头（WebDAV 的 DAV / Allow / ETag / Content-Range 等）；
         // Content-Type / Content-Length 由 respondBytes 统一写，不接受插件覆盖
@@ -469,6 +590,22 @@ internal object HostHttp {
 
         val status = HttpStatusCode.fromValue(response.status)
         val contentType = runCatching { ContentType.parse(response.contentType) }.getOrNull()
+        val streamId = response.streamId
+        if (streamId != null && !method.equals(HttpMethod.Head.value, ignoreCase = true)) {
+            writeStream(call, match.pluginId, streamId, contentType, status)
+            return
+        }
+        if (streamId != null) {
+            // HEAD 不写 body，但插件已经登记了流；显式关闭，避免 Flow 挂在插件里
+            runCatching {
+                HostPump.request(
+                    match.pluginId,
+                    KEEL_SUBJECT_HTTP_STREAM_CLOSE.toULong(),
+                    ServiceWire.encode(HttpStreamPull.serializer(), HttpStreamPull(streamId)),
+                    1000,
+                )
+            }
+        }
         if (method.equals(HttpMethod.Head.value, ignoreCase = true)) {
             // HEAD 只回首部：插件可以给 Content-Length（不必把整个文件读进内存），
             // 没给时退回 body 的长度

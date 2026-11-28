@@ -29,6 +29,14 @@ interface HostLink {
      */
     fun request(subject: Long, payload: ByteArray): ByteArray
 
+    /**
+     * 请求 Host 并挂起等待应答；可在任意插件线程调用。
+     *
+     * 与 [request] 语义相同，但等待期间只挂起协程、不阻塞线程；
+     * 高频路径与大文件分块读取应优先用这个版本。
+     */
+    suspend fun requestAsync(subject: Long, payload: ByteArray): ByteArray
+
     /** 取 Host 聚合后的权限节点目录；阻塞等待应答。 */
     fun permissionCatalog(): List<PermissionNode> =
         ServiceWire.decode(

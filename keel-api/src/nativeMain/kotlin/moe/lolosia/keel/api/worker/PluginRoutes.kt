@@ -95,16 +95,19 @@ internal object PluginRoutes : Routes {
         }
     }
 
-    /** 把插件响应压成跨 ABI 的一次性响应。 */
+    /** 把插件响应压成跨 ABI 的一次性响应；流式响应登记后只回 streamId。 */
     fun toWire(response: HttpResponse): HttpRouteResponse {
+        var streamId: String? = null
         val (contentType, body) = when (val b = response.body) {
             ResponseBody.Empty -> "text/plain; charset=utf-8" to ByteArray(0)
             is ResponseBody.Text -> b.contentType to b.text.encodeToByteArray()
             is ResponseBody.Bytes -> b.contentType to b.bytes
-            is ResponseBody.Stream -> "text/plain; charset=utf-8" to
-                "streaming not supported yet".encodeToByteArray()
+            is ResponseBody.Stream -> {
+                streamId = HttpStreams.open(b.flow)
+                b.contentType to ByteArray(0)
+            }
         }
-        return HttpRouteResponse(response.status, contentType, body, response.headers)
+        return HttpRouteResponse(response.status, contentType, body, response.headers, streamId)
     }
 
     private fun send(inbox: CPointer<KeelQueue>, subject: UInt, payload: ByteArray) {

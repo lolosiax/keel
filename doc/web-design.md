@@ -207,10 +207,18 @@ Host → 插件：HTTP_STREAM_CANCEL{ correlation }                // 客户端�
 
 ## 8. 请求体与大文件
 
-- DEMO：`body` 一次性读入内存，默认上限 8 MB，超限 413；普通 JSON / 表单足够。
-- P1：大 body 落临时文件，`Context` 暴露 `bodyHandle` / `bodyStream()`，插件经 Host 分块读取；
-  避免几 GB 上传在 C ABI 上整块复制。
-- 上传接口建议仍走「裸请求体 + 边收边写」的模式，与 backend 文件管理器一致。
+- 已完成（2026-11-28）：请求体超过 64 KiB 时，Host 读完即落 `<cacheRoot>/.http/`，
+  `HttpRequest.streaming = true`、`bodyStreamId` 非空；插件用 `ctx.bodyStream(): Flow<ByteArray>`
+  或 `ctx.bodyBytes(max)` 分块拉取（默认块 1 MiB），分发载荷不再复制整包。
+- 小请求体（≤64 KiB）仍随 `HttpRouteRequest` 一次性下发；`ctx.body` 保持原语义。
+- `multipart/form-data` 由 `ctx.multipart()` 公共解析：上游是 `bodyStream()`，默认总上限 16 MiB，
+  逐 part 返回 `FormPart`（name / fileName / headers / bytes）；大文件仍建议直接用 `bodyStream()`。
+- 响应流已接通：插件返回 `ResponseBody.Stream`，Host 先收 `streamId`，再用
+  `KEEL_SUBJECT_HTTP_STREAM_PULL` 逐块拉取、`respondBytesWriter` 边拉边写，
+  客户端断开 / 写完时发 `KEEL_SUBJECT_HTTP_STREAM_CLOSE` 释放 Flow。
+  分块载荷是「1 字节标志 + 原始字节」，不走 CBOR（大块 CBOR 在 K/N 上开销明显）。
+- 剩余：当前仍是「先完整收下再分发」，真正的边收边处理（handler 在 body 未读完时就开始）
+  尚未实现；此时客户端中途断开只会让 Host 停止落盘，不会提前通知插件。
 
 ---
 

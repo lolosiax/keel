@@ -379,6 +379,8 @@ keel-plugin-<id>/
 - **Web 路由**：插件只写 `@Controller` / `@GET` 等注解，由 `keel-router-ksp` 生成路由表；
   Host 独占 Ktor 端口与中间件，插件**不得**创建引擎或 install Ktor 插件。
   请求上下文是 `Context` 快照，**没有 `ctx.call`**；规则见 [doc/web-design.md](doc/web-design.md)。
+  大请求体用 `ctx.bodyStream()` / `ctx.bodyBytes()` 分块读取，`ctx.multipart()` 解析表单；
+  响应流用 `ResponseBody.Stream`，Host 按 `STREAM_PULL` 逐块拉取（见 web-design §8）。
 - **数据库 / ORM**：插件工程显式加 `id("moe.lolosia.keel.database")` 与
   `keel { database { dialect = "sqlite" } }`（不按 `requires` 自动 apply）。
   实体用 `@Table` / `@Id` / `@Column` 写在 `nativeMain`，
@@ -593,6 +595,7 @@ keel-api/src/commonMain/kotlin/moe/lolosia/keel/api/
   host/        HostLink / HostSubjects / InvalidateRequest / PermissionCatalogReply
                CacheDirReply / DataDirReply / MaterializeRequest / MaterializeReply
                ClasspathNames / ClasspathOp / ClasspathRequest / ClasspathReply
+               HttpBodyRequest / HttpBodyReply / HttpBodyWire
   messaging/   Message / Messenger
   service/     ServiceWire（CBOR）；跨模块调用见 share/ 的 @PublicApi
   share/       PublicApiDirectory / PublicApiDispatcher / PublicApiType / PublicApiKey / PublicApiBridge
@@ -600,6 +603,7 @@ keel-api/src/commonMain/kotlin/moe/lolosia/keel/api/
   storage/     PluginStorage / StorageOp / StorageRequest / StorageReply
   web/         Annotations（注解集中例外）/ Context / HttpRequest / HttpResponse / ResponseBody
                UserSnapshot / RouteDescriptor / Routes / GeneratedRoutes / PermissionNode / ApiResult
+               HttpStreamPull / HttpStreamChunk / HttpStreamWire / FormPart / MultipartParser
                ContextProxy / ContextKey / WebContextProxy / WebRequestComponentProxy / ComponentProxy
                （后三组由 keel-plugin-ksp 的 core 模式生成，勿手改）
 keel-api/src/nativeMain/…/api/worker/
@@ -608,6 +612,7 @@ keel-api/src/nativeMain/…/api/worker/
   PluginContextImpl / PluginServer / PluginRoutes / HostLinkImpl
   PluginClasspath / HostClasspathClient       自身 `.keel` + Host 的远程资源视图
   PluginCapabilities / PluginConfig / PluginConsole / PluginStorageImpl
+  HttpStreams.kt                      响应流登记与逐块拉取
   WorkerScheduler / WorkerScope / WorkerDispatcher
   RequestContextImplDispatcher / RequestContextImplProvider   由 KSP core 模式生成（勿手改）
 keel-api/src/nativeInterop/cinterop/keelabi.def        C ABI 绑定（含 KEEL_CINTEROP）
@@ -627,6 +632,7 @@ keel-host/src/nativeMain/…/host/plugin/
   PluginLoader / LibraryCache / LoadedPlugin / PluginRuntime / HostPlugins / PluginResources
   PluginPackage / FilePluginPackage / BundlePluginPackage / PluginBundle / PluginScan
   KeelPackageManifest / PluginPackageReader / PluginLoadResult / PluginLoadFailure
+  HostRequestBodies / StoredRequestBody    HTTP 请求体落盘缓存与分块读取
   LogEvent / HostPump / PluginNames（日志解码与 Host 收件箱消费）
   NativeLibrary(expect) / PluginFs / HostAbi / HostTarget / HostPluginIds / package.native.kt
 keel-host/src/nativeMain/…/host/capability/           能力包发现 / open / close / database 选包
