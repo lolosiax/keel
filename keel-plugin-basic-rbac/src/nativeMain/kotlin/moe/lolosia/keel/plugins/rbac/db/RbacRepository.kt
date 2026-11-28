@@ -29,6 +29,11 @@ internal object RbacRepository {
 
     fun listRoles(): List<RoleRef> = allRoles().values.toList()
 
+    /** 全部未删除的组（含时间字段），供前端的组下拉 / 列表直接渲染。 */
+    fun listRoleRows(): List<RoleRow> = select(
+        "SELECT $ROLE_COLUMNS FROM sys_role WHERE deleted = 0 ORDER BY id",
+    ) { it.toRoleRow() }
+
     fun roleById(id: Long): RoleRef? = selectOne(
         "SELECT id, role_name, type, parent_id FROM sys_role WHERE id = ? AND deleted = 0",
         listOf(longParam(id)),

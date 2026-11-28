@@ -49,6 +49,8 @@ object AuthController {
     suspend fun logout(ctx: Context): MessageResult {
         val token = bearerToken(ctx) ?: return MessageResult("SessionId哪去了？")
         AccountRepository.revoke(token)
+        // authn 缓存按 token 命中，不主动失效的话注销后最多还能用 30s
+        ctx.plugin.host.invalidateAuthentication(token)
         return MessageResult("success")
     }
 

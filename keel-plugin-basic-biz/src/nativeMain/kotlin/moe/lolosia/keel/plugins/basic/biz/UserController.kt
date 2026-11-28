@@ -115,6 +115,9 @@ object UserController {
     @POST("/user/edit")
     suspend fun edit(ctx: Context, @Body req: UserUpdateReq): EmptyResult {
         UserRepository.update(req, ctx.requireUserId())
+        // 组绑定 / 启用状态都会进认证与授权快照，改完立刻失效
+        ctx.plugin.host.invalidateAuthentication(userId = req.id)
+        ctx.plugin.host.invalidateAuthorization(req.id)
         return EmptyResult()
     }
 
@@ -123,14 +126,20 @@ object UserController {
         if (req.ids.isNotEmpty()) {
             val operator = ctx.requireUserId()
             UserRepository.softDelete(req.ids, operator)
-            req.ids.forEach { AccountRepository.revokeByUser(it) }
+            req.ids.forEach {
+                AccountRepository.revokeByUser(it)
+                ctx.plugin.host.invalidateAuthentication(userId = it)
+                ctx.plugin.host.invalidateAuthorization(it)
+            }
         }
         return EmptyResult()
     }
 
     @POST("/user/updatePassword")
     suspend fun updatePassword(ctx: Context, @Body req: UpdatePasswordReq): EmptyResult {
-        UserRepository.changePassword(req.id ?: ctx.requireUserId(), req.origin, req.target)
+        val userId = req.id ?: ctx.requireUserId()
+        UserRepository.changePassword(userId, req.origin, req.target)
+        ctx.plugin.host.invalidateAuthentication(userId = userId)
         return EmptyResult()
     }
 
