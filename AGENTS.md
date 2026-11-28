@@ -477,6 +477,7 @@ git sparse-checkout set keel-api keel-host keel-launcher doc
 | [doc/contract-first-public-api.md](doc/contract-first-public-api.md) | **contract-first `@PublicApi`**：`keel.api.mode`（`MIRROR` / `CONTRACT_FIRST`）、Context 组件化、`@LocalMember`、跨界共享对象与释放语义 |
 | [doc/database-orm-plan.md](doc/database-orm-plan.md) | **数据库与 ORM 计划**：能力包 ABI、SQLite 先行 / MariaDB 后补、`keel-orm` 与 KSP 生成物位置、分阶段验收 |
 | [doc/production-runtime-design.md](doc/production-runtime-design.md) | **生产级运行时设计**：事件泵水位 / 弹性 / 背压、流式传输与 SSE、中间件注入点（含 Lua / JS）、ORM 联查、EventBus `@Subscribe`、DI、WebSocket |
+| [doc/runtime-performance.md](doc/runtime-performance.md) | **运行时性能实测与链接模式设想**：阶段 A / A2 后的吞吐数据与成本拆解、与 WebFlux / Ktor 的量级对比、`.keel` 动态模式优化路线与 klib 静态链接（直通）路线的代价 |
 | [doc/config-design.md](doc/config-design.md) | **配置读写**：YAML + 注释保留、分层覆盖、插件配置隔离、原子落盘与变更通知 |
 | [doc/web-design.md](doc/web-design.md) | **Web 路由**：Host 单端口、插件路由注册、Context 快照、流式响应、中间件与鉴权 |
 | [doc/authz-design.md](doc/authz-design.md) | **权限边界**：core 只留 `@Permission` / `Authorizer` SPI，RBAC 默认实现归 `keel-plugin-basic-rbac`（可替换），fail closed |
