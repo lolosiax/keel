@@ -79,6 +79,7 @@ internal object HostShared {
         }
         entries.remove(handle)
         singletons.entries.removeAll { it.value == handle }
+        HostSharedStreams.removeHandle(handle)
         Log.info("released handle=$handle owner=$pluginId", tag = "Shared")
     }
 
@@ -180,6 +181,7 @@ internal object HostShared {
 
     /** 插件停用：清掉它拥有的对象、它声明的类型，以及以它为声明方的其它对象。 */
     fun removePlugin(pluginId: ULong) {
+        HostSharedStreams.removePlugin(pluginId)
         val declared = types.filterValues { it.declaring == pluginId }.keys
         declared.forEach { types.remove(it) }
 

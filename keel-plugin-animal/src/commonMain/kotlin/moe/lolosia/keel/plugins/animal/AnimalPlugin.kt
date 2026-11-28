@@ -1,5 +1,8 @@
 package moe.lolosia.keel.plugins.animal
 
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import moe.lolosia.keel.api.Log
 import moe.lolosia.keel.api.Plugin
 import moe.lolosia.keel.api.annotation.KeelPluginMain
@@ -25,6 +28,23 @@ class AnimalPlugin : Plugin {
         Log.info("register: invoke 返回 Animal，准备 bark")
         animal.bark()
         Log.info("register: describe=${animal.describe()}")
+    }
+
+    /** 跨插件 `Flow<Int>` 验证：每 20ms 发一个数。 */
+    @PublicApi
+    suspend fun countdown(from: Int): Flow<Int> = flow {
+        for (value in from downTo 1) {
+            emit(value)
+            delay(20)
+        }
+    }
+
+    /** 跨插件 `Flow<ByteArray>` 验证：走原始字节通道，不经过 CBOR。 */
+    @PublicApi
+    suspend fun chunks(): Flow<ByteArray> = flow {
+        repeat(3) { index ->
+            emit("chunk-$index".encodeToByteArray())
+        }
     }
 
     override fun onEnable() {

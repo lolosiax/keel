@@ -1,5 +1,6 @@
 package moe.lolosia.keel.api.worker
 
+import kotlinx.coroutines.CancellationException
 import moe.lolosia.keel.api.Log
 import moe.lolosia.keel.api.host.HostSubjects
 import moe.lolosia.keel.api.service.ServiceWire
@@ -180,6 +181,47 @@ internal object PublicApiObjects : PublicApiDirectory, PublicApiBridge.Remote {
                 SharedCall(typeId, handle, method, payload, owner),
             ),
         )
+
+    override suspend fun callAsync(
+        handle: Long,
+        typeId: String,
+        method: String,
+        payload: ByteArray,
+        owner: Boolean,
+    ): ByteArray =
+        callHostAsync(
+            HostSubjects.SHARED_CALL.toULong(),
+            ServiceWire.encode(
+                SharedCall.serializer(),
+                SharedCall(typeId, handle, method, payload, owner),
+            ),
+        )
+
+    override suspend fun pullStream(ref: SharedStreamRef, maxBytes: Int): SharedStreamChunk {
+        val bytes = callHostAsync(
+            HostSubjects.SHARED_STREAM_PULL.toULong(),
+            ServiceWire.encode(
+                SharedStreamPullRequest.serializer(),
+                SharedStreamPullRequest(ref.handle, ref.stream, maxBytes),
+            ),
+        )
+        return SharedStreamWire.decode(bytes)
+    }
+
+    override suspend fun closeStream(ref: SharedStreamRef) {
+        // 关闭是尽力而为：调用方取消 / 插件停用时 Host 可能已经不可达，
+        // 这里不能把异常抛回 flow 的 finally；取消本身仍要向上传播。
+        try {
+            callHostAsync(
+                HostSubjects.SHARED_STREAM_CLOSE.toULong(),
+                ServiceWire.encode(SharedStreamRef.serializer(), ref),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // 忽略：流已经随 owner 一起消失
+        }
+    }
 
     /** 处理 Host 转来的共享对象调用；找不到对象或类型时抛异常，由 Worker 回错误包。 */
     suspend fun dispatch(call: SharedCall, callerModule: Long): ByteArray {

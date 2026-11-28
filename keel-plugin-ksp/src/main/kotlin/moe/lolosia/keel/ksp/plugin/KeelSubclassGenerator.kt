@@ -28,6 +28,7 @@ internal class KeelSubclassGenerator(
         data class Primitive(val type: String) : Wire
         object Bytes : Wire
         data class Shared(val fqn: String, val proxy: String) : Wire
+        data class Flow(val element: Wire, val raw: Boolean) : Wire
     }
 
     private class Param(val name: String, val fqn: String, val wire: Wire)
@@ -134,6 +135,10 @@ internal class KeelSubclassGenerator(
                         logger.warn("不支持的参数类型 ${type.renderName()}：${function.qualifiedName}", function)
                         return@mapNotNull null
                     }
+                    if (wire is Wire.Flow) {
+                        logger.warn("Flow 只能作为返回值：${function.qualifiedName}", function)
+                        return@mapNotNull null
+                    }
                     Param(parameter.name?.asString() ?: "arg$index", type.renderName(), wire)
                 }
                 val resultType = function.returnType?.resolve() ?: return@mapNotNull null
@@ -155,8 +160,14 @@ internal class KeelSubclassGenerator(
 
     private fun wireOf(type: KSType): Wire? {
         if (type.isMarkedNullable) return null
-        if (type.arguments.isNotEmpty()) return null
         val name = type.declaration.qualifiedName?.asString() ?: return null
+        if (name == FLOW) {
+            val elementType = type.arguments.singleOrNull()?.type?.resolve() ?: return null
+            val element = wireOf(elementType) ?: return null
+            if (element is Wire.Flow || element is Wire.Shared || element is Wire.Unit) return null
+            return Wire.Flow(element, element is Wire.Bytes)
+        }
+        if (type.arguments.isNotEmpty()) return null
         return when (name) {
             "kotlin.Unit" -> Wire.Unit
             "kotlin.String" -> Wire.Text
@@ -223,6 +234,10 @@ internal class KeelSubclassGenerator(
         if (needsDirectory) appendLine("import moe.lolosia.keel.api.share.PublicApiDirectory")
         appendLine("import moe.lolosia.keel.api.share.PublicApiDispatcher")
         if (usesShared) appendLine("import moe.lolosia.keel.api.share.SharedRef")
+        if (methods.any { it.result is Wire.Flow }) {
+            appendLine("import moe.lolosia.keel.api.share.SharedStreamRef")
+            appendLine("import moe.lolosia.keel.api.share.SharedStreams")
+        }
         appendLine()
         appendLine("/** `${simpleName}Dispatcher` 覆盖的方法线名；登记句柄时上报。 */")
         appendLine(
@@ -259,6 +274,18 @@ internal class KeelSubclassGenerator(
                             "SharedRef(directory.handleOf(value)))"
                     )
                 }
+                is Wire.Flow -> {
+                    appendLine("            val value = $call")
+                    if (result.raw) {
+                        appendLine("            val ref = SharedStreams.openRaw(handle, value)")
+                    } else {
+                        appendLine(
+                            "            val ref = SharedStreams.open(" +
+                                "handle, value, ${serializer(result.element)})"
+                        )
+                    }
+                    appendLine("            ServiceWire.encode(SharedStreamRef.serializer(), ref)")
+                }
                 else -> appendLine(
                     "            ServiceWire.encode(${serializer(result)}, $call)"
                 )
@@ -288,6 +315,7 @@ internal class KeelSubclassGenerator(
 
     private fun serializer(wire: Wire): String = when (wire) {
         Wire.Unit -> error("Unit 没有序列化器")
+        is Wire.Flow -> error("Flow 不能直接序列化")
         Wire.Text -> "String.serializer()"
         is Wire.Primitive -> "${wire.type}.serializer()"
         Wire.Bytes -> "ByteArraySerializer()"
@@ -351,6 +379,7 @@ internal class KeelSubclassGenerator(
         const val PUBLIC_API = "moe.lolosia.keel.api.annotation.PublicApi"
         const val KEEL_PLUGIN_MAIN = "moe.lolosia.keel.api.annotation.KeelPluginMain"
         const val HEADER = "// 由 keel-plugin-ksp 生成，不要手改。"
+        const val FLOW = "kotlinx.coroutines.flow.Flow"
         val ANY_METHODS = setOf("equals", "hashCode", "toString")
     }
 }

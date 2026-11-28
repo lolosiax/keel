@@ -176,6 +176,7 @@ object PluginWorker {
         PluginRoutes.reset()
         PluginResources.reset()
         PublicApiObjects.reset()
+        SharedStreams.reset()
         LogSubscriptions.reset()
         WorkerScheduler.reset()
         WorkerScope.reset()
@@ -260,6 +261,8 @@ private fun dispatchEventBody(e: KeelEvent) {
             KEEL_SUBJECT_CONSOLE.toULong() -> PluginConsole.handle(e)
             HostSubjects.SHARED_CALL.toULong() -> handleSharedCall(e)
             HostSubjects.PUBLIC_API_CREATE.toULong() -> handleSharedCreate(e)
+            HostSubjects.SHARED_STREAM_PULL.toULong() -> handleSharedStreamPull(e)
+            HostSubjects.SHARED_STREAM_CLOSE.toULong() -> handleSharedStreamClose(e)
             KEEL_SUBJECT_AUTHN.toULong() -> handleAuthn(e)
             KEEL_SUBJECT_AUTHZ.toULong() -> handleAuthz(e)
             KEEL_SUBJECT_LOG_WAKE.toULong() -> LogSubscriptions.signal(e.correlation.toLong())
@@ -507,6 +510,36 @@ private fun handleSharedCall(event: KeelEvent) {
         PublicApiObjects.dispatch(call, event.source.toLong())
     }
     replyCompleteWithPayload(event, reply)
+}
+
+/**
+ * Host 拉取共享流的下一块。
+ *
+ * 拉取可能等 Flow 产生数据，放到 compute 线程挂起等待；空闲时回 `pending`，
+ * 调用方会继续拉取。
+ */
+private fun handleSharedStreamPull(event: KeelEvent) {
+    val request = ServiceWire.decode(SharedStreamPullRequest.serializer(), payloadOf(event))
+    WorkerScope.launch {
+        try {
+            val chunk = SharedStreams.pull(
+                SharedStreamRef(request.handle, request.stream),
+                request.maxBytes,
+            )
+            replyCompleteWithPayload(event, SharedStreamWire.encode(chunk))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            replyError(event, t)
+        }
+    }
+}
+
+/** 调用方关闭共享流：取消 Flow 收集并回包确认。 */
+private fun handleSharedStreamClose(event: KeelEvent) {
+    val ref = ServiceWire.decode(SharedStreamRef.serializer(), payloadOf(event))
+    SharedStreams.close(ref)
+    replyComplete(event, KEEL_OK.toInt())
 }
 
 /** 处理 Host 的认证请求：交给插件提供的 [Authenticator]，回 `AuthnReply`。 */

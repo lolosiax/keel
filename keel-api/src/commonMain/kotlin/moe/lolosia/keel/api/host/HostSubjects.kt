@@ -84,8 +84,17 @@ object HostSubjects {
      */
     const val PUBLIC_API_CREATE: Long = 0x1017L
 
-    /** 通知：向已登录用户的 SSE 连接广播；载荷见 [SseBroadcastRequest]。 */
+    /**
+     * 通知：向已登录用户的 SSE 连接广播；载荷见 [SseBroadcastRequest]。
+     */
     const val SSE_BROADCAST: Long = 0x1019L
+
+    /** 请求：拉取共享对象流的下一块；载荷见 [SharedStreamPullRequest]。 */
+    const val SHARED_STREAM_PULL: Long = 0x101CL
+
+    /** 通知：关闭共享对象流；载荷见 [SharedStreamRef]。 */
+    const val SHARED_STREAM_CLOSE: Long = 0x101DL
+
 
     /** 请求：读取流式请求体的下一块；载荷见 [HttpBodyRequest]，应答见 [HttpBodyReply]。 */
     const val HTTP_BODY: Long = 0x101AL

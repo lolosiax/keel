@@ -43,6 +43,14 @@ internal class KeelPublicApiGenerator(
             val nullable: Boolean = false,
             val list: Boolean = false,
         ) : Wire
+
+        /**
+         * 跨运行时的流；只能作为方法返回值。
+         *
+         * @property element 元素线格式
+         * @property raw 元素是 `ByteArray`：按原始字节传输，不经过 CBOR
+         */
+        data class Flow(val element: Wire, val raw: Boolean) : Wire
     }
 
     private class Param(val name: String, val fqn: String, val wire: Wire)
@@ -700,6 +708,10 @@ internal class KeelPublicApiGenerator(
         if (needsDirectory) appendLine("import moe.lolosia.keel.api.share.PublicApiDirectory")
         appendLine("import moe.lolosia.keel.api.share.PublicApiDispatcher")
         if (usesShared) appendLine("import moe.lolosia.keel.api.share.SharedRef")
+        if (methods.any { it.result is Wire.Flow }) {
+            appendLine("import moe.lolosia.keel.api.share.SharedStreamRef")
+            appendLine("import moe.lolosia.keel.api.share.SharedStreams")
+        }
         appendLine()
         methods.filter { it.params.size > 1 }.forEach { method ->
             appendLine(renderArgsClass(argsClassName(naming, method, "Dispatch"), method))
@@ -838,6 +850,10 @@ internal class KeelPublicApiGenerator(
                     logger.error("不支持的参数类型 ${type.render()}：${function.qualifiedName}", function)
                     return null
                 }
+                if (wire is Wire.Flow) {
+                    logger.error("Flow 只能作为返回值：${function.qualifiedName}", function)
+                    return null
+                }
                 if (wire is Wire.Shared && function.parameters.size > 1) {
                     // 多参包成 Args DTO，共享对象无法按值序列化；契约里请拆成单参方法
                     logger.error(
@@ -856,6 +872,13 @@ internal class KeelPublicApiGenerator(
             val result = wireOf(resultType, shared)
             if (result == null) {
                 logger.error("不支持的返回类型 ${resultType.render()}：${function.qualifiedName}", function)
+                return null
+            }
+            if (result is Wire.Flow && kind == Kind.CLASS) {
+                logger.error(
+                    "@PublicApi 类暂不支持返回 Flow（跨插件继承的镜像无法生成流）：${function.qualifiedName}",
+                    function,
+                )
                 return null
             }
 
@@ -946,6 +969,14 @@ internal class KeelPublicApiGenerator(
     private fun wireOf(type: KSType, shared: Map<String, String>): Wire? {
         val name = type.declaration.qualifiedName?.asString() ?: return null
         if (name == UNIT) return if (type.isMarkedNullable) null else Wire.Unit
+
+        if (name == FLOW) {
+            if (type.isMarkedNullable) return null
+            val elementType = type.arguments.singleOrNull()?.type?.resolve() ?: return null
+            val element = wireOf(elementType, shared) ?: return null
+            if (element is Wire.Flow || element is Wire.Shared || element is Wire.Unit) return null
+            return Wire.Flow(element, raw = element.isByteArray())
+        }
 
         val sharedSimple = shared[name]
         if (sharedSimple != null) {
@@ -1176,6 +1207,9 @@ internal class KeelPublicApiGenerator(
             appendLine("import moe.lolosia.keel.api.share.SharedProxy")
             if (usesShared) appendLine("import moe.lolosia.keel.api.share.SharedRef")
         }
+        if (methods.any { it.result is Wire.Flow }) {
+            appendLine("import kotlinx.coroutines.flow.Flow")
+        }
         appendLine()
         appendLine("/** `${model.fqn}` 在 api 工件里的镜像；对应 impl 的同名类型。 */")
         appendLine("@PublicApi")
@@ -1251,15 +1285,23 @@ internal class KeelPublicApiGenerator(
                 method.params.any { it.wire is Wire.Shared } || method.result is Wire.Shared
             }
             val usesArgs = model.methods.any { it.params.size > 1 }
+            val flow = usesFlow(model.methods)
             if (usesArgs) appendLine("import kotlinx.serialization.Serializable")
             if (usesValue) appendLine("import kotlinx.serialization.serializer")
-            if (usesSharedList(model.methods)) {
+            if (usesSharedList(model.methods) || usesGenericFlow(model.methods)) {
                 appendLine("import kotlinx.serialization.builtins.ListSerializer")
+            }
+            if (flow) {
+                appendLine("import kotlinx.coroutines.NonCancellable")
+                appendLine("import kotlinx.coroutines.flow.Flow")
+                appendLine("import kotlinx.coroutines.flow.flow")
+                appendLine("import kotlinx.coroutines.withContext")
             }
             appendLine("import moe.lolosia.keel.api.service.ServiceWire")
             appendLine("import moe.lolosia.keel.api.share.PublicApiBridge")
             if (needsDirectory) appendLine("import moe.lolosia.keel.api.share.PublicApiDirectory")
             if (usesShared) appendLine("import moe.lolosia.keel.api.share.SharedRef")
+            if (flow) appendLine("import moe.lolosia.keel.api.share.SharedStreamRef")
             appendLine()
 
             model.methods.filter { it.params.size > 1 }.forEach { method ->
@@ -1303,6 +1345,8 @@ internal class KeelPublicApiGenerator(
                         val extra = if (directoryNeeds[result.fqn] == true) ", directory" else ""
                         append(decodeSharedResult(result, call, "        ", extra))
                     }
+                    is Wire.Flow ->
+                        append(flowProxyBody(model, method, result, handle, "        "))
                     else -> appendLine(
                         "        return ServiceWire.decode(${serializer(result)}, $call)"
                     )
@@ -1475,12 +1519,22 @@ internal class KeelPublicApiGenerator(
             it.params.any { param -> param.wire is Wire.Shared } || it.result is Wire.Shared
         }
         val usesArgs = model.methods.any { it.params.size > 1 }
+        val flow = usesFlow(model.methods)
         if (usesArgs) appendLine("import kotlinx.serialization.Serializable")
         if (usesValue) appendLine("import kotlinx.serialization.serializer")
-        if (usesSharedList(model.methods)) appendLine("import kotlinx.serialization.builtins.ListSerializer")
+        if (usesSharedList(model.methods) || usesGenericFlow(model.methods)) {
+            appendLine("import kotlinx.serialization.builtins.ListSerializer")
+        }
+        if (flow) {
+            appendLine("import kotlinx.coroutines.NonCancellable")
+            appendLine("import kotlinx.coroutines.flow.Flow")
+            appendLine("import kotlinx.coroutines.flow.flow")
+            appendLine("import kotlinx.coroutines.withContext")
+        }
         appendLine("import moe.lolosia.keel.api.service.ServiceWire")
         appendLine("import moe.lolosia.keel.api.share.PublicApiBridge")
         if (usesShared) appendLine("import moe.lolosia.keel.api.share.SharedRef")
+        if (flow) appendLine("import moe.lolosia.keel.api.share.SharedStreamRef")
         appendLine()
         model.methods.filter { it.params.size > 1 }.forEach { method ->
             appendLine(renderArgsClass(argsClassName(model, method, "Call"), method))
@@ -1512,8 +1566,49 @@ internal class KeelPublicApiGenerator(
         when (val result = method.result) {
             Wire.Unit -> appendLine("$indent$call")
             is Wire.Shared -> append(decodeSharedResult(result, call, "$indent ", ""))
+            is Wire.Flow -> append(flowProxyBody(model, method, result, "proxyHandle", indent))
             else -> appendLine("$indent return ServiceWire.decode(${serializer(result)}, $call)")
         }
+    }
+
+    /**
+     * 代理侧的流方法：返回冷 `flow`，收集时才打开流。
+     *
+     * `ByteArray` 直接 emit 原始块；泛型元素按 owner 编好的 `List<T>` 批解码后逐个 emit。
+     * `finally` 用 `NonCancellable` 关闭，避免取消路径漏掉 owner 侧会话。
+     */
+    private fun flowProxyBody(
+        model: TypeModel,
+        method: Method,
+        result: Wire.Flow,
+        handleExpr: String,
+        indent: String,
+    ): String = buildString {
+        val payload = payloadExpression(model, method, "Call")
+        val open = "PublicApiBridge.callAsync(" +
+            "$handleExpr, \"${escape(model.id)}\", \"${method.name}\", $payload)"
+        appendLine("${indent}return flow {")
+        appendLine("$indent    val ref = ServiceWire.decode(SharedStreamRef.serializer(), $open)")
+        appendLine("$indent    try {")
+        appendLine("$indent        while (true) {")
+        appendLine("$indent            val chunk = PublicApiBridge.pullStream(ref)")
+        appendLine("$indent            if (chunk.eof) break")
+        if (result.raw) {
+            appendLine("$indent            if (chunk.bytes.isNotEmpty()) emit(chunk.bytes)")
+        } else {
+            appendLine("$indent            if (chunk.bytes.isEmpty()) continue")
+            appendLine(
+                "$indent            for (item in ServiceWire.decode(" +
+                    "ListSerializer(${serializer(result.element)}), chunk.bytes)) {"
+            )
+            appendLine("$indent                emit(item)")
+            appendLine("$indent            }")
+        }
+        appendLine("$indent        }")
+        appendLine("$indent    } finally {")
+        appendLine("$indent        withContext(NonCancellable) { PublicApiBridge.closeStream(ref) }")
+        appendLine("$indent    }")
+        appendLine("$indent}")
     }
 
     private fun bridgeCall(model: TypeModel, method: Method): String {
@@ -1550,6 +1645,10 @@ internal class KeelPublicApiGenerator(
         appendLine("import moe.lolosia.keel.api.share.PublicApiDirectory")
         appendLine("import moe.lolosia.keel.api.share.PublicApiDispatcher")
         appendLine("import moe.lolosia.keel.api.share.SharedRef")
+        if (usesFlow(model.methods)) {
+            appendLine("import moe.lolosia.keel.api.share.SharedStreamRef")
+            appendLine("import moe.lolosia.keel.api.share.SharedStreams")
+        }
         appendLine()
         model.methods.filter { it.params.size > 1 }.forEach { method ->
             appendLine(renderArgsClass(argsClassName(model, method, "Dispatch"), method))
@@ -1596,6 +1695,10 @@ internal class KeelPublicApiGenerator(
         appendLine("import moe.lolosia.keel.api.share.PublicApiDirectory")
         appendLine("import moe.lolosia.keel.api.share.PublicApiDispatcher")
         appendLine("import moe.lolosia.keel.api.share.SharedRef")
+        if (usesFlow(model.methods)) {
+            appendLine("import moe.lolosia.keel.api.share.SharedStreamRef")
+            appendLine("import moe.lolosia.keel.api.share.SharedStreams")
+        }
         appendLine()
         model.methods.filter { it.params.size > 1 }.forEach { method ->
             appendLine(renderArgsClass(argsClassName(model, method, "Dispatch"), method))
@@ -1676,6 +1779,10 @@ internal class KeelPublicApiGenerator(
         }
         appendLine("import moe.lolosia.keel.api.share.PublicApiDispatcher")
         if (usesShared) appendLine("import moe.lolosia.keel.api.share.SharedRef")
+        if (usesFlow(model.methods)) {
+            appendLine("import moe.lolosia.keel.api.share.SharedStreamRef")
+            appendLine("import moe.lolosia.keel.api.share.SharedStreams")
+        }
         appendLine()
         model.methods.filter { it.params.size > 1 }.forEach { method ->
             appendLine(renderArgsClass(argsClassName(model, method, "Dispatch"), method))
@@ -1884,6 +1991,7 @@ internal class KeelPublicApiGenerator(
                 appendLine("${indent}ByteArray(0)")
             }
             is Wire.Shared -> append(encodeSharedResult(result, call, indent))
+            is Wire.Flow -> append(encodeFlowResult(result, call, indent))
             else -> appendLine("${indent}ServiceWire.encode(${serializer(result)}, $call)")
         }
     }
@@ -1893,8 +2001,26 @@ internal class KeelPublicApiGenerator(
         when (val result = method.result) {
             Wire.Unit -> appendLine("${indent}$call")
             is Wire.Shared -> append(encodeSharedResult(result, call, indent))
+            is Wire.Flow -> append(encodeFlowResult(result, call, indent))
             else -> appendLine("${indent}ServiceWire.encode(${serializer(result)}, $call)")
         }
+    }
+
+    /** 所有者侧：把 Flow 登记成会话，把引用编码回调用方。 */
+    private fun encodeFlowResult(
+        result: Wire.Flow,
+        call: String,
+        indent: String,
+    ): String = buildString {
+        appendLine("${indent}val value = $call")
+        if (result.raw) {
+            appendLine("${indent}val ref = SharedStreams.openRaw(handle, value)")
+        } else {
+            appendLine(
+                "${indent}val ref = SharedStreams.open(handle, value, ${serializer(result.element)})"
+            )
+        }
+        appendLine("${indent}ServiceWire.encode(SharedStreamRef.serializer(), ref)")
     }
 
     private fun signature(params: List<Param>): String =
@@ -1902,9 +2028,20 @@ internal class KeelPublicApiGenerator(
 
     private fun serializer(wire: Wire): String = when (wire) {
         Wire.Unit -> error("Unit 没有序列化器")
+        is Wire.Flow -> error("Flow 不能直接序列化")
         is Wire.Value -> "serializer<${wire.type}>()"
         is Wire.Shared -> "SharedRef.serializer()"
     }
+
+    private fun usesFlow(methods: List<Method>): Boolean =
+        methods.any { it.result is Wire.Flow }
+
+    private fun usesGenericFlow(methods: List<Method>): Boolean =
+        methods.any { (it.result as? Wire.Flow)?.raw == false }
+
+    /** `ByteArray` 在按值类型里渲染成 `ByteArray`（或带包名的文本）；流里走原始字节分支。 */
+    private fun Wire.isByteArray(): Boolean =
+        this is Wire.Value && (type == "ByteArray" || type == "kotlin.ByteArray")
 
     /** 共享对象的代理类名；与 impl 侧 `renderProxy` 的命名保持一致。 */
     private fun sharedProxy(fqn: String, simple: String): String =
@@ -2111,6 +2248,7 @@ internal class KeelPublicApiGenerator(
         const val SERIALIZABLE_WITH = "kotlinx.serialization.SerializableWith"
         const val UNIT = "kotlin.Unit"
         const val LIST = "kotlin.collections.List"
+        const val FLOW = "kotlinx.coroutines.flow.Flow"
         const val API_HEADER = "// 由 keel-plugin-ksp 生成，不要手改。"
         val COLLECTIONS = setOf(
             "kotlin.collections.List",

@@ -34,6 +34,7 @@ import moe.lolosia.keel.host.res.HostSites
 import moe.lolosia.keel.host.route.HostPermissionCatalog
 import moe.lolosia.keel.host.route.HostRoutes
 import moe.lolosia.keel.host.shared.HostShared
+import moe.lolosia.keel.host.shared.HostSharedStreams
 import moe.lolosia.keel.host.sse.HostSse
 import moe.lolosia.keel.host.storage.HostStorage
 
@@ -565,6 +566,109 @@ internal object HostPump {
         )
     }
 
+    /**
+     * 共享流拉取：按句柄找到 owner，转一块数据回来。
+     *
+     * 这里不做 stream 校验 —— 会话号只在 owner 内有意义，由 owner 侧在 pull 时判定；
+     * Host 只负责记录 caller 以便插件停用时清理。
+     */
+    private fun routeSharedStreamPull(event: HostEvent) {
+        val request = try {
+            ServiceWire.decode(
+                SharedStreamPullRequest.serializer(),
+                event.payload ?: ByteArray(0),
+            )
+        } catch (error: Throwable) {
+            replyServiceError(
+                event.source,
+                event.correlation,
+                "shared stream pull payload cannot be decoded: ${error.message}",
+                HostSubjects.SHARED_STREAM_PULL.toULong(),
+            )
+            return
+        }
+
+        val entry = HostShared.entry(request.handle)
+        if (entry == null) {
+            replyServiceError(
+                event.source,
+                event.correlation,
+                "shared object closed: ${request.handle}",
+                HostSubjects.SHARED_STREAM_PULL.toULong(),
+            )
+            return
+        }
+        HostSharedStreams.record(request.handle, request.stream, entry.owner, event.source)
+
+        val correlation = nextCorrelation()
+        if (!pushToPlugin(
+                pluginId = entry.owner,
+                kind = KEEL_EVENT_COMMAND.toInt(),
+                subject = HostSubjects.SHARED_STREAM_PULL.toULong(),
+                correlation = correlation,
+                payload = event.payload,
+                source = event.source,
+            )
+        ) {
+            replyServiceError(
+                event.source,
+                event.correlation,
+                "shared stream owner offline: handle=${request.handle}",
+                HostSubjects.SHARED_STREAM_PULL.toULong(),
+            )
+            return
+        }
+        forwards[correlation] = Forward(
+            callerId = event.source,
+            callerCorrelation = event.correlation,
+            providerId = entry.owner,
+            deadlineMs = nowMs() + debugTimeoutMs(SERVICE_TIMEOUT_MS),
+            subject = HostSubjects.SHARED_STREAM_PULL.toULong(),
+        )
+    }
+
+    /** 共享流关闭：移除记录并转给 owner；owner 已离线时直接确认。 */
+    private fun routeSharedStreamClose(event: HostEvent) {
+        val ref = try {
+            ServiceWire.decode(SharedStreamRef.serializer(), event.payload ?: ByteArray(0))
+        } catch (error: Throwable) {
+            replyServiceError(
+                event.source,
+                event.correlation,
+                "shared stream close payload cannot be decoded: ${error.message}",
+                HostSubjects.SHARED_STREAM_CLOSE.toULong(),
+            )
+            return
+        }
+        HostSharedStreams.remove(ref.handle, ref.stream)
+
+        val entry = HostShared.entry(ref.handle)
+        if (entry == null) {
+            sendReply(event.source, event.subject, event.correlation, payload = ByteArray(0))
+            return
+        }
+        val correlation = nextCorrelation()
+        if (!pushToPlugin(
+                pluginId = entry.owner,
+                kind = KEEL_EVENT_COMMAND.toInt(),
+                subject = HostSubjects.SHARED_STREAM_CLOSE.toULong(),
+                correlation = correlation,
+                payload = event.payload,
+                source = event.source,
+            )
+        ) {
+            sendReply(event.source, event.subject, event.correlation, payload = ByteArray(0))
+            return
+        }
+        forwards[correlation] = Forward(
+            callerId = event.source,
+            callerCorrelation = event.correlation,
+            providerId = entry.owner,
+            deadlineMs = nowMs() + debugTimeoutMs(SERVICE_TIMEOUT_MS),
+            subject = HostSubjects.SHARED_STREAM_CLOSE.toULong(),
+        )
+    }
+
     /** 把提供者的回包送回调用方；correlation 换回调用方当初发出去的值。 */
     private fun completeForward(forward: Forward, reply: HostEvent) {
         val createHandle = forward.createHandle
@@ -681,6 +785,15 @@ internal object HostPump {
         // 远程构造要等提供者实例化，回执里才有句柄
         if (event.subject == HostSubjects.PUBLIC_API_CREATE.toULong()) {
             routeSharedCreate(event)
+            return
+        }
+        // 共享流的拉取 / 关闭同样按句柄转发给 owner
+        if (event.subject == HostSubjects.SHARED_STREAM_PULL.toULong()) {
+            routeSharedStreamPull(event)
+            return
+        }
+        if (event.subject == HostSubjects.SHARED_STREAM_CLOSE.toULong()) {
+            routeSharedStreamClose(event)
             return
         }
 

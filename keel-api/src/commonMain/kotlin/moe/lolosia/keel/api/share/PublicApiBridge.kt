@@ -18,6 +18,25 @@ object PublicApiBridge {
             payload: ByteArray,
             owner: Boolean,
         ): ByteArray
+
+        /**
+         * [call] 的挂起版本：不阻塞调用线程，适合在协程里打开流。
+         *
+         * 默认实现退回阻塞版本；插件运行时覆盖为异步请求。
+         */
+        suspend fun callAsync(
+            handle: Long,
+            typeId: String,
+            method: String,
+            payload: ByteArray,
+            owner: Boolean,
+        ): ByteArray = call(handle, typeId, method, payload, owner)
+
+        /** 拉取共享流的下一块。 */
+        suspend fun pullStream(ref: SharedStreamRef, maxBytes: Int): SharedStreamChunk
+
+        /** 关闭共享流；幂等，调用方取消时也要发。 */
+        suspend fun closeStream(ref: SharedStreamRef)
     }
 
     private var remote: Remote? = null
@@ -34,4 +53,27 @@ object PublicApiBridge {
         owner: Boolean = false,
     ): ByteArray =
         (remote ?: error("PublicApi 运行时尚未安装")).call(handle, typeId, method, payload, owner)
+
+    suspend fun callAsync(
+        handle: Long,
+        typeId: String,
+        method: String,
+        payload: ByteArray = ByteArray(0),
+        owner: Boolean = false,
+    ): ByteArray =
+        (remote ?: error("PublicApi 运行时尚未安装"))
+            .callAsync(handle, typeId, method, payload, owner)
+
+    suspend fun pullStream(
+        ref: SharedStreamRef,
+        maxBytes: Int = DEFAULT_STREAM_CHUNK,
+    ): SharedStreamChunk =
+        (remote ?: error("PublicApi 运行时尚未安装")).pullStream(ref, maxBytes)
+
+    suspend fun closeStream(ref: SharedStreamRef) {
+        (remote ?: error("PublicApi 运行时尚未安装")).closeStream(ref)
+    }
 }
+
+/** 单次拉取的默认上限；owner 侧还有 1 MiB 的硬上限。 */
+private const val DEFAULT_STREAM_CHUNK: Int = 256 * 1024

@@ -1,5 +1,6 @@
 package moe.lolosia.keel.plugins.dog
 
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import moe.lolosia.keel.api.Log
 import moe.lolosia.keel.api.Plugin
@@ -51,6 +52,11 @@ class DogPlugin : Plugin {
 
             context.animalPlugin.register(callback)
             Log.info("注册完成")
+
+            val numbers = context.animalPlugin.countdown(3).toList()
+            Log.info("Flow<Int> 收集完成：$numbers")
+            val chunks = context.animalPlugin.chunks().toList()
+            Log.info("Flow<ByteArray> 收集完成：${chunks.map { it.decodeToString() }}")
         }
     }
 

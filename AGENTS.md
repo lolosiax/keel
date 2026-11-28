@@ -304,6 +304,10 @@ gradlew -p keel-thirdparty publishTpSqliteMingwX64PublicationToMavenLocal "-Pkee
 - **模块间调用**走 `@PublicApi`：契约在声明方，api 工件由 KSP 生成 `ctx.<契约>` / `ctx.<契约>OrNull`
   访问器；调用经 Host 路由到句柄，查询用 `suspend` 请求 / 应答。v1 的 `ServiceKey` / `ctx.modules`
   与 `SERVICE_REGISTER` / `SERVICE_CALL` 通道已删除（C 侧常量按 ABI 版本保留，未使用）。
+- **跨插件流**：`@PublicApi` 方法可以返回 `Flow<T>`；声明方用 `SharedStreams` 建会话，
+  Host 用 `SHARED_STREAM_PULL` / `SHARED_STREAM_CLOSE` 在 `(handle, stream)` 上转发。
+  `Flow<ByteArray>` 走原始字节，泛型按批 CBOR；`Flow` 只能作返回值，不能作参数或嵌套。
+  见 [public-api-design.md](doc/public-api-design.md) §8.4。
 - 热路径载荷用 Protobuf / CBOR；结构体只在共享头文件里定义，通过指针传，Kotlin 侧不手写布局。
 - 新增 API 时先问三个问题：
   1. 是否需要在两个运行时之间传？需要 → 只留 blittable 面，或改成「句柄 + 事件」。
@@ -506,7 +510,7 @@ git sparse-checkout set keel-api keel-host keel-launcher doc
 | [doc/abi-design.md](doc/abi-design.md) | **C ABI 与线程模型**：事件泵、Worker、句柄 / 代理、回调、事件总线、调度器桥接、内存与版本规则 |
 | [doc/codegen-design.md](doc/codegen-design.md) | **零样板模块互访**：Gradle 插件 + KSP 生成客户端 / 分发器 / 访问器 / 回调 / plugin.json |
 | [doc/plugin-contract-discussion.md](doc/plugin-contract-discussion.md) | **插件契约形态讨论记录**（未定稿）：`-impl` 命名取舍、Gradle 多工件可行性、`@KeelExposed` 分期与待决问题 |
-| [doc/public-api-design.md](doc/public-api-design.md) | **`@PublicApi` 讨论稿**：impl + api 两模块下从注解生成 api 工件、跨插件继承的声明方基类影子（`super` / 裸字段 / override 集合）、`create` + `initialization` 远程构造、任何人可 `destroy` 与 Host 句柄表 |
+| [doc/public-api-design.md](doc/public-api-design.md) | **`@PublicApi` 讨论稿**：impl + api 两模块下从注解生成 api 工件、跨插件继承的声明方基类影子（`super` / 裸字段 / override 集合）、`create` + `initialization` 远程构造、任何人可 `destroy` 与 Host 句柄表、跨运行时 `Flow<T>` |
 | [doc/contract-first-public-api.md](doc/contract-first-public-api.md) | **contract-first `@PublicApi`**：`keel.api.mode`（`MIRROR` / `CONTRACT_FIRST`）、Context 组件化、`@LocalMember`、跨界共享对象与释放语义 |
 | [doc/database-orm-plan.md](doc/database-orm-plan.md) | **数据库与 ORM 计划**：能力包 ABI、SQLite 先行 / MariaDB 后补、`keel-orm` 与 KSP 生成物位置、分阶段验收 |
 | [doc/production-runtime-design.md](doc/production-runtime-design.md) | **生产级运行时设计**：事件泵水位 / 弹性 / 背压、流式传输与 SSE、中间件注入点（含 Lua / JS）、ORM 联查、EventBus `@Subscribe`、DI、WebSocket |
@@ -604,6 +608,8 @@ keel-api/src/commonMain/kotlin/moe/lolosia/keel/api/
   service/     ServiceWire（CBOR）；跨模块调用见 share/ 的 @PublicApi
   share/       PublicApiDirectory / PublicApiDispatcher / PublicApiType / PublicApiKey / PublicApiBridge
                SharedRef / SharedProxy / SharedExport（跨界时自动登记）/ SharedCall 等共享对象线格式
+               SharedStreamRef / SharedStreamPullRequest / SharedStreamChunk / SharedStreamWire
+               （跨运行时 Flow 的线格式；nativeMain 另有 SharedStreams 会话表）
   storage/     PluginStorage / StorageOp / StorageRequest / StorageReply
   web/         Annotations（注解集中例外）/ Context / HttpRequest / HttpResponse / ResponseBody
                UserSnapshot / RouteDescriptor / Routes / GeneratedRoutes / PermissionNode / ApiResult
@@ -613,7 +619,7 @@ keel-api/src/commonMain/kotlin/moe/lolosia/keel/api/
                ContextProxy / ContextKey / WebContextProxy / WebRequestComponentProxy / ComponentProxy
                （后三组由 keel-plugin-ksp 的 core 模式生成，勿手改）
 keel-api/src/nativeMain/…/api/worker/
-  PluginWorker.kt                     `@CName` Worker 入口分发（生命周期 / PING / TIMER / HTTP / CONSOLE / SHARED_CALL / AUTHN / AUTHZ）
+  PluginWorker.kt                     `@CName` Worker 入口分发（生命周期 / PING / TIMER / HTTP / CONSOLE / SHARED_CALL / SHARED_STREAM_PULL / SHARED_STREAM_CLOSE / AUTHN / AUTHZ）
   NativePluginLogger.kt               插件日志 → Host 收件箱
   PluginContextImpl / PluginServer / PluginRoutes / HostLinkImpl
   PluginClasspath / HostClasspathClient       自身 `.keel` + Host 的远程资源视图
@@ -652,6 +658,7 @@ keel-host/src/nativeMain/…/host/res/
   RemoteResourceResolver / RemoteResource                   编程式挂载的 ABI 代理
 keel-host/src/nativeMain/…/host/route/                路由表与权限目录
 keel-host/src/nativeMain/…/host/shared/               HostShared（@PublicApi 句柄表 / 单例 / 类型路由）
+                                                      HostSharedStreams（共享流路由 / caller 跟踪 / 清理）
 keel-host/src/nativeMain/…/host/storage/              插件命名空间存储
 keel-host/src/{linux,mingwX64}Main/…/host/plugin/     NativeLibrary / PluginFs / package actual
 keel-launcher/src/commonMain/…/launcher/Main.kt       单文件发行版入口

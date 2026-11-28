@@ -447,6 +447,108 @@ else                       → owner            // 纯接口直接给所有者
 - `Creating` 时只放行创建者的 `initialization*`，其它方法直接报 `shared object not initialized`。
 - `Closed` 时所有调用报错。
 
+### 8.4 跨运行时流（`Flow<T>`）
+
+共享对象的方法目前是「一次请求、一次应答」，大结果只能一次性塞进 `ByteArray`。
+HTTP 与 Resource 已经有成熟的「会话 + 逐块拉取」实现（`HttpStreams` / `ResourceStreams`），
+但方向是 Host → 插件，不能直接复用给插件之间。这里把同一套模式泛化成 `SharedStreams`。
+
+**目标**
+
+- `@PublicApi` 方法可以返回 `Flow<T>`，元素类型走 §5.4 白名单；
+- 冷流语义：每次收集重新打开一条流，不复用上一次的会话；
+- 有背压、可取消、错误能抛回调用方；
+- `Flow<ByteArray>` 走原始字节，不经过 CBOR；
+- 不新增 C ABI，全部落在 `HostSubjects`。
+
+**线协议**
+
+```kotlin
+@Serializable
+data class SharedStreamRef(val handle: Long, val stream: Long)
+
+@Serializable
+data class SharedStreamPullRequest(val handle: Long, val stream: Long, val maxBytes: Int)
+```
+
+- `handle` 是产生该流的共享对象句柄，Host 用它在 `HostShared` 里找到 owner；
+- `stream` 是 owner 运行时内的会话号，同一 owner 内单调递增；
+- 拉取回包与 `HttpStreamWire` 同构：1 字节标志（EOF / pending）+ 原始字节，
+  由 `SharedStreamWire` 编解码，不再套一层 CBOR；
+- 新增 `HostSubjects.SHARED_STREAM_PULL = 0x101C`、`SHARED_STREAM_CLOSE = 0x101D`。
+
+**owner 侧：`SharedStreams`**
+
+- `openRaw(handle, flow: Flow<ByteArray>)`：每块原始字节直接入会话；
+- `open(handle, flow: Flow<T>, serializer)`：攒成 `List<T>`（最多 32 项或 64 KiB）后
+  `ServiceWire.encode(ListSerializer(serializer), batch)` 入会话；
+- 会话是容量 1 的 channel：Host 不拉取时收集协程挂起，形成背压；
+- 单次拉取最长等待 20 秒，超时回 `pending`；
+- 流结束回 `eof`，收集异常随现有 worker 错误回包抛给调用方；
+- 插件停用时 `reset()` 取消全部收集协程。
+
+**caller 侧：冷 Flow**
+
+- 代理方法返回 `flow { ... }`，**收集时**才发 `SHARED_CALL` 打开流；这样同一个
+  `Flow` 可以被多次收集，每次得到独立会话；
+- 循环 `pull` → 解码一批 → `emit`，直到 `eof`；
+- `finally` 里发 `SHARED_STREAM_CLOSE`（`NonCancellable`），取消时释放 owner 侧会话；
+- `Flow` 只能作为**直接返回值**；不能作为参数，不能嵌套在集合里。
+
+**KSP 线格式**
+
+```kotlin
+data class Flow(val element: Wire, val raw: Boolean) : Wire
+```
+
+| 返回类型 | wire | 编码 |
+| --- | --- | --- |
+| `Flow<ByteArray>` | `Wire.Flow(Wire.Bytes, raw = true)` | 原始字节，零 CBOR、零逐元素帧 |
+| `Flow<T>` | `Wire.Flow(wireOf(T), raw = false)` | 每批 `List<T>` CBOR |
+
+`ByteArray` 的 raw 分支是生成期决定的，不需要编译器插件；泛型分支按元素类型生成
+`ListSerializer`。首版不支持 `Flow<共享对象>`，避免在流里批量注册句柄。
+
+**Host 侧**
+
+- `HostSharedStreams` 记录 `(handle, stream) → owner`；
+- pull / close 经 Host 转发给 owner，复用 `forwards` 的 correlation 机制；
+- 首次 pull 时记录 caller，插件停用时按 caller 清理；
+- `HostShared.release(handle)` 与 `removePlugin` 同时关闭相关会话；
+- owner 停用后，调用方下一次 pull 得到「stream closed / owner offline」。
+
+| 场景 | 行为 |
+| --- | --- |
+| 调用方取消 | `finally` 发 CLOSE，owner 取消 Flow 收集 |
+| 调用方从未收集 | 不打开会话（冷流） |
+| owner 的 Flow 抛异常 | 错误回包抛到调用方的 Flow，不是静默 EOF |
+| owner 插件停用 | owner `reset()`，Host 关闭相关会话，调用方收到错误 |
+| 长时间无数据 | 回 `pending`，不占住 Host 泵线程 |
+| 对象被 `release` | 该句柄下的流全部关闭 |
+
+**与 Resource 对齐**
+
+落地后可以把 `Resource` 的形状直接用到共享契约里（不挂 URL）：
+
+```kotlin
+@PublicApi
+interface ImageResource {
+    suspend fun size(): Long
+    suspend fun open(offset: Long, length: Long?): Flow<ByteArray>
+}
+```
+
+`@PublicApi` 禁止默认参数，所以不能照抄 `Resource.open(offset = 0, length = null)`；
+默认值只能放在调用方的扩展函数里。
+
+**验收**
+
+- 同一 `Flow<Int>` 连续收集两次都能拿到完整数据；
+- `Flow<ByteArray>` 大数据在背压下不出现无界缓冲；
+- 调用方提前取消后，owner 侧收集协程停止；
+- owner 停用时，调用方在拉取中收到明确错误；
+- 生成的 api / dispatcher 在三个目标都能编译。
+
 ---
 
 ## 9. 一致性与版本
@@ -471,6 +573,7 @@ else                       → owner            // 纯接口直接给所有者
 | 2c | 消费方子类胶水：从 api klib 读契约，生成 overrides 与 dispatcher | 已完成 |
 | 2c-2 | 提供者侧：`@Singleton` 实现依赖里的 `@PublicApi` 契约，只生成 dispatcher / 注册 | 已完成 |
 | 2d | 访问器补齐 `ctx.xxxOrNull`；Host 同 typeId / `provides` 首提供者胜出 | 已完成 |
+| 2e | 跨运行时 `Flow<T>`：`SharedStreams`、`Wire.Flow`、`SHARED_STREAM_PULL/CLOSE` | 已完成（见 §8.4） |
 | 3 | v1 迁移：hello → basic-biz / rbac → 删除 `@ModuleService` | 已完成；rbac 默认实现 `keel-plugin-basic-rbac` 已落地 |
 
 2b 最初采用 V1 提交制：KMP 下 KSP 的 `CodeGenerator` 只能写目标 fragment，commonMain 看不到生成声明；

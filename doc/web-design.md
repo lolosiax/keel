@@ -219,6 +219,9 @@ Host → 插件：HTTP_STREAM_CANCEL{ correlation }                // 客户端�
   分块载荷是「1 字节标志 + 原始字节」，不走 CBOR（大块 CBOR 在 K/N 上开销明显）。
 - 剩余：当前仍是「先完整收下再分发」，真正的边收边处理（handler 在 body 未读完时就开始）
   尚未实现；此时客户端中途断开只会让 Host 停止落盘，不会提前通知插件。
+- 跨插件共享对象的 `Flow<T>` 不在这条链路上：`@PublicApi` 用 `SharedStreams` +
+  `SHARED_STREAM_PULL/CLOSE`，Host 只做 `(handle, stream) → owner` 的转发与清理；
+  见 [public-api-design.md](public-api-design.md) §8.4。
 
 ### 8.1 站点与资源挂载（2026-11-28）
 
