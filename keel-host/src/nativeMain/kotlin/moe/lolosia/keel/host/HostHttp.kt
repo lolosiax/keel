@@ -18,6 +18,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.time.TimeSource
 import moe.lolosia.keel.abi.c.KEEL_OK
 import moe.lolosia.keel.abi.c.KEEL_SUBJECT_HTTP
@@ -36,6 +39,8 @@ import moe.lolosia.keel.host.plugin.HostEvent
 import moe.lolosia.keel.host.plugin.HostPump
 import moe.lolosia.keel.host.plugin.PluginNames
 import moe.lolosia.keel.host.route.HostRoutes
+import moe.lolosia.keel.host.sse.HostSse
+import moe.lolosia.keel.host.sse.HostSseContent
 
 /**
  * Host 独占的 HTTP 入口。
@@ -56,6 +61,13 @@ internal object HostHttp {
     private val ResponseSnippetKey = AttributeKey<String>("keel.http.responseSnippet")
 
     private const val BODY_LIMIT = 200
+
+    /** SSE 握手：`POST /api/sse` 必须带 `x-upgrade: event-source`。 */
+    private const val SSE_UPGRADE_HEADER = "x-upgrade"
+    private const val SSE_UPGRADE_VALUE = "event-source"
+
+    /** 建流请求的查询参数名。 */
+    private const val SSE_ID_PARAM = "eventSourceId"
 
     /** 插件可能比 Host 新：多出来的错误信封字段直接忽略，不要解不出来。 */
     private val JsonLenient = Json { ignoreUnknownKeys = true }
@@ -109,6 +121,8 @@ internal object HostHttp {
                 allowHeader(HttpHeaders.ContentType)
                 // 前端取头像会显式带 `Cache-Control: no-cache`，它不是简单头
                 allowHeader(HttpHeaders.CacheControl)
+                // SSE 握手：`POST /api/sse` 带 `x-upgrade: event-source`，会触发预检
+                allowHeader("x-upgrade")
                 allowNonSimpleContentTypes = true
                 anyHost()
             }
@@ -137,13 +151,18 @@ internal object HostHttp {
                 try {
                     proceed()
                 } catch (e: Throwable) {
-                    // 对应 ErrorWebFilter：先记完整错误链，再把异常交回引擎
-                    HttpLog.error(remote, "$method $path 处理失败", e, Log.site())
-                    call.attributes.put(
-                        ResponseSnippetKey,
-                        snippet(e.toString().substringBefore('\n').encodeToByteArray()),
-                    )
-                    throw e
+                    if (method == "GET" && path == "/api/sse") {
+                        // 客户端断开 / 停机是 SSE 的正常收尾，不当成请求失败
+                        Log.debug("SSE 响应结束：${e.message}", tag = "SSE")
+                    } else {
+                        // 对应 ErrorWebFilter：先记完整错误链，再把异常交回引擎
+                        HttpLog.error(remote, "$method $path 处理失败", e, Log.site())
+                        call.attributes.put(
+                            ResponseSnippetKey,
+                            snippet(e.toString().substringBefore('\n').encodeToByteArray()),
+                        )
+                        throw e
+                    }
                 } finally {
                     val status = call.response.status()?.value ?: 500
                     HttpLog.outbound(status, method, path, remote, mark.elapsedNow().inWholeMilliseconds)
@@ -172,6 +191,39 @@ internal object HostHttp {
                     }
                 }
 
+                // SSE：POST 换标识 → GET 建流 → POST /sse/registry 补绑登录用户。
+                // 建流请求由浏览器原生 EventSource 发出，带不了自定义头，所以永远是匿名的。
+                post("/api/sse") {
+                    if (!call.request.headers[SSE_UPGRADE_HEADER].equals(SSE_UPGRADE_VALUE, ignoreCase = true)) {
+                        call.respondFailure(HttpStatusCode.BadRequest, "缺少 $SSE_UPGRADE_HEADER: $SSE_UPGRADE_VALUE")
+                        return@post
+                    }
+                    val id = HostSse.createId()
+                    call.respondLoggedText("""{"code":200,"msg":"success","data":"$id"}""")
+                }
+
+                get("/api/sse") {
+                    val id = call.request.queryParameters[SSE_ID_PARAM]?.trim()
+                    if (id.isNullOrEmpty()) {
+                        call.respondFailure(HttpStatusCode.BadRequest, "缺少查询参数 $SSE_ID_PARAM")
+                        return@get
+                    }
+                    call.respond(HostSseContent(HostSse.open(id)))
+                }
+
+                post("/api/sse/registry") {
+                    val id = sseIdOf(call.attributes.getOrNull(RequestBodyKey))
+                    if (id != null) {
+                        val headers = call.request.headers.entries()
+                            .associate { it.key to it.value.joinToString(",") }
+                        val userId = bearerToken(headers)?.let { token ->
+                            runCatching { HostAuth.authenticate(token)?.id }.getOrNull()
+                        }
+                        if (userId != null) HostSse.bind(id, userId)
+                    }
+                    call.respondLoggedText("""{"code":200,"msg":"success","data":{"message":"success"}}""")
+                }
+
                 route("{...}") {
                     handle {
                         dispatch(call)
@@ -188,8 +240,17 @@ internal object HostHttp {
 
     /** 先停止接收新请求，再交给插件 shutdown。 */
     fun stop() {
+        runBlocking { HostSse.closeAll() }
         engine?.stop(500, 2000)
         engine = null
+    }
+
+    /** 从 `/api/sse/registry` 的请求体里取 `sseId`；解析失败按未登记处理。 */
+    private fun sseIdOf(body: ByteArray?): String? {
+        if (body == null || body.isEmpty()) return null
+        return runCatching {
+            JsonLenient.parseToJsonElement(body.decodeToString()).jsonObject["sseId"]?.jsonPrimitive?.contentOrNull
+        }.getOrNull()?.takeIf { it.isNotBlank() }
     }
 
     /** 把插件的错误信封重建成 [KeelRemoteException]；载荷缺失时给出状态码说明。 */
