@@ -58,10 +58,11 @@
 > ORM 方言改为优先读能力包下发的 `dialect`（构建期值只作回落），
 > `lastInsertId()` 走 ABI 而不是方言 SQL。
 > Connector/C 已迁到 `keel-thirdparty` 源码构建（`gradle/mariadb.gradle.kts`，
-> CMake + Ninja + K/N clang，mingwX64 / Schannel），并已发布 `mariadb-mingwX64`
+> CMake + Ninja + K/N clang，mingwX64 / Schannel），并已发布 `mariadb-<target>`
 > 工件；`keel-database-mariadb` 通过 composite / Maven zip 消费。
-> 剩余：Linux 目标的 OpenSSL / `$ORIGIN`、`sslmode` 配置入口，
-> 以及关联 / `Children<T>` / `saveGraph` / 序列化（D2）。
+> linuxX64 / linuxArm64 已接通：Connector/C 交叉编译，TLS 用 Ubuntu jammy 的
+> OpenSSL 3.0.2 运行库（随能力包分发），WSL 与 RK3566 真库冒烟通过。
+> 剩余：`sslmode` 配置入口，以及关联 / `Children<T>` / `saveGraph` / 序列化（D2）。
 
 ---
 
@@ -104,7 +105,7 @@ SQLite 只用于驱动 / ORM conformance 与测试，`basic-biz` 仍以 MariaDB 
 | `keel-database-api` | ABI v2 头（DECIMAL / TIMESTAMP / JSON / UUID、`last_insert_id`、`ping`、`options`）、`KeelDatabase` / `Row` / `QueryResult` / `DbValue`、事务、结果集、三目标 cinterop；`Context.database` / `transaction` / `execute` / `query(sql)`；`currentDialect()` / `currentFeatures()`；`Row` 的空安全访问器与 `timestampOrNull` | 列元数据（`column_name/type`）未加；`options` 已过边界但 Host 尚未从配置填值 |
 | `keel-orm` | `@Table` / `@Id` / `@Generated` / `@Column` / `@Transient`；`EntityMeta` / `EntityMetas`；`SqlDialect`（sqlite/mariadb）；查询 DSL（where/and/or、比较、IN、BETWEEN、LIKE）；`findList/findFirst/findCount/findPage`；`insert/update/delete/lastInsertId` | 关联 / `Children<T>` / `withChildren` / `saveGraph` / `deleteGraph`、软删除、审计字段、序列化（D2） |
 | `keel-orm-ksp` | `@Table` → `<Entity>Meta`（列顺序 / read / writeInsert / writeUpdate / idOf）、`<Entity>Columns`、`OrmMetaBootstrap`；superclass 链字段收集、camel→snake；生成到 `build/generated/keel/orm` | 跨模块实体、`has*` 访问器（IR 插件，D2） |
-| `keel-database-mariadb` | 真实后端：连接池、`mysql_stmt_*` 预处理、事务、类型映射、线程局部错误、`last_insert_id` / `ping`；`.keel` 带 `libmariadb.dll` 与 LGPL 许可文本 | Connector/C 由 `keel-thirdparty` 源码构建（`gradle/mariadb.gradle.kts`，CMake + Schannel）并发布 `mariadb-<target>` 工件；Linux / TLS 未验证 |
+| `keel-database-mariadb` | 真实后端：连接池、`mysql_stmt_*` 预处理、事务、类型映射、线程局部错误、`last_insert_id` / `ping`；`.keel` 带 `libmariadb` 运行库（Linux 另带 `libssl.so.3` / `libcrypto.so.3`）与 LGPL / Apache 许可文本 | Connector/C 由 `keel-thirdparty` 源码构建（`gradle/mariadb.gradle.kts`）并发布 `mariadb-<target>` 工件；mingw 用 Schannel，Linux 用 Ubuntu jammy 的 OpenSSL 3.0.2 deb |
 | `keel-database-sqlite` | 已完成：amalgamation 静态并入，exec / query / 参数 / 事务 / NULL / BLOB / Unicode 与 ORM 切片通过；构建经 composite 自动拉起 sqlite 编译 | 仅作为 conformance / 测试库 |
 | `keel-thirdparty` | 6 个 codec 的源码编译 / stage / publish；`sqlite` 条目；`mariadb` 条目（CMake + Schannel，动态库 + LGPL）与 A 类 native 消费模式（驱动构建直接读 `build/dist`） | `openssl` 条目未接入（Linux 目标需要） |
 | Host 能力加载 | 发现、scheme 匹配、ABI v2 严格校验、`open` / `close`、`requires` 校验；`lib/<target>/` 整目录物化；`dialect` / `features` 经 `KeelHostApi` 下发 | `database` 配置仍只读环境变量；没有健康检查 / 重连 / 热替换；没有池指标 |

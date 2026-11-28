@@ -259,8 +259,10 @@ keel-thirdparty/
 MariaDB Connector/C 属于 LGPL：实现上优先动态链接，不要把它静态并进插件。
 
 当前 manifest 已登记 `mariadb`（3.4.7，`link: dynamic`），由
-`gradle/mariadb.gradle.kts` 用 CMake + Schannel 从源码构建（当前仅 mingwX64）；
-`keel-database-mariadb` 的 `.keel` 同时携带 `libmariadb.dll` 与 `licenses/mariadb/COPYING.LIB`，
+`gradle/mariadb.gradle.kts` 用 CMake 从源码构建（mingwX64 用 Schannel；linuxX64 /
+linuxArm64 用 Ubuntu jammy 的 OpenSSL 3.0.2 deb 作为链接与运行库，Apache-2.0 全文随
+`keel-database-mariadb` 的 `.keel` 一起分发）；`keel-database-mariadb` 的 `.keel` 同时
+携带 `libmariadb` 运行库、`licenses/mariadb/COPYING.LIB` 与 `licenses/openssl/LICENSE`，
 Host 会整目录物化，用户可原位替换该动态库。
 
 ### 3.3 修改上游

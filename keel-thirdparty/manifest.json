@@ -134,9 +134,12 @@
         "sha256": "cf81cd1c71c3199da9d2125aee840cb6083d43e1ea4c60c4be5045bfc7824eba"
       },
       "headers": ["mariadb"],
+      "headersByTarget": true,
       "def": "mariadb.def",
       "libs": {
-        "mingwX64": ["libmariadb.dll", "libmariadb.dll.a"]
+        "mingwX64": ["libmariadb.dll", "libmariadb.dll.a"],
+        "linuxX64": ["libmariadb.so", "libmariadb.so.3", "libssl.so.3", "libcrypto.so.3"],
+        "linuxArm64": ["libmariadb.so", "libmariadb.so.3", "libssl.so.3", "libcrypto.so.3"]
       },
       "link": "dynamic",
       "license": "LGPL-2.1",

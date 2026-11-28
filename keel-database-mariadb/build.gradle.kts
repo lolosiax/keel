@@ -6,8 +6,9 @@ import org.gradle.api.publish.maven.MavenPublication
  * MariaDB 能力包：纯 C 动态库 + `plugin.json` 打成 `.keel`。
  *
  * 与 SQLite 的差别是链接方式：Connector/C 以 **动态库** 消费（LGPL），
- * 所以 `lib/<target>/` 同时放入口库与 `libmariadb.dll`，Host 会整目录物化。
- * Connector/C 由 `keel-thirdparty` 从源码构建（当前仅 mingwX64）。
+ * 所以 `lib/<target>/` 同时放入口库与 `libmariadb` 运行期库（Linux 还带
+ * `libssl.so.3` / `libcrypto.so.3`），Host 会整目录物化。
+ * Connector/C 由 `keel-thirdparty` 从源码构建；Linux 的 TLS 用 Ubuntu jammy 的 OpenSSL deb。
  */
 plugins {
     base
@@ -31,7 +32,21 @@ fun konanDependencies(): File {
     return File(root, "dependencies")
 }
 
-private class CToolchain(val binDir: File, val gcc: String)
+/**
+ * 目标工具链。
+ *
+ * Linux 目标复用 `keel-abi` 的做法：konan 里的 `*-linux-gnu-gcc` 是 Linux x86_64
+ * 可执行文件，Linux 构建机直接跑；Windows 构建机改用 konan 的 LLVM clang +
+ * linux sysroot + lld 交叉。
+ */
+private class CToolchain(
+    val binDir: File,
+    val compiler: String,
+    val args: List<String> = emptyList(),
+)
+
+private fun isWindowsHost(): Boolean =
+    System.getProperty("os.name").lowercase().contains("win")
 
 private fun findToolchainDir(prefix: String): File {
     val deps = konanDependencies()
@@ -46,7 +61,37 @@ private fun toolchainFor(target: String): CToolchain = when (target) {
         CToolchain(dir, File(dir, "gcc.exe").absolutePath)
     }
 
-    else -> error("MariaDB 能力包当前只支持 mingwX64：$target")
+    "linuxX64", "linuxArm64" -> {
+        val triple = if (target == "linuxArm64") "aarch64-unknown-linux-gnu" else "x86_64-unknown-linux-gnu"
+        if (!isWindowsHost()) {
+            val dir = File(findToolchainDir("$triple-gcc-"), "bin")
+            CToolchain(dir, File(dir, triple).absolutePath)
+        } else {
+            val bin = File(findToolchainDir("llvm-"), "bin")
+            val gccRoot = findToolchainDir("$triple-gcc-")
+            val sysroot = File(gccRoot, "$triple/sysroot")
+            // clang 自己不带 crt/libgcc；konan 的 sysroot 里 crti/crtn 带压缩调试段，
+            // lld 又不带 zlib，所以跳过启动文件（纯 C 动态库不需要）。
+            val gccLib = File(gccRoot, "lib/gcc/$triple").listFiles()
+                ?.filter { it.isDirectory }
+                ?.maxByOrNull { it.name }
+            CToolchain(
+                bin,
+                File(bin, "clang.exe").absolutePath,
+                listOf(
+                    "--target=$triple",
+                    "--sysroot=${sysroot.absolutePath}",
+                    "--gcc-toolchain=${gccRoot.absolutePath}",
+                    "-B${gccLib?.absolutePath ?: "${gccRoot.absolutePath}/lib/gcc/$triple"}",
+                    "-fuse-ld=lld",
+                    "-nostartfiles",
+                    "-D_POSIX_C_SOURCE=200809L",
+                ),
+            )
+        }
+    }
+
+    else -> error("MariaDB 能力包不支持目标：$target")
 }
 
 private fun hostTargetName(): String {
@@ -66,8 +111,8 @@ private fun libraryName(target: String): String =
 /**
  * 参与构建的目标。
  *
- * Connector/C 目前只接了 mingwX64（源码构建用 Schannel；Linux 还需要 OpenSSL 与
- * `$ORIGIN` rpath），其它平台先跳过，避免把 `buildAll` 卡死。
+ * Linux 目标的 Connector/C 暂不带 TLS（`WITH_SSL=OFF`），`sslmode` 配置不可用；
+ * 需要时再补 OpenSSL 的源码构建。默认只编宿主目标，避免拖慢 `buildAll`。
  */
 val requestedTargets: List<String> =
     (findProperty("keel.db.targets") as String?)
@@ -77,10 +122,10 @@ val requestedTargets: List<String> =
         ?.ifEmpty { null }
         ?: listOf(hostTargetName())
 
-val targets: List<String> = requestedTargets.filter { it == "mingwX64" }
+val targets: List<String> = requestedTargets.filter { it in setOf("mingwX64", "linuxX64", "linuxArm64") }
 
 if (targets.isEmpty()) {
-    logger.warn("keel-database-mariadb: Connector/C 目前只支持 mingwX64，跳过能力包构建")
+    logger.warn("keel-database-mariadb: 没有可构建的目标（${requestedTargets.joinToString()}）")
 }
 
 val sources = cppDir.asFile.listFiles { file -> file.extension == "c" }.orEmpty()
@@ -184,36 +229,61 @@ val libraryTasks = targets.associateWith { target ->
             "${toolchain.binDir.absolutePath}${File.pathSeparator}${System.getenv("PATH")}",
         )
         doFirst {
+            val isMingw = target == "mingwX64"
             val include = File(thirdparty.get().asFile, "include/mariadb")
-            val link = File(thirdparty.get().asFile, "lib/libmariadb.dll.a")
+            val link = File(
+                thirdparty.get().asFile,
+                if (isMingw) "lib/libmariadb.dll.a" else "lib/libmariadb.so",
+            )
             check(File(include, "mysql.h").isFile) {
                 "Connector/C 头文件缺失：${include.absolutePath}"
             }
-            check(link.isFile) { "Connector/C 导入库缺失：${link.absolutePath}" }
+            check(link.isFile) { "Connector/C 库缺失：${link.absolutePath}" }
             outDir.get().mkdirs()
             commandLine(
                 buildList {
-                    add(toolchain.gcc)
+                    add(toolchain.compiler)
+                    addAll(toolchain.args)
                     add("-shared")
                     addAll(listOf("-O2", "-std=c99", "-Wall", "-Wextra"))
+                    if (!isMingw) add("-fPIC")
                     add("-I${dbAbiDir.asFile.absolutePath}")
                     add("-I${keelAbiDir.asFile.absolutePath}")
                     add("-I${include.absolutePath}")
                     add("-o")
                     add(library.get().absolutePath)
                     addAll(sources.map { it.absolutePath })
-                    // 能力包必须自带运行时依赖：静态并入 libgcc / winpthread，
-                    // 否则 LoadLibraryExW 在插件目录 / System32 里找不到这些 DLL。
-                    add("-static")
-                    add(link.absolutePath)
-                    add("-lws2_32")
+                    if (isMingw) {
+                        // 能力包必须自带运行时依赖：静态并入 libgcc / winpthread，
+                        // 否则 LoadLibraryExW 在插件目录 / System32 里找不到这些 DLL。
+                        add("-static")
+                        add(link.absolutePath)
+                        add("-lws2_32")
+                    } else {
+                        // 运行期按 SONAME 找同目录的 libmariadb.so.3（Host 物化整目录）。
+                        add("-L${link.parentFile.absolutePath}")
+                        add("-lmariadb")
+                        add("-Wl,-rpath,\$ORIGIN")
+                        add("-lpthread")
+                        add("-ldl")
+                        add("-lm")
+                    }
                 }
             )
         }
         doLast {
-            val runtime = File(thirdparty.get().asFile, "lib/libmariadb.dll")
-            check(runtime.isFile) { "运行期动态库缺失：${runtime.absolutePath}" }
-            runtime.copyTo(File(outDir.get(), runtime.name), overwrite = true)
+            val isMingw = target == "mingwX64"
+            val runtimeNames = if (isMingw) {
+                listOf("libmariadb.dll")
+            } else {
+                // Connector/C 的 TLS 运行期依赖；Host 会物化整个 lib/<target>/ 目录。
+                listOf("libmariadb.so.3", "libssl.so.3", "libcrypto.so.3")
+            }
+            runtimeNames.forEach { name ->
+                val runtime = File(thirdparty.get().asFile, "lib/$name")
+                check(runtime.isFile) { "运行期动态库缺失：${runtime.absolutePath}" }
+                runtime.copyTo(File(outDir.get(), runtime.name), overwrite = true)
+            }
         }
     }
 }
@@ -225,6 +295,9 @@ val generateManifest = tasks.register("keelDatabaseManifest") {
     val output = layout.buildDirectory.file("keel/plugin.json")
     val libs = targets.associateWith { "lib/$it/${libraryName(it)}" }
     val versionText = version.toString()
+    // 目标列表变了必须重写，否则会留下上一个目标的 lib 表。
+    inputs.property("libs", libs)
+    inputs.property("version", versionText)
     outputs.file(output)
     doLast {
         val entries = libs.entries.joinToString(",\n") { (target, path) ->

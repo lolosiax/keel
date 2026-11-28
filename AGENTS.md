@@ -136,11 +136,16 @@ gradlew -p keel-plugin-ksp publish
 gradlew -p keel-thirdparty compileAll       # 下载/解压源码并交叉编译（codecs / sqlite / mariadb / bcrypt / zstd）
 gradlew -p keel-thirdparty stageAll         # 把 out/ 拆成 dist/<lib>/<target>
 gradlew -p keel-thirdparty publishAll       # 打包并按 Maven 坐标发布
-# MariaDB Connector/C 走 CMake + Ninja（当前只编 mingwX64）
+# MariaDB Connector/C：mingwX64（msys2 gcc + Schannel）与 linuxX64 / linuxArm64
+# （konan clang + linux sysroot + lld；Linux 的 OpenSSL 由固定版本 deb 提供）
 #   依赖：cmake / ninja 在 PATH，或 -Pkeel.cmake= / -Pkeel.ninja= 指定；
 #   Python 用户可 python -m pip install cmake ninja
 gradlew -p keel-thirdparty compileMariadbMingwX64
-gradlew -p keel-thirdparty stageMariadbMingwX64
+gradlew -p keel-thirdparty compileMariadbLinuxX64
+gradlew -p keel-thirdparty compileMariadbLinuxArm64
+gradlew -p keel-thirdparty stageMariadbLinuxArm64
+# 能力包按目标打包：-Pkeel.db.targets=linuxArm64（默认宿主目标）
+gradlew -p keel-database-mariadb keelDatabasePackage "-Pkeel.db.targets=linuxArm64"
 gradlew -p keel-thirdparty publishTpMariadbMingwX64PublicationToMavenLocal "-Pkeel.thirdparty.libs=mariadb"
 # 只发布某个库（驱动构建常用）：-Pkeel.thirdparty.libs=sqlite
 gradlew -p keel-thirdparty publishTpSqliteMingwX64PublicationToMavenLocal "-Pkeel.thirdparty.libs=sqlite"

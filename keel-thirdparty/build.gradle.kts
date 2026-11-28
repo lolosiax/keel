@@ -57,7 +57,7 @@ fun artifactVersion(spec: Map<String, Any?>): String {
 apply(from = "gradle/codecs.gradle.kts")
 // SQLite amalgamation：源码是 zip、无 CMake，单独一份脚本，产物布局与 codec 一致
 apply(from = "gradle/sqlite.gradle.kts")
-// MariaDB Connector/C：CMake 工程，构建共享库 libmariadb（当前仅 mingwX64）
+// MariaDB Connector/C：CMake 工程，构建共享库 libmariadb（mingwX64 + 两个 Linux 目标）
 apply(from = "gradle/mariadb.gradle.kts")
 // crypt_blowfish：bcrypt 口令哈希，单文件 C，三个目标交叉编译
 apply(from = "gradle/bcrypt.gradle.kts")
@@ -103,7 +103,14 @@ libraries.forEach { (library, spec) ->
                     )
                 }
             }
-            from(outRoot.map { it.dir("include") }) {
+            // MariaDB 的头文件按目标生成（ma_config.h / config.h 与目标相关），
+            // 走 out/<target>/include；其余库的头文件与目标无关，仍在 out/include。
+            val headersDir = if (spec["headersByTarget"] == true) {
+                outRoot.map { it.dir(target).dir("include") }
+            } else {
+                outRoot.map { it.dir("include") }
+            }
+            from(headersDir) {
                 headers.forEach { header ->
                     if (header.endsWith(".h")) include(header) else include("$header/**")
                 }

@@ -805,7 +805,7 @@ Keel is at `0.2.0-SNAPSHOT`. The host, C ABI, plugin loading, HTTP routing, logg
 | Permission checks | Available | Host middleware with `authn` / `authz` SPI, 401 / 403 / 503; RBAC default implementation |
 | JSON envelope and response headers | Available | Generated controllers envelope business objects; plugin response headers reach the client |
 | Streaming responses | Contract defined | `ResponseBody.Stream` is not connected to HTTP dispatch |
-| Database drivers | Available | SQLite plus a real MariaDB Connector/C backend (mingwX64); Linux MariaDB pending |
+| Database drivers | Available | SQLite plus a real MariaDB Connector/C backend (mingwX64 / linuxX64 / linuxArm64; Linux bundles its OpenSSL runtime) |
 | ORM (single table) | Available | `@Table` → `EntityMeta` / typed columns / `OrmMetaBootstrap`; query, CRUD, paging, transactions |
 | Release host | Available | HTTP plugin routes smoke-tested on mingwX64; Linux targets pending |
 | Single-file plugin embedding | Available on mingwX64 | Prebuilt launcher + in-memory bundle; Linux trailer reading pending |

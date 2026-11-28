@@ -809,7 +809,7 @@ Keel 处于 `0.2.0-SNAPSHOT`。宿主、C ABI、插件加载、HTTP 路由、日
 | 插件存储 | 可用 | 每插件命名空间下的 `read` / `write` / `delete` |
 | 注解路由生成 | 可用 | `@Controller` / `@GET` 等生成 `KeelPluginRoutes` |
 | 权限判定 | 可用 | Host 认证 / 授权中间件 + `authn` / `authz` SPI，401 / 403 / 503；含默认 RBAC 实现 |
-| 数据库能力包 | 可用 | SQLite + 真实 MariaDB Connector/C 后端（mingwX64）；Linux MariaDB 待补 |
+| 数据库能力包 | 可用 | SQLite + 真实 MariaDB Connector/C 后端（mingwX64 / linuxX64 / linuxArm64，Linux 的 OpenSSL 运行库随包） |
 | ORM（单表） | 可用 | `@Table` → `EntityMeta` / 类型安全列 / `OrmMetaBootstrap`；查询 / CRUD / 分页 / 事务 |
 | `Context` 数据库扩展 | 可用 | `ctx.database` / `transaction` / `execute` / `query(sql)`；缺包时 503 |
 | JSON 信封与响应头 | 可用 | 生成的控制器会包 JSON 信封；插件响应头已能写到客户端 |
