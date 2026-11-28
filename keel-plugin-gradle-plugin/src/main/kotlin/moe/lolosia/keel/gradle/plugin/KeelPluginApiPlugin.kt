@@ -57,7 +57,7 @@ class KeelPluginApiPlugin : Plugin<Project> {
         project.tasks.matching {
             it.name.startsWith("compileKotlin") ||
                 it.name.endsWith("KotlinMetadata") ||
-                it.name.endsWith("SourcesJar")
+                it.name.lowercase().endsWith("sourcesjar")
         }.configureEach { task ->
             task.dependsOn(project.rootProject.tasks.matching { it.name == "keelApiGenerate" })
         }
