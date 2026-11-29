@@ -82,17 +82,31 @@ object KeelPublicApiBridges {
         else -> emptyList()
     }
 
-    fun superImplTargets(owner: KtClassOrObject): List<PsiElement> =
-        superClassSources(owner)
-            .filter(::isApiMirror)
-            .mapNotNull(::implDeclarationOf)
-            .distinct()
+    fun superImplTargets(owner: KtClassOrObject): List<PsiElement> = implSuperClasses(owner)
 
     fun superMemberImplTargets(owner: KtClassOrObject, member: KtDeclaration): List<PsiElement> =
-        superClassSources(owner)
-            .filter(::isApiMirror)
-            .mapNotNull { mirror -> implDeclarationOf(mirror)?.let { memberOrNull(it, member) } }
+        implSuperClasses(owner)
+            .mapNotNull { impl -> memberOrNull(impl, member) }
             .distinct()
+
+    /**
+     * 父类型对应的 impl 类。
+     *
+     * 不能只靠「解析父类型 → 判断它是不是 api 镜像」：镜像源码由 KSP 生成到
+     * `build/generated`（`keel.api.dir` 的落点从源码树改到构建目录后），路径不再含
+     * `/api/src/`，甚至可能根本解析不到源码。这里按父类型的 FQN 取回全部同名声明：
+     * 只要其中有一份是镜像，就把其余 impl 源码作为目标。
+     */
+    private fun implSuperClasses(owner: KtClassOrObject): List<KtClassOrObject> {
+        val result = LinkedHashSet<KtClassOrObject>()
+        superClassSources(owner).forEach { superSource ->
+            val fqn = superSource.fqName?.asString() ?: return@forEach
+            val sameType = declarationsOf(fqn, owner.project).ifEmpty { listOf(superSource) }
+            if (sameType.none(::isApiMirror)) return@forEach
+            sameType.filterTo(result) { it != owner && isImplSource(it) }
+        }
+        return result.toList()
+    }
 
     /** 收集父类型的源码声明：类型引用解析 → import/包名拼 FQN 查索引 → light class 兜底。 */
     fun superClassSources(owner: KtClassOrObject): List<KtClassOrObject> {
@@ -308,11 +322,22 @@ object KeelPublicApiBridges {
         }.orEmpty()
 
     private fun isGenerated(target: PsiElement): Boolean {
-        val path = target.containingFile?.virtualFile?.path
-        if (path != null && (path.contains("/build/generated/") || path.contains("/generated/ksp/"))) return true
+        normalizePath(target.containingFile?.virtualFile?.path)?.let { path ->
+            if (isGeneratedPath(path)) return true
+        }
         val name = (target as? PsiNamedElement)?.name ?: return false
         return GENERATED_SUFFIXES.any { name.endsWith(it) }
     }
+
+    /** 生成物落点：KSP 的构建目录（`build/generated/keel/api` 与 `build/generated/ksp`）。 */
+    private fun isGeneratedPath(path: String): Boolean =
+        path.contains("/build/generated/") || path.contains("/generated/ksp/")
+
+    /** api 子工程：源码镜像或 KSP 生成到它构建目录里的镜像。 */
+    private fun isApiModulePath(path: String): Boolean =
+        path.contains("/api/src/") || path.contains("/api/build/")
+
+    private fun normalizePath(path: String?): String? = path?.replace('\\', '/')
 
     private fun PsiElement.nameOrText(): String =
         (this as? PsiNamedElement)?.name ?: text.take(60)
@@ -322,20 +347,32 @@ object KeelPublicApiBridges {
 
     /** 是否是 `-api` 子工程里的镜像声明（impl 的对端，方法体是 `PublicApiBridge.call`）。 */
     fun isApiMirror(element: PsiElement): Boolean {
-        val path = element.containingFile?.virtualFile?.path ?: return false
-        return path.contains("/api/src/") || path.contains("\\api\\src\\")
+        val source = element.sourceOrSelf()
+        val path = normalizePath(source.containingFile?.virtualFile?.path)
+        if (path != null && isApiModulePath(path)) return true
+        // 镜像源码被当成依赖源码挂进来时（sources jar）路径不含 /api/；
+        // 生成物都实现 SharedProxy，用它兜底区分同名镜像与真实 impl。
+        return source is KtClassOrObject && isProxyMirror(source)
     }
+
+    /** impl 源码：有真实文件，且既不是生成物、不在 api 子工程里，也不是 `SharedProxy` 镜像。 */
+    private fun isImplSource(declaration: KtClassOrObject): Boolean {
+        val path = normalizePath(declaration.containingFile?.virtualFile?.path) ?: return false
+        if (isGeneratedPath(path) || isApiModulePath(path)) return false
+        // 镜像源码即使被当成依赖源码挂进来（sources jar），路径也不含 /api/；
+        // 生成物都实现 SharedProxy，用它兜底区分同名镜像与真实 impl。
+        return !isProxyMirror(declaration)
+    }
+
+    private fun isProxyMirror(declaration: KtClassOrObject): Boolean =
+        declaration.superTypeListEntries.any { entry ->
+            val type = entry.typeReference?.typeElement as? KtUserType ?: return@any false
+            type.referencedName == "SharedProxy"
+        }
 
     /** 按 FQN 取全部 Kotlin 声明（impl 与 api 镜像都会返回）。 */
     fun declarationsOf(fqn: String, project: Project): List<KtClassOrObject> =
         kotlinDeclarationsOf(fqn, project, GlobalSearchScope.projectScope(project))
-
-    /** 同一 FQN 下与 [mirror] 对应的 impl 声明。 */
-    fun implDeclarationOf(mirror: KtClassOrObject): KtClassOrObject? {
-        val fqn = mirror.fqName?.asString() ?: return null
-        return declarationsOf(fqn, mirror.project)
-            .firstOrNull { it != mirror && !isApiMirror(it) }
-    }
 
     /** 在 [owner] 里找与 [member] 同名同形的成员，用于从镜像成员映射到 impl 成员。 */
     fun memberOrNull(owner: KtClassOrObject, member: KtDeclaration): PsiElement? = when (member) {
