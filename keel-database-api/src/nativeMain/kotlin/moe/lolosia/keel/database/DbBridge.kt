@@ -63,3 +63,9 @@ internal expect fun bridgeLastInsertId(
 ): UInt
 
 internal expect fun bridgePing(api: CPointer<KeelDbApi>, handle: CPointer<KeelDbHandle>): UInt
+
+internal expect fun bridgeStats(
+    api: CPointer<KeelDbApi>,
+    handle: CPointer<KeelDbHandle>,
+    stats: CPointer<KeelDbStats>,
+): UInt

@@ -1,10 +1,12 @@
 package moe.lolosia.keel.host
 
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 import moe.lolosia.keel.abi.c.keel_shutdown_requested
 import moe.lolosia.keel.api.Log
 import moe.lolosia.keel.api.debug.Debug
+import moe.lolosia.keel.host.capability.HostCapabilities
 import moe.lolosia.keel.host.console.ConsolePrompt
 import moe.lolosia.keel.host.console.HostConsole
 import moe.lolosia.keel.host.plugin.HostPlugins
@@ -36,6 +38,7 @@ internal object HostRuntime {
         if (effectiveServe != null) {
             val deadline =
                 if (effectiveServe == 0L) null else TimeSource.Monotonic.markNow() + effectiveServe.milliseconds
+            var nextDatabaseStats = TimeSource.Monotonic.markNow() + 60.seconds
             while (deadline == null || !deadline.hasPassedNow()) {
                 if (keel_shutdown_requested() != 0) {
                     Log.info("interrupt received", tag = "Server")
@@ -44,6 +47,17 @@ internal object HostRuntime {
                 if (HostConsole.shouldStop) {
                     Log.info("stop requested", tag = "Server")
                     break
+                }
+                if (nextDatabaseStats.hasPassedNow()) {
+                    nextDatabaseStats = TimeSource.Monotonic.markNow() + 60.seconds
+                    HostCapabilities.databaseStats()?.let { stats ->
+                        Log.info(
+                            "database pool: ${stats.openConnections}/${stats.maxConnections} open," +
+                                " ${stats.inUse} in use, total=${stats.totalConnections}," +
+                                " reconnects=${stats.reconnects}, waitTimeouts=${stats.waitTimeouts}",
+                            tag = "Database",
+                        )
+                    }
                 }
                 HostConsole.poll()
                 // 调试通道要靠这轮循环推进：接 IDE、收断点表、清掉挂起的命令

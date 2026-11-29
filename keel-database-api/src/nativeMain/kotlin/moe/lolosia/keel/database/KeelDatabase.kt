@@ -4,6 +4,18 @@ import kotlinx.cinterop.*
 import moe.lolosia.keel.database.c.*
 
 /**
+ * 连接池指标快照。
+ */
+data class DbPoolStats(
+    val maxConnections: Int,
+    val openConnections: Int,
+    val inUse: Int,
+    val totalConnections: Long,
+    val reconnects: Long,
+    val waitTimeouts: Long,
+)
+
+/**
  * 一个已打开的数据库连接池。
  *
  * 由 `currentDatabase()` 从 Host 下发的能力句柄构造；同一个实例可在插件的任意
@@ -105,6 +117,24 @@ class KeelDatabase internal constructor(
     fun ping() {
         val status = bridgePing(api, handle)
         if (status != STATUS_OK) throw failure(status.toInt(), "ping")
+    }
+
+    /**
+     * 连接池指标；能力包不提供时返回 null。
+     */
+    fun poolStats(): DbPoolStats? = memScoped {
+        val out = alloc<KeelDbStats>()
+        out.size = sizeOf<KeelDbStats>().toUInt()
+        val status = bridgeStats(api, handle, out.ptr)
+        if (status != STATUS_OK) return@memScoped null
+        DbPoolStats(
+            maxConnections = out.max_connections.toInt(),
+            openConnections = out.open_connections.toInt(),
+            inUse = out.in_use.toInt(),
+            totalConnections = out.total_connections.toLong(),
+            reconnects = out.reconnects.toLong(),
+            waitTimeouts = out.wait_timeouts.toLong(),
+        )
     }
 
     /** 最近一次失败的文本；没有错误时为空串。 */

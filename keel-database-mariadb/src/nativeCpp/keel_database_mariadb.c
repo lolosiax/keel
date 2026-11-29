@@ -69,6 +69,11 @@ typedef struct DbPool {
     unsigned int port;
     uint32_t max_connections;
     uint32_t connect_timeout_ms;
+    int ssl_enforce;
+    int ssl_verify;
+    uint64_t stat_total_connections;
+    uint64_t stat_reconnects;
+    uint64_t stat_wait_timeouts;
     keel_mutex_t lock;
     keel_cond_t cond;
     DbConn **conns;
@@ -291,11 +296,11 @@ static MYSQL *connect_new(DbPool *pool) {
     /*
      * Connector/C 3.x 的开关是 MYSQL_OPT_SSL_ENFORCE（不是 MySQL 8 的 SSL_MODE）。
      * 默认关闭：服务端支持 TLS 时 Connector/C 仍会协商，不支持则退化为明文；
-     * 后续由 database options 的 `sslmode` 强制 required / verify_ca。
+     * `sslmode` 由 open 的 options 解析，见 apply_options。
      */
-    my_bool ssl_enforce = 0;
+    my_bool ssl_enforce = pool->ssl_enforce ? 1 : 0;
     mysql_options(mysql, MYSQL_OPT_SSL_ENFORCE, &ssl_enforce);
-    my_bool ssl_verify = 0;
+    my_bool ssl_verify = pool->ssl_verify ? 1 : 0;
     mysql_options(mysql, MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &ssl_verify);
 
     const char *user = (pool->username != NULL && pool->username[0] != '\0') ? pool->username : NULL;
@@ -322,7 +327,37 @@ static MYSQL *connect_new(DbPool *pool) {
     mysql_set_character_set(mysql, "utf8mb4");
     /* 时间列统一按 UTC 解释，驱动返回的 TIMESTAMP 就是 epoch 微秒。 */
     mysql_query(mysql, "SET time_zone = '+00:00'");
+
+    keel_mutex_lock(&pool->lock);
+    pool->stat_total_connections++;
+    keel_mutex_unlock(&pool->lock);
     return mysql;
+}
+
+/**
+ * 丢弃一条坏连接（从池里摘掉并关闭），下一次 acquire 会重建。
+ *
+ * 调用方不再持有该连接；`in_use` 随槽位一起消失。
+ */
+static void discard_conn(DbPool *pool, MYSQL *mysql) {
+    if (mysql == NULL) return;
+
+    DbConn *slot = NULL;
+    keel_mutex_lock(&pool->lock);
+    for (uint32_t index = 0; index < pool->max_connections; index++) {
+        DbConn *conn = pool->conns[index];
+        if (conn != NULL && conn->mysql == mysql) {
+            slot = conn;
+            pool->conns[index] = NULL;
+            pool->stat_reconnects++;
+            break;
+        }
+    }
+    keel_cond_broadcast(&pool->cond);
+    keel_mutex_unlock(&pool->lock);
+
+    mysql_close(mysql);
+    free(slot);
 }
 
 /**
@@ -335,6 +370,7 @@ static KeelStatus acquire_conn(DbPool *pool, MYSQL **out) {
     uint32_t waited = 0;
 
     for (;;) {
+        int discarded = 0;
         keel_mutex_lock(&pool->lock);
         for (uint32_t index = 0; index < pool->max_connections; index++) {
             DbConn *conn = pool->conns[index];
@@ -342,10 +378,20 @@ static KeelStatus acquire_conn(DbPool *pool, MYSQL **out) {
                 conn->in_use = 1;
                 MYSQL *mysql = conn->mysql;
                 keel_mutex_unlock(&pool->lock);
-                *out = mysql;
-                return KEEL_OK;
+                /*
+                 * 空闲连接可能已被服务端 / 网络断开：借用前 ping 一次，失败就丢弃重建。
+                 * 这条路径只在复用旧连接时多一次往返，新建连接不受影响。
+                 */
+                if (mysql_ping(mysql) == 0) {
+                    *out = mysql;
+                    return KEEL_OK;
+                }
+                discard_conn(pool, mysql);
+                discarded = 1;
+                break;
             }
         }
+        if (discarded) continue;
 
         uint32_t created = 0;
         for (uint32_t index = 0; index < pool->max_connections; index++) {
@@ -382,11 +428,13 @@ static KeelStatus acquire_conn(DbPool *pool, MYSQL **out) {
 
         uint32_t remaining = timeout > waited ? timeout - waited : 0;
         int rc = keel_cond_wait(&pool->cond, &pool->lock, remaining);
-        keel_mutex_unlock(&pool->lock);
         if (rc != 0) {
+            pool->stat_wait_timeouts++;
+            keel_mutex_unlock(&pool->lock);
             set_error("等待空闲连接超时");
             return KEEL_ERR_FAILED;
         }
+        keel_mutex_unlock(&pool->lock);
         waited += remaining;
     }
 }
@@ -660,6 +708,21 @@ static KeelStatus prepare_execute(
     return KEEL_OK;
 }
 
+/** 这些错误说明连接已断，可以丢弃后重试一次。 */
+static int is_conn_lost(unsigned int code) {
+    switch (code) {
+        case 2002: /* CR_CONNECTION_ERROR */
+        case 2003: /* CR_CONN_HOST_ERROR */
+        case 2006: /* CR_SERVER_GONE_ERROR */
+        case 2013: /* CR_SERVER_LOST */
+        case 2055: /* CR_SERVER_LOST_EXTENDED */
+            return 1;
+
+        default:
+            return 0;
+    }
+}
+
 static KeelStatus db_exec(KeelDbHandle *handle, const char *sql, uint32_t sql_len,
                           const KeelDbValue *params, uint32_t param_count,
                           uint64_t *affected) {
@@ -681,6 +744,13 @@ static KeelStatus db_exec(KeelDbHandle *handle, const char *sql, uint32_t sql_le
 
     MYSQL_STMT *stmt = NULL;
     KeelStatus status = prepare_execute(mysql, sql, sql_len, params, param_count, &stmt);
+    if (status != KEEL_OK && pooled && is_conn_lost(mysql_errno(mysql))) {
+        /* 连接被断开：丢掉坏连接并重试一次（事务句柄不重试，避免隐式换连接）。 */
+        discard_conn(pool, mysql);
+        status = acquire_conn(pool, &mysql);
+        if (status != KEEL_OK) return status;
+        status = prepare_execute(mysql, sql, sql_len, params, param_count, &stmt);
+    }
     if (status != KEEL_OK) {
         if (pooled) release_conn(pool, mysql);
         return status;
@@ -756,6 +826,13 @@ static KeelStatus db_query(KeelDbHandle *handle, const char *sql, uint32_t sql_l
 
     MYSQL_STMT *stmt = NULL;
     KeelStatus status = prepare_execute(mysql, sql, sql_len, params, param_count, &stmt);
+    if (status != KEEL_OK && pooled && is_conn_lost(mysql_errno(mysql))) {
+        /* 与 db_exec 相同：只对池句柄重试一次。 */
+        discard_conn(pool, mysql);
+        status = acquire_conn(pool, &mysql);
+        if (status != KEEL_OK) return status;
+        status = prepare_execute(mysql, sql, sql_len, params, param_count, &stmt);
+    }
     if (status != KEEL_OK) {
         if (pooled) release_conn(pool, mysql);
         return status;
@@ -1253,8 +1330,32 @@ static KeelStatus db_ping(KeelDbHandle *handle) {
     return KEEL_OK;
 }
 
-static KeelStatus db_last_error(KeelDbHandle *handle, char *buf, uint32_t capacity) {
-    if (base_of(handle) == NULL || buf == NULL || capacity == 0) return KEEL_ERR_INVALID;
+static KeelStatus db_stats(KeelDbHandle *handle, KeelDbStats *out) {
+    DbHandleBase *base = base_of(handle);
+    DbPool *pool = pool_of(base);
+    if (pool == NULL || out == NULL) return KEEL_ERR_INVALID;
+    if (out->size < (uint32_t) sizeof(KeelDbStats)) return KEEL_ERR_INVALID;
+
+    uint32_t open_connections = 0;
+    uint32_t in_use = 0;
+    keel_mutex_lock(&pool->lock);
+    for (uint32_t index = 0; index < pool->max_connections; index++) {
+        DbConn *conn = pool->conns[index];
+        if (conn == NULL || conn->mysql == NULL) continue;
+        open_connections++;
+        if (conn->in_use) in_use++;
+    }
+    out->max_connections = pool->max_connections;
+    out->open_connections = open_connections;
+    out->in_use = in_use;
+    out->total_connections = pool->stat_total_connections;
+    out->reconnects = pool->stat_reconnects;
+    out->wait_timeouts = pool->stat_wait_timeouts;
+    keel_mutex_unlock(&pool->lock);
+    return KEEL_OK;
+}
+
+static KeelStatus db_last_error(KeelDbHandle *handle, char *buf, uint32_t capacity) {    if (base_of(handle) == NULL || buf == NULL || capacity == 0) return KEEL_ERR_INVALID;
     if (tls_error[0] == '\0') return KEEL_ERR_INVALID;
     snprintf(buf, capacity, "%s", tls_error);
     return KEEL_OK;
@@ -1285,6 +1386,33 @@ static void db_close(void *instance) {
     free(pool);
 }
 
+/**
+ * 解析 `open` 传入的驱动私有配置。
+ *
+ * 目前支持 `sslmode`：`disable` / `prefer`（默认，不强制）、`require`（强制 TLS 但不校验证书）、
+ * `verify-ca` / `verify-full`（强制 TLS 并校验证书）。
+ */
+static void apply_options(DbPool *pool, const KeelDbConfig *settings) {
+    if (settings->options == NULL || settings->option_count == 0) return;
+    for (uint32_t index = 0; index < settings->option_count; index++) {
+        const char *key = settings->options[index].key;
+        const char *value = settings->options[index].value;
+        if (key == NULL || value == NULL) continue;
+        if (strcmp(key, "sslmode") != 0) continue;
+
+        if (strcmp(value, "disable") == 0 || strcmp(value, "prefer") == 0) {
+            pool->ssl_enforce = 0;
+            pool->ssl_verify = 0;
+        } else if (strcmp(value, "require") == 0) {
+            pool->ssl_enforce = 1;
+            pool->ssl_verify = 0;
+        } else if (strcmp(value, "verify-ca") == 0 || strcmp(value, "verify-full") == 0) {
+            pool->ssl_enforce = 1;
+            pool->ssl_verify = 1;
+        }
+    }
+}
+
 static KeelStatus db_open(const KeelHostApi *host, const void *config, uint32_t config_size,
                           void **instance, void **api) {
     (void) host;
@@ -1310,6 +1438,7 @@ static KeelStatus db_open(const KeelHostApi *host, const void *config, uint32_t 
     if (pool->max_connections > 64) pool->max_connections = 64;
     pool->connect_timeout_ms =
         settings->connect_timeout_ms > 0 ? settings->connect_timeout_ms : 3000;
+    apply_options(pool, settings);
     pool->url = copy_string(settings->url);
     if (pool->url == NULL || !parse_url(pool, settings->url)) {
         set_error("database.url 解析失败（期望 mysql://host:port/db）");
@@ -1348,6 +1477,7 @@ static KeelStatus db_open(const KeelHostApi *host, const void *config, uint32_t 
     pool->api.last_error = db_last_error;
     pool->api.last_insert_id = db_last_insert_id;
     pool->api.ping = db_ping;
+    pool->api.stats = db_stats;
 
     *instance = pool;
     *api = &pool->api;

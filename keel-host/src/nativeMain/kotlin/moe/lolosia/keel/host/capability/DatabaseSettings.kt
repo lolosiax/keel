@@ -7,8 +7,8 @@ import platform.posix.getenv
  * Host 主线配置里的 `database` 段。
  *
  * M0 先读环境变量（`KEEL_DB_URL` / `KEEL_DB_USER` / `KEEL_DB_PASSWORD` /
- * `KEEL_DB_MAX_CONNECTIONS` / `KEEL_DB_CONNECT_TIMEOUT_MS` / `KEEL_DB_CAPABILITY`）；
- * `Config` 运行时落地后改为读 `application.yaml`，能力包与插件侧不受影响。
+ * `KEEL_DB_MAX_CONNECTIONS` / `KEEL_DB_CONNECT_TIMEOUT_MS` / `KEEL_DB_CAPABILITY` /
+ * `KEEL_DB_SSLMODE`）；`Config` 运行时落地后改为读 `application.yaml`，能力包与插件侧不受影响。
  */
 internal class DatabaseSettings(
     val url: String,
@@ -17,7 +17,14 @@ internal class DatabaseSettings(
     val maxConnections: Int,
     val connectTimeoutMs: Int,
     val capability: String?,
+    val sslMode: String?,
 ) {
+
+    /** 解析 scheme 后下发给能力包的驱动私有配置。 */
+    val options: Map<String, String>
+        get() = buildMap {
+            sslMode?.takeIf { it.isNotBlank() }?.let { put("sslmode", it) }
+        }
 
     /** `mysql://` → `mysql`；没有 scheme 时为空串。 */
     val scheme: String get() = url.substringBefore("://", "").lowercase()
@@ -34,6 +41,7 @@ internal class DatabaseSettings(
                 maxConnections = environment("KEEL_DB_MAX_CONNECTIONS")?.toIntOrNull() ?: 8,
                 connectTimeoutMs = environment("KEEL_DB_CONNECT_TIMEOUT_MS")?.toIntOrNull() ?: 3000,
                 capability = environment("KEEL_DB_CAPABILITY"),
+                sslMode = environment("KEEL_DB_SSLMODE"),
             )
         }
 

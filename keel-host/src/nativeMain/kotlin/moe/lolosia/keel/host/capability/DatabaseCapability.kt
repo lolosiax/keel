@@ -7,11 +7,24 @@ import moe.lolosia.keel.abi.c.KeelCapabilityDescriptor
 import moe.lolosia.keel.host.database.c.KEEL_DB_ABI_VERSION
 import moe.lolosia.keel.host.database.c.KeelDbApi
 import moe.lolosia.keel.host.database.c.KeelDbConfig
+import moe.lolosia.keel.host.database.c.KeelDbHandle
+import moe.lolosia.keel.host.database.c.KeelDbOption
+import moe.lolosia.keel.host.database.c.KeelDbStats
 import moe.lolosia.keel.host.plugin.NativeLibrary
 import moe.lolosia.keel.host.plugin.hostAbi
 
 /** `keel_capability_entry` 的签名：返回描述符指针。 */
 private typealias CapabilityEntryFn = CFunction<() -> CPointer<KeelCapabilityDescriptor>?>
+
+/** 连接池指标快照；字段与 `KeelDbStats` 一一对应。 */
+internal data class DbPoolStats(
+    val maxConnections: Int,
+    val openConnections: Int,
+    val inUse: Int,
+    val totalConnections: Long,
+    val reconnects: Long,
+    val waitTimeouts: Long,
+)
 
 /**
  * 已 `open` 的 database 能力包。
@@ -29,6 +42,26 @@ internal class DatabaseCapability private constructor(
 
     fun close() {
         descriptor.pointed.close?.invoke(handle)
+    }
+
+    /**
+     * 连接池指标；能力包未提供 [KeelDbApi.stats] 时返回 null。
+     *
+     * 用于 Host 的周期性指标日志与 dashboard。
+     */
+    fun stats(): DbPoolStats? = memScoped {
+        val out = alloc<KeelDbStats>()
+        out.size = sizeOf<KeelDbStats>().toUInt()
+        val stats = api.stats ?: return@memScoped null
+        if (stats(handle.reinterpret<KeelDbHandle>(), out.ptr) != KEEL_OK) return@memScoped null
+        DbPoolStats(
+            maxConnections = out.max_connections.toInt(),
+            openConnections = out.open_connections.toInt(),
+            inUse = out.in_use.toInt(),
+            totalConnections = out.total_connections.toLong(),
+            reconnects = out.reconnects.toLong(),
+            waitTimeouts = out.wait_timeouts.toLong(),
+        )
     }
 
     companion object {
@@ -72,8 +105,19 @@ internal class DatabaseCapability private constructor(
                 config.password = settings.password?.cstr?.ptr
                 config.max_connections = settings.maxConnections.toUInt()
                 config.connect_timeout_ms = settings.connectTimeoutMs.toUInt()
-                config.option_count = 0u
-                config.options = null
+                val optionEntries = settings.options.entries.toList()
+                if (optionEntries.isEmpty()) {
+                    config.option_count = 0u
+                    config.options = null
+                } else {
+                    val options = allocArray<KeelDbOption>(optionEntries.size)
+                    optionEntries.forEachIndexed { index, (key, value) ->
+                        options[index].key = key.cstr.ptr
+                        options[index].value = value.cstr.ptr
+                    }
+                    config.option_count = optionEntries.size.toUInt()
+                    config.options = options
+                }
 
                 val instanceOut = alloc<COpaquePointerVar>()
                 val apiOut = alloc<COpaquePointerVar>()

@@ -63,3 +63,12 @@ internal actual fun bridgeLastInsertId(
 
 internal actual fun bridgePing(api: CPointer<KeelDbApi>, handle: CPointer<KeelDbHandle>): UInt =
     api.pointed.ping!!(handle)
+
+internal actual fun bridgeStats(
+    api: CPointer<KeelDbApi>,
+    handle: CPointer<KeelDbHandle>,
+    stats: CPointer<KeelDbStats>,
+): UInt {
+    val fn = api.pointed.stats ?: return 5u /* KEEL_ERR_UNSUPPORTED */
+    return fn(handle, stats)
+}

@@ -62,6 +62,22 @@ typedef struct KeelDbOption {
 } KeelDbOption;
 
 /*
+ * 连接池运行指标。
+ *
+ * 追加在 [KeelDbApi] 末尾；旧 Host 不读即忽略，新 Host 先看 `stats` 指针是否为空。
+ * 调用方只需把 `size` 填成 `sizeof(KeelDbStats)`。
+ */
+typedef struct KeelDbStats {
+    uint32_t size;              /* sizeof(KeelDbStats) */
+    uint32_t max_connections;
+    uint32_t open_connections;  /* 已建立的连接数 */
+    uint32_t in_use;            /* 正在使用的连接数 */
+    uint64_t total_connections; /* 累计建连次数 */
+    uint64_t reconnects;        /* 因 ping 失败而重建的次数 */
+    uint64_t wait_timeouts;     /* 借连接等待超时次数 */
+} KeelDbStats;
+
+/*
  * `open` 的配置；字段由 Host 从 `database:` 配置段填好。
  *
  * 字符串与 [options] 数组只在 `open` 调用期间有效，能力包需要时自行复制。
@@ -170,6 +186,13 @@ typedef struct KeelDbApi {
      * 失败时用 last_error 取原因。
      */
     KeelStatus (*ping)(KeelDbHandle *handle);
+
+    /*
+     * 连接池运行指标；可为空（旧能力包不提供）。
+     *
+     * 池句柄返回池级数据，事务句柄返回所属池的数据。
+     */
+    KeelStatus (*stats)(KeelDbHandle *handle, KeelDbStats *out);
 } KeelDbApi;
 
 #endif /* KEEL_DATABASE_H */

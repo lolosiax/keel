@@ -48,6 +48,9 @@ internal object HostCapabilities {
     /** `requires` 里声明的能力是否已经 `open`。 */
     fun isAvailable(name: String): Boolean = name in active
 
+    /** 已打开的数据库连接池指标；未启用 database 或能力包不提供时返回 null。 */
+    fun databaseStats(): DbPoolStats? = database?.stats()
+
     /** 已安装能力包声明的全部能力名（不要求已经 open）。 */
     fun installedProvides(): Set<String> =
         installed.flatMapTo(mutableSetOf()) { it.manifest.provides }
