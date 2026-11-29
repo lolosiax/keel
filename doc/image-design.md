@@ -510,6 +510,7 @@ ImageId.hash = SHA-256(原始编码字节)
 | `image.maxPixels` | 32 MP | **full decode** 上限；大图走 `thumbnail` 的 `decodeScaled` |
 | `image.maxDimension` | 16384 | 单边硬上限 |
 | `image.decodedCacheBytes` | 64 MiB | 内存 LRU |
+| `image.thumbnailCacheBytes` | 512 MiB | 缩略图磁盘额度；超出按最近访问淘汰，<= 0 不限 |
 | `image.pixelsChunkBytes` | 256 KiB | `openPixels` / `readPixels` / `openOriginal` 的块大小 |
 | `image.decodeConcurrency` | 2 | 同时解码数 |
 | `image.maxThumbEdge` | 4096 | HTTP 缩略图允许的最大长边 |
@@ -818,11 +819,37 @@ resource.open(offset = 0, length = 256L * 1024).collect { chunk ->
 - `ingestFrom` 边收边写临时文件 + 增量 SHA-256，完成后原子 rename；
 - HTTP ingest 仍用 `bodyBytes`（图片上限 64 MiB），跨插件 `ingestFrom` 已流式落盘。
 
-### 10.2.2 仍未做
+### 10.2.2 缓存额度、远程编码与像素上限（2026-11-29）
 
-- 缩略图磁盘额度 / LRU：需要文件 mtime 或访问记录，暂未做。
-- 远程 codec encode 与停用自动注销：需要新的共享对象与 Host 生命周期钩子。
-- `readPixels` 超过 2 GiB：`ImageData` 是单个 `ByteArray`，暂不支持。
+**缩略图磁盘额度 / LRU**
+
+- 新增 `image.thumbnailCacheBytes`（默认 512 MiB，`<= 0` 表示不限制）；
+- 每写一张缩略图更新估算字节数，超过额度时按文件 mtime 从旧到新删到额度的 90%，
+  并把删空的 hash 目录一起清掉；缩略图命中时 `utime` 刷新 mtime，淘汰按“最近访问”；
+- `evict` 少掉一棵子树后把字节数标记为未知，下一次写入重新扫描。
+
+**远程 codec 编码**
+
+- `ImageCodec` 新增 `encode(pixels: ImageEncodeSource)`；
+  `ImageEncodeSource : ImageSource` 同时携带 RGBA8 像素流与宽高 / 目标格式 / 质量，
+  避免“共享对象参数 + 普通参数”混用（KSP 生成器不接受这种混用）；
+- `ImageService.encode` / `thumbnail` 在目标 MIME 属于第三方且 `canEncode` 时走远程 codec，
+  输出上限沿用 `maxInputBytes`；HTTP `thumb?format=` 的 `supportsEncode` 同步包含第三方。
+
+**停用自动注销**
+
+- 插件停用时 Host 回收它的共享句柄；图片服务在 `codecs()` 里逐个探活，
+  并在远程 decode / encode 收到 “shared object closed” / “owner offline” 时自动摘除该 codec，
+  后续请求按“no codec registered”处理；
+- 插件仍可调用 `unregisterCodec` 显式注销，内置 codec 始终不可注销。
+
+**像素 2 GiB**
+
+- `decodeFull`（`decode` / `encode` / `openPixels` / `readPixels` 的共同入口）在解码前按
+  `width * height * 4` 校验，超过 `Int.MAX_VALUE` 抛 `ImageTooLargeException`，
+  不再让 `ByteArray` 长度溢出；
+- 远程 codec 返回的流累计字节同样限制在 2 GiB 内；
+- 真正支持 >2 GiB 像素需要分块解码或磁盘像素缓冲，明确不做（见 §10.3）。
 
 ### 10.2.3 PNG 抽样解码（2026-11-29）
 
@@ -839,6 +866,10 @@ resource.open(offset = 0, length = 256L * 1024).collect { chunk ->
 - 实测与 Python/PIL 的 `x=i*step, y=j*step` 精确采样逐像素一致（普通 RGB、
   Adam7 交错、16-bit 灰度、调色板 + tRNS、1-bit 五组）。
 
+### 10.2.4 仍未做
+
+- 无。本轮把上一版 §10.2.2 列出的三项都补齐或划定了明确边界。
+
 ### 10.3 明确不做（下游自行实现）
 
 - **视频 / 音频**：时长、分辨率、封面帧、转码、播放进度都不进图片服务；
@@ -846,6 +877,8 @@ resource.open(offset = 0, length = 256L * 1024).collect { chunk ->
 - **签名直链**：`exp + sig` 的生成、校验、权限策略由下游路由或网关负责；
   图片服务只提供字节流。
 - **分片 / 断点续传**：属于上传通道与 Host 请求体能力，不在图片服务内。
+- **>2 GiB 的单幅 RGBA 像素**：`ImageData` 是单个 `ByteArray`，服务在解码前直接拒绝；
+  需要分块解码 / 磁盘像素缓冲的形态不在当前实现内。
 - **对象存储、CDN 边缘缓存、回源**：独立服务，图片服务只做内容寻址与编解码。
 - **业务数据**：媒体索引、标签、评级、AI 打标、时间线 / 空间聚类、分享门户等，
   全部由下游维护。

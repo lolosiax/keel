@@ -17,6 +17,7 @@ import platform.posix.readdir
 import platform.posix.remove
 import platform.posix.rename
 import platform.posix.rmdir
+import platform.posix.utime
 
 /**
  * 图片服务的最小文件工具。
@@ -126,6 +127,9 @@ internal object ImageFs {
         }
     }
 
+    /** 把访问时间 / 修改时间刷新到现在；缩略图 LRU 用它记录命中。 */
+    fun touch(path: String): Boolean = utime(path, null) == 0
+
     /** 读取 `[offset, offset + length)`；越界或文件不存在返回 null。 */
     fun readRange(path: String, offset: Long, length: Long): ByteArray? {
         if (offset < 0L || length < 0L || length > Int.MAX_VALUE.toLong()) return null
@@ -170,6 +174,9 @@ internal object ImageFs {
 
 /** `mkdir` 在 mingw 与 linux 的参数不同，按目标实现。 */
 internal expect fun makeDirectory(path: String): Boolean
+
+/** 最后修改时间（毫秒）；文件不存在返回 0。字段名在 mingw / glibc 上不同。 */
+internal expect fun fileModifiedMillis(path: String): Long
 
 /** `fseek` / `ftell` 的 `long` 宽度在 mingw（32 位）与 linux（64 位）不同。 */
 @OptIn(ExperimentalForeignApi::class)

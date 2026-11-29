@@ -9,6 +9,8 @@ data class ImageConfig(
     val maxPixels: Long = 32_000_000L,
     val maxDimension: Int = 16384,
     val decodedCacheBytes: Long = 64L * 1024 * 1024,
+    /** 缩略图磁盘缓存额度；超出后按最近访问时间淘汰，<= 0 表示不限制。 */
+    val thumbnailCacheBytes: Long = 512L * 1024 * 1024,
     val pixelsChunkBytes: Int = 256 * 1024,
     val decodeConcurrency: Int = 2,
     /** HTTP 缩略图允许的最大长边。 */

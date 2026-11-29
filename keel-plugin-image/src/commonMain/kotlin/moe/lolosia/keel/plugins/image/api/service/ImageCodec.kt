@@ -11,7 +11,7 @@ import moe.lolosia.keel.plugins.image.api.dto.ImageMeta
  * 插件实现本接口后调用 `ImageService.registerCodec` 注册；图片服务按 MIME 分派。
  * 输入用 [ImageSource]，输出用 `Flow<ByteArray>`，大图不会整块过线。
  *
- * v1 只要求解析（probe / decode）；远程编码暂未接入，`info.canEncode` 先保留语义。
+ * 只做解析的 codec 把 `info.canEncode` 留空即可；声明可编码时实现 [encode]。
  */
 @PublicApi
 interface ImageCodec {
@@ -24,4 +24,13 @@ interface ImageCodec {
 
     /** 解码为 RGBA8 原始字节流（行优先，无填充）；尺寸由 `probe` 给出。 */
     suspend fun decode(source: ImageSource): Flow<ByteArray>
+
+    /**
+     * 把 [ImageEncodeSource] 里的 RGBA8 像素编码成目标格式。
+     *
+     * 只有 [ImageCodecInfo.canEncode] 为 true 时服务才会调用；纯解码的 codec
+     * 保留默认实现即可。
+     */
+    suspend fun encode(pixels: ImageEncodeSource): Flow<ByteArray> =
+        throw UnsupportedOperationException("codec does not support encoding")
 }

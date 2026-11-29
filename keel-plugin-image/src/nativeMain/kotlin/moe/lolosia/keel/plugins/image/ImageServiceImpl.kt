@@ -11,6 +11,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import moe.lolosia.keel.api.Log
 import moe.lolosia.keel.api.PluginContext
 import moe.lolosia.keel.api.annotation.Singleton
 import moe.lolosia.keel.api.config.read
@@ -22,6 +23,7 @@ import moe.lolosia.keel.image.ImageException
 import moe.lolosia.keel.image.ImageFormat
 import moe.lolosia.keel.image.ImageInfo
 import moe.lolosia.keel.image.ImageOps
+import moe.lolosia.keel.image.ImageTooLargeException
 import moe.lolosia.keel.plugins.image.api.dto.ImageCacheStats
 import moe.lolosia.keel.plugins.image.api.dto.ImageCodecInfo
 import moe.lolosia.keel.plugins.image.api.dto.ImageCrop
@@ -49,7 +51,7 @@ import moe.lolosia.keel.image.ImageCodec as KeelImageCodec
 class ImageServiceImpl(private val context: PluginContext) : ImageService {
 
     private val config: ImageConfig = context.config.read<ImageConfig>()
-    private val store = ImageStore(context.dataDir)
+    private val store = ImageStore(context.dataDir, config.thumbnailCacheBytes)
     private val limits = DecodeLimits(maxPixels = config.maxPixels, maxDimension = config.maxDimension)
     private val cache = DecodedCache(config.decodedCacheBytes)
     private val decodeSlots = Semaphore(config.decodeConcurrency.coerceAtLeast(1))
@@ -306,7 +308,8 @@ class ImageServiceImpl(private val context: PluginContext) : ImageService {
 
     // ---------------------------------------------------------------- codec 注册表
 
-    override suspend fun codecs(): List<ImageCodecInfo> = builtinInfos + remotes.values.map { it.info }
+    override suspend fun codecs(): List<ImageCodecInfo> =
+        builtinInfos + liveRemotes().values.map { it.info }
 
     override suspend fun registerCodec(codec: ImageCodec): Boolean {
         val info = codec.info()
@@ -336,6 +339,13 @@ class ImageServiceImpl(private val context: PluginContext) : ImageService {
         }
         misses.addAndFetch(1)
         val meta = requireMeta(id)
+        val pixelBytes = meta.pixelByteCount()
+        if (pixelBytes > Int.MAX_VALUE.toLong()) {
+            throw ImageTooLargeException(
+                "image ${meta.width}x${meta.height} = $pixelBytes pixel bytes exceeds the " +
+                    "2 GiB single-buffer limit; use thumbnail / decodeScaled instead"
+            )
+        }
         val bytes = withContext(context.dispatchers.io) {
             store.readOriginal(id.hash) ?: throw ImageException("image not found: ${id.hash}")
         }
@@ -371,12 +381,17 @@ class ImageServiceImpl(private val context: PluginContext) : ImageService {
             ?: throw ImageException("no codec registered for ${meta.format}")
         val expected = meta.width.toLong() * meta.height * 4
         // 跨插件参数需要 Worker 上的 handleOf；收集远程 Flow 也在 Worker 上，靠 shared stream 背压。
-        val pixels = context.onWorker {
-            collectBytes(
-                flow = remote.codec.decode(ByteSource(bytes)),
-                maxBytes = expected + 1,
-                description = "codec '${remote.info.id}' decode",
-            )
+        val pixels = try {
+            context.onWorker {
+                collectBytes(
+                    flow = remote.codec.decode(ByteSource(bytes)),
+                    maxBytes = expected + 1,
+                    description = "codec '${remote.info.id}' decode",
+                )
+            }
+        } catch (e: Throwable) {
+            if (e.isRemoteGone()) dropRemote(remote.info.id)
+            throw e
         }
         if (pixels.size.toLong() != expected) {
             throw ImageException(
@@ -388,16 +403,82 @@ class ImageServiceImpl(private val context: PluginContext) : ImageService {
 
     private suspend fun encodeData(data: ImageData, format: String, quality: Int): ByteArray {
         require(quality in 1..100) { "quality must be in 1..100: $quality" }
-        if (format !in builtinFormats) {
-            throw ImageException(
-                "remote encoding is not supported yet: $format (built-ins: ${builtinFormats.joinToString()})"
-            )
+        if (format in builtinFormats) {
+            return KeelImageCodec.encode(data, ImageFormat(format), quality)
         }
-        return KeelImageCodec.encode(data, ImageFormat(format), quality)
+        val remote = remoteFor(format)
+            ?: throw ImageException("no codec registered for $format")
+        if (!remote.info.canEncode) {
+            throw ImageException("codec '${remote.info.id}' does not support encoding $format")
+        }
+        val maxBytes = config.maxInputBytes.coerceAtMost(Int.MAX_VALUE.toLong())
+        val bytes = try {
+            context.onWorker {
+                collectBytes(
+                    flow = remote.codec.encode(
+                        PixelEncodeSource(
+                            pixels = data.pixels,
+                            pixelWidth = data.width,
+                            pixelHeight = data.height,
+                            pixelFormat = format,
+                            pixelQuality = quality,
+                        )
+                    ),
+                    maxBytes = maxBytes,
+                    description = "codec '${remote.info.id}' encode",
+                )
+            }
+        } catch (e: Throwable) {
+            if (e.isRemoteGone()) dropRemote(remote.info.id)
+            throw e
+        }
+        if (bytes.isEmpty()) throw ImageException("codec '${remote.info.id}' produced empty output")
+        return bytes
     }
 
     private fun remoteFor(format: String): Remote? =
         remotes.values.firstOrNull { format in it.info.formats }
+
+    private fun ImageMeta.pixelByteCount(): Long = width.toLong() * height * 4
+
+    /**
+     * 第三方插件停用后 Host 会回收它的共享句柄；代理调用会报 “shared object closed” /
+     * “owner offline”。发现这类错误就把对应 codec 从注册表摘掉，后续请求走正常的
+     * “no codec registered”，不必等插件自己回来注销。
+     */
+    private fun Throwable.isRemoteGone(): Boolean {
+        var current: Throwable? = this
+        while (current != null) {
+            val message = current.message.orEmpty()
+            if ("shared object closed" in message || "shared object owner offline" in message) return true
+            current = current.cause
+        }
+        return false
+    }
+
+    private suspend fun dropRemote(id: String) {
+        registryMutex.withLock {
+            if (id in remotes) {
+                remotes = remotes - id
+                Log.info("codec '$id' is gone, unregistered automatically", tag = "Image")
+            }
+        }
+    }
+
+    /** 列表时先探活，插件停用后无需重载图片服务也能看到干净的 codec 列表。 */
+    private suspend fun liveRemotes(): Map<String, Remote> {
+        val snapshot = remotes
+        if (snapshot.isEmpty()) return snapshot
+        val dead = context.onWorker {
+            snapshot.values
+                .filter { remote -> runCatching { remote.codec.info() }.isFailure }
+                .map { it.info.id }
+                .toSet()
+        }
+        if (dead.isEmpty()) return snapshot
+        registryMutex.withLock { remotes = remotes.filterKeys { it !in dead } }
+        return remotes
+    }
 
     // ---------------------------------------------------------------- 元数据与工具
 
@@ -445,8 +526,8 @@ class ImageServiceImpl(private val context: PluginContext) : ImageService {
 
     internal fun maxThumbEdge(): Int = config.maxThumbEdge
 
-    internal fun supportsEncode(format: String): Boolean =
-        builtinInfos.any { it.canEncode && format in it.formats }
+    internal suspend fun supportsEncode(format: String): Boolean =
+        codecs().any { it.canEncode && format in it.formats }
 
     internal suspend fun originalSize(id: ImageId): Long? = withContext(context.dispatchers.io) {
         if (!store.exists(id.hash)) null else store.originalSize(id.hash)
@@ -466,6 +547,9 @@ class ImageServiceImpl(private val context: PluginContext) : ImageService {
             total += chunk.size
             if (total > maxBytes) throw ImageException("$description exceeded $maxBytes bytes")
             chunks += chunk
+        }
+        if (total > Int.MAX_VALUE.toLong()) {
+            throw ImageException("$description exceeded the 2 GiB single-buffer limit")
         }
         val result = ByteArray(total.toInt())
         var offset = 0

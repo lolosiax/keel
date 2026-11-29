@@ -1,5 +1,7 @@
 package moe.lolosia.keel.plugins.image
 
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import moe.lolosia.keel.api.service.ServiceWire
 import moe.lolosia.keel.plugins.image.api.dto.ImageMeta
 
@@ -12,10 +14,20 @@ import moe.lolosia.keel.plugins.image.api.dto.ImageMeta
  * <dataDir>/images/thumbs/<hash>/<maxEdge>_<quality>.<ext>
  * ```
  */
-internal class ImageStore(dataDir: String) {
+internal class ImageStore(
+    dataDir: String,
+    /** 缩略图磁盘额度；<= 0 表示不淘汰。 */
+    private val thumbnailQuotaBytes: Long = 0L,
+) {
 
     private val root = "$dataDir/images"
     private val thumbs = "$root/thumbs"
+
+    /** 只在写缩略图时串行扫描 / 淘汰；字节数是估算值，-1 表示需要重新扫描。 */
+    private val trimMutex = Mutex()
+    private var thumbnailBytes = -1L
+
+    private class ThumbFile(val path: String, val size: Long, val modified: Long)
 
     init {
         ImageFs.mkdirs(root)
@@ -69,9 +81,15 @@ internal class ImageStore(dataDir: String) {
         quality: Int,
         format: String,
         pipeline: String = "",
-    ): ByteArray? = ImageFs.readBytes(thumbnailPath(hash, maxEdge, quality, format, pipeline))
+    ): ByteArray? {
+        val path = thumbnailPath(hash, maxEdge, quality, format, pipeline)
+        val bytes = ImageFs.readBytes(path) ?: return null
+        // 命中即刷新 mtime，让额度淘汰按“最近访问”而不是“最近写入”
+        ImageFs.touch(path)
+        return bytes
+    }
 
-    fun writeThumbnail(
+    suspend fun writeThumbnail(
         hash: String,
         maxEdge: Int,
         quality: Int,
@@ -81,13 +99,55 @@ internal class ImageStore(dataDir: String) {
     ) {
         val path = thumbnailPath(hash, maxEdge, quality, format, pipeline)
         ImageFs.mkdirs(path.substringBeforeLast('/'))
+        val previous = ImageFs.fileSize(path)
         ImageFs.writeAtomic(path, bytes)
+        if (thumbnailQuotaBytes <= 0L) return
+
+        trimMutex.withLock {
+            if (thumbnailBytes < 0L) {
+                thumbnailBytes = listThumbnailFiles().sumOf { it.size }
+            } else {
+                thumbnailBytes = (thumbnailBytes + bytes.size - previous).coerceAtLeast(0L)
+            }
+            if (thumbnailBytes > thumbnailQuotaBytes) trimThumbnails()
+        }
     }
 
     fun delete(hash: String) {
         ImageFs.delete(originalPath(hash))
         ImageFs.delete(metaPath(hash))
         ImageFs.deleteTree("$thumbs/$hash")
+        // 少了一棵子树，下一次写入时重新扫描
+        thumbnailBytes = -1L
+    }
+
+    private fun listThumbnailFiles(): List<ThumbFile> = buildList {
+        for (hashDir in ImageFs.listNames(thumbs).orEmpty()) {
+            val directory = "$thumbs/$hashDir"
+            for (name in ImageFs.listNames(directory).orEmpty()) {
+                val path = "$directory/$name"
+                add(ThumbFile(path, ImageFs.fileSize(path), fileModifiedMillis(path)))
+            }
+        }
+    }
+
+    /** 按最近访问时间从旧到新删，直到回落到额度的 90%，避免每次写入都触发淘汰。 */
+    private fun trimThumbnails() {
+        val files = listThumbnailFiles()
+        var total = files.sumOf { it.size }
+        if (total > thumbnailQuotaBytes) {
+            val target = thumbnailQuotaBytes - thumbnailQuotaBytes / 10
+            for (file in files.sortedBy { it.modified }) {
+                if (total <= target) break
+                if (ImageFs.delete(file.path)) total -= file.size
+            }
+            // 顺手清掉空的 hash 目录
+            for (hashDir in ImageFs.listNames(thumbs).orEmpty()) {
+                val directory = "$thumbs/$hashDir"
+                if (ImageFs.listNames(directory).orEmpty().isEmpty()) ImageFs.deleteTree(directory)
+            }
+        }
+        thumbnailBytes = total
     }
 
     /** 原图数量与字节数；统计不是热路径，允许扫目录。 */
