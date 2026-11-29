@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "moe.lolosia.keel"
-version = "0.1.28"
+version = "0.1.29"
 
 repositories {
     mavenCentral()
@@ -27,6 +27,8 @@ dependencies {
         }
         // 使用 IDEA 自带的 Gradle 运行面板 / Build 面板来执行 keelPrepareRun
         bundledPlugin("com.intellij.gradle")
+        // plugin.json 的 JSON Schema 支持来自 IDE 自带的 JSON 插件
+        bundledPlugin("com.intellij.modules.json")
         // @PublicApi 的 PSI（KtClassOrObject / KtNamedFunction）：实现搜索桥接要用
         bundledPlugin("org.jetbrains.kotlin")
     }
@@ -34,6 +36,21 @@ dependencies {
 
 kotlin {
     jvmToolchain(21)
+}
+
+// plugin.json 的 JSON Schema 真源在 keel-api 的资源里，随 API 版本一起维护；
+// 构建 IDEA 插件时复制进来，由 KeelPluginSchemaProviderFactory 绑定到插件工程。
+val pluginSchema = file("../keel-api/src/commonMain/resources/keel/plugin.schema.json")
+
+tasks.processResources {
+    from(pluginSchema) {
+        into("keel")
+    }
+    doFirst {
+        check(pluginSchema.isFile) {
+            "找不到 plugin.json 的 JSON Schema：${pluginSchema.absolutePath}"
+        }
+    }
 }
 
 intellijPlatform {

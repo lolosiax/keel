@@ -6,6 +6,8 @@
 
     <depends>com.intellij.modules.platform</depends>
     <depends>com.intellij.modules.lang</depends>
+    <!-- plugin.json 的补全 / 悬浮文档 / 校验由 JSON 插件提供 -->
+    <depends>com.intellij.modules.json</depends>
     <depends>com.intellij.gradle</depends>
     <depends>org.jetbrains.kotlin</depends>
 
@@ -27,6 +29,11 @@
         <!-- Keel 自己的上下箭头：原生图标保持原生行为，这两个只做 impl 跳转 -->
         <codeInsight.lineMarkerProvider language="kotlin"
                                         implementationClass="moe.lolosia.keel.idea.nav.KeelNavigationLineMarkerProvider"/>
+    </extensions>
+
+    <!-- plugin.json 绑定 keel-api 里的 JSON Schema：补全、悬浮文档、波浪线校验都交给 JSON 插件 -->
+    <extensions defaultExtensionNs="JavaScript">
+        <JsonSchema.ProviderFactory implementation="moe.lolosia.keel.idea.schema.KeelPluginSchemaProviderFactory"/>
     </extensions>
 
     <!-- 只用到 Kotlin PSI（KtClassOrObject / KtNamedFunction）与继承搜索，K1/K2 行为一致 -->

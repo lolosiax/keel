@@ -1,0 +1,230 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Keel 插件清单（plugin.json）",
+  "description": "Keel .keel 包根部的部署清单，字段与 Host 的 KeelPackageManifest 对应。未列出的键会被 Host 忽略，但编辑器会标黄提示，通常意味着拼写错误。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "version", "entry"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "可选：供 VS Code 等外部编辑器引用的 Schema 地址。IntelliJ 由 Keel 插件自动绑定，不需要写。"
+    },
+    "id": {
+      "type": "string",
+      "description": "全局唯一标识。建议小写点分或短横线命名（如 hello、system.users）。Host 用它做 /res/<id>/ 命名空间与 requires 匹配，打包时也用作调试日志的模块名。",
+      "pattern": "^[a-z0-9][a-z0-9._-]*$",
+      "examples": ["hello", "basic-biz", "database.mariadb"]
+    },
+    "name": {
+      "type": "string",
+      "description": "插件显示名；留空时回落到 id。",
+      "examples": ["Hello Plugin"]
+    },
+    "logTag": {
+      "type": "string",
+      "description": "日志模块列的显示名；留空时依次回落到 name、id。",
+      "examples": ["Hello"]
+    },
+    "description": {
+      "type": "string",
+      "description": "插件简介，供控制台 / 插件列表展示。",
+      "examples": ["最小示例插件"]
+    },
+    "version": {
+      "type": "string",
+      "description": "插件版本，通常与工程 version 一致（打包任务读取 Gradle 的 version）。",
+      "examples": ["0.1.0", "0.2.0-SNAPSHOT"]
+    },
+    "abiVersion": {
+      "type": "integer",
+      "description": "插件 ABI 版本。当前 Host 只接受 1；插件与 Host 的 ABI 不兼容时提高这个值。",
+      "enum": [1],
+      "default": 1
+    },
+    "entry": {
+      "type": "string",
+      "description": "Worker 入口符号名。业务插件用 KSP 生成的 keel_plugin_worker_main；能力包用 keel_capability_entry。",
+      "default": "keel_plugin_worker_main",
+      "examples": ["keel_plugin_worker_main", "keel_capability_entry"]
+    },
+    "color": {
+      "type": "string",
+      "description": "日志模块名的自定义颜色，#RRGGBB 或 #RGB；不填时按模块名哈希取色。",
+      "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$",
+      "examples": ["#FF8800", "#4FC3F7"]
+    },
+    "kind": {
+      "type": "string",
+      "description": "包类型。native：普通业务插件；capability：能力包（数据库驱动等），由 Host 按 provides / schemes 选择后下发给业务插件。",
+      "enum": ["native", "capability"],
+      "default": "native"
+    },
+    "provides": {
+      "type": "array",
+      "description": "本插件对外提供的能力名。业务插件的 requires 按这里的值匹配；同一能力只认最先声明的提供者。",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9._-]*$"
+      },
+      "uniqueItems": true,
+      "examples": [["authn", "authz"], ["database"], ["ai"]]
+    },
+    "schemes": {
+      "type": "array",
+      "description": "能力包支持的连接 scheme（目前用于 database 能力）。Host 按 application.yaml 中数据库 URL 的 scheme 选择能力包。",
+      "items": { "type": "string" },
+      "uniqueItems": true,
+      "examples": [["mysql", "mariadb"], ["sqlite"]]
+    },
+    "dialect": {
+      "type": "string",
+      "description": "能力包声明的 SQL 方言 id，由 Host 下发给插件；keel-orm 的 SQL 渲染按它切换。",
+      "enum": ["sqlite", "mariadb"]
+    },
+    "features": {
+      "type": "array",
+      "description": "能力包声明的能力标签，由 Host 原样下发给插件。",
+      "items": { "type": "string" },
+      "uniqueItems": true,
+      "examples": [["transactions", "prepared", "last_insert_id", "ping"]]
+    },
+    "lib": {
+      "type": "object",
+      "description": "目标名 → 包内动态库相对路径。打包时 keelPackage 会按实际构建产物自动补全；源文件里通常只写宿主目标。",
+      "propertyNames": {
+        "pattern": "^[A-Za-z][A-Za-z0-9]*$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^lib/[^/]+/[^/]+$"
+      },
+      "examples": [
+        {
+          "mingwX64": "lib/mingwX64/keel_example_hello.dll",
+          "linuxX64": "lib/linuxX64/libkeel_plugin_hello.so"
+        }
+      ]
+    },
+    "resources": {
+      "type": "string",
+      "description": "资源在包内的前缀，默认 resources/。Host 按它把 .keel 里的静态文件注册进 classpath。",
+      "default": "resources/",
+      "examples": ["resources/"]
+    },
+    "requires": {
+      "type": "array",
+      "description": "依赖的插件 id 或能力名。Gradle 运行任务会把已登记的能力名（database / image / basic-biz / rbac / ai）自动映射成同名 .keel 工件；其它值需要显式提供。",
+      "items": { "type": "string" },
+      "uniqueItems": true,
+      "examples": [["database"], ["animal"]]
+    },
+    "mounts": {
+      "type": "array",
+      "description": "声明式站点 / 静态资源挂载。Host 原生解析 classpath / storage / file，不经过插件 ABI。",
+      "items": { "$ref": "#/definitions/mount" }
+    },
+    "rootRedirect": {
+      "type": "string",
+      "description": "GET / 的 302 目标，必须是本地绝对路径（不能是 //host 这类协议相对地址）。多个插件声明时按 server.plugin-priority 仲裁。",
+      "pattern": "^/(?!/)",
+      "examples": ["/hello/"]
+    },
+    "authors": {
+      "type": "array",
+      "description": "作者列表。",
+      "items": { "type": "string" },
+      "examples": [["lolosia"]]
+    },
+    "sha256": {
+      "type": "string",
+      "description": "包内容摘要（预留，通常由发布流程写入）。",
+      "pattern": "^[a-fA-F0-9]{64}$"
+    },
+    "buildInfo": {
+      "$ref": "#/definitions/buildInfo"
+    }
+  },
+  "definitions": {
+    "mount": {
+      "type": "object",
+      "description": "plugin.json 里的一个声明式挂载点。",
+      "additionalProperties": false,
+      "required": ["path"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "挂载的绝对 URL 路径，如 /hello/ 或 /res/hello/private/。可以多级；Host 按最长前缀匹配，末尾的 / 会被归一化。",
+          "pattern": "^/",
+          "examples": ["/hello/", "/res/hello/private/"]
+        },
+        "kind": {
+          "type": "string",
+          "description": "files：纯静态文件，没有 index、没有 SPA 回退，缺失即 404；web：静态站点，根路径回 index，spa 为 true 时其余缺失路径也回 index。",
+          "enum": ["files", "web"],
+          "default": "files"
+        },
+        "source": {
+          "type": "string",
+          "description": "资源来源。classpath：.keel 包内资源（root 相对包内 resources/）；storage：插件持久化目录（root 相对 <dataRoot>/data/<id>/）；file：磁盘目录（root 为绝对路径或相对 Host 的 dataRoot）。",
+          "enum": ["classpath", "storage", "file"],
+          "default": "classpath"
+        },
+        "root": {
+          "type": "string",
+          "description": "资源根。classpath / storage 使用包内或数据目录内的相对路径（不能含 ..）；file 可以是绝对路径。留空表示根本身。",
+          "examples": ["web", "check"]
+        },
+        "index": {
+          "type": "string",
+          "description": "web 站点的入口文件；kind=files 时忽略。",
+          "default": "index.html",
+          "examples": ["index.html"]
+        },
+        "spa": {
+          "type": "boolean",
+          "description": "仅 kind=web 有效：缺失路径是否回退到 index。带扩展名的请求（如 assets/missing.js）与 exclude 前缀下的路径始终 404。",
+          "default": false
+        },
+        "exclude": {
+          "type": "array",
+          "description": "相对挂载根的前缀列表，这些路径不做 SPA 回退。",
+          "items": { "type": "string" },
+          "examples": [["assets/"]]
+        },
+        "auth": {
+          "type": "string",
+          "description": "鉴权策略。none：不鉴权，静态站点与 <img>/<script> 直接引用都用它；bearer：要求 Authorization: Bearer <token>；signed：预留，当前版本注册时会被拒绝。",
+          "enum": ["none", "bearer", "signed"],
+          "default": "none"
+        },
+        "permission": {
+          "type": "string",
+          "description": "非空时在登录之后继续校验的权限节点，如 hello.greeting。",
+          "examples": ["hello.greeting"]
+        },
+        "cacheControl": {
+          "type": "string",
+          "description": "写进响应的 Cache-Control；留空表示不发该响应头。",
+          "default": "no-cache",
+          "examples": ["no-cache", "public, max-age=31536000, immutable"]
+        }
+      }
+    },
+    "buildInfo": {
+      "type": "object",
+      "description": "构建期由 keelProcessManifest 注入的 git 信息；不要在源文件里手写。",
+      "additionalProperties": false,
+      "properties": {
+        "gitSha": {
+          "type": "string",
+          "examples": ["1a2b3c4"]
+        },
+        "commitTime": {
+          "type": "string",
+          "examples": ["2026-11-29T18:00:00+08:00"]
+        }
+      }
+    }
+  }
+}
