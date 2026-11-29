@@ -93,7 +93,7 @@ keel-router-ksp / keel-plugin-ksp（构建期，不在运行时图里）
 ### 验收标准
 
 - [ ] `gradlew -p keel-*-gradle-plugin publish` 把构建期工具发布到自建 Maven，另一个干净目录能只靠 Maven 依赖构建出 `echo` 插件。
-- [ ] `gradlew -p keel-plugin-hello build` 产出 `keel-plugin-hello-<target>`；DEMO 新增的 `keel-plugin-echo` 同理。
+- [ ] `gradlew -p keel-example-hello build` 产出 `keel-example-hello-<target>`；DEMO 新增的 `keel-plugin-echo` 同理。
 - [ ] Host 启动后自动加载 `plugins/` 下两个插件，日志能看到 `load → enable`，退出时 `disable`。
 - [ ] 残缺插件（缺字段 / 错误 bootstrap / 架构不符）不会导致 Host 崩溃，错误可定位。
 - [ ] Host 线程与插件 Worker 互不进入对方运行时（启动时用断言 / 日志验证）。
@@ -148,7 +148,7 @@ keel-router-ksp / keel-plugin-ksp（构建期，不在运行时图里）
 ### 验收标准
 
 - [ ] 三个平台都能从零构建出 Host 与至少两个插件，并在 RK3566 上通过 systemd 常驻。
-- [ ] 新增一个「带路由的业务插件」只需复制 `keel-plugin-hello` 模板 + 改 `plugin.json`，不需要动 Host。
+- [ ] 新增一个「带路由的业务插件」只需复制 `keel-example-hello` 模板 + 改 `plugin.json`，不需要动 Host。
 - [ ] 路由由 KSP 生成，运行期无反射；未标注的控制器不会被注册。
 - [ ] 插件配置错误时只影响该插件；Host 与其它插件继续服务。
 - [ ] Launcher 单文件在三个平台启动成功（mingwX64 已通过，Linux 两目标待验证）；

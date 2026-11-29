@@ -16,7 +16,7 @@
 
 ## 1. 实测数据（mingwX64，48 长连接）
 
-测试对象：`keel-plugin-hello` 的 `/api/hello/probe`，纯管道 + 可选 `delay(ms)`，
+测试对象：`keel-example-hello` 的 `/api/hello/probe`，纯管道 + 可选 `delay(ms)`，
 HTTP keep-alive，无鉴权、无 DB。Host 为 debug 构建。
 
 | 场景 | 请求数 | 总耗时 | 吞吐 | 备注 |

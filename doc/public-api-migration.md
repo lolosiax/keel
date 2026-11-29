@@ -67,19 +67,19 @@ v1 的设计经验全部保留（见 §3），只删除机制本身。
 
 ### 步骤 1：animal 的 2b 跑通
 
-- api 子工程 `keel-plugin-animal/api/` 全生成；
+- api 子工程 `keel-example-animal/api/` 全生成；
 - dog 的调用点不变；
 - 冒烟：`createInstance → 拒绝未初始化 invoke → initialization → 两段 bark → describe`；
 - 验收后再动 v1。
 
 ### 步骤 2：hello（无 DTO，最小闭环）
 
-- `HelloApi` 已经在 impl 模块（`keel-plugin-hello`），加 `@PublicApi`；
+- `HelloApi` 已经在 impl 模块（`keel-example-hello`），加 `@PublicApi`；
 - `HelloServiceImpl` 加 `@Singleton`；
 - `HelloPlugin` 已经标了 `@KeelPluginMain`，会自动成为公开单例；如果没有其它 `@PublicApi` 且不建 api 工程，则跳过 api 生成；
-- 新建 `keel-plugin-hello/api/`（或在现有工程上加 `api` 子工程），生成镜像 / 代理 / Key / 访问器；
+- 新建 `keel-example-hello/api/`（或在现有工程上加 `api` 子工程），生成镜像 / 代理 / Key / 访问器；
 - 删除 v1 生成的 `HelloApiKeel.kt` 与 `@ModuleService*` 注解；
-- 验收：`ctx.helloApi.greet("world")` 与 `ctx.helloApi.echo("x")` 正常，`keel-plugin-hello` 冒烟通过。
+- 验收：`ctx.helloApi.greet("world")` 与 `ctx.helloApi.echo("x")` 正常，`keel-example-hello` 冒烟通过。
 
 这一步验证：
 

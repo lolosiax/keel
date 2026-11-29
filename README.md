@@ -1,4 +1,4 @@
-﻿<div align="center">
+<div align="center">
 
 <img src="doc/logo/keel-icon-hollow.svg" width="112" alt="Keel" />
 
@@ -211,14 +211,14 @@ The same compiler plugin instruments exception construction and `throw`, recordi
 
 ```powershell
 gradlew -p keel-host linkDebugExecutableMingwX64
-gradlew -p keel-plugin-hello keelPackage
+gradlew -p keel-example-hello keelPackage
 ```
 
 Artifact locations:
 
 ```text
 keel-host/build/bin/mingwX64/debugExecutable/keel-host.exe
-keel-plugin-hello/build/keel/keel-plugin-hello-0.2.0-SNAPSHOT.keel
+keel-example-hello/build/keel/keel-example-hello-0.2.0-SNAPSHOT.keel
 ```
 
 Build every independent build:
@@ -231,7 +231,7 @@ gradlew buildAll
 
 ```powershell
 .\keel-host\build\bin\mingwX64\debugExecutable\keel-host.exe `
-    --plugins .\keel-plugin-hello\build\keel `
+    --plugins .\keel-example-hello\build\keel `
     --http=7180 `
     --serve
 ```
@@ -276,7 +276,7 @@ stop
 
 ```powershell
 .\keel-host\build\bin\mingwX64\debugExecutable\keel-host.exe `
-    --plugins .\keel-plugin-hello\build\keel `
+    --plugins .\keel-example-hello\build\keel `
     --once
 ```
 
@@ -286,7 +286,7 @@ stop
 
 ```powershell
 .\keel-host\build\bin\mingwX64\debugExecutable\keel-host.exe `
-    --inspect .\keel-plugin-hello\build\keel\keel-plugin-hello-0.2.0-SNAPSHOT.keel
+    --inspect .\keel-example-hello\build\keel\keel-example-hello-0.2.0-SNAPSHOT.keel
 ```
 
 `--inspect` reads the manifest and resource entries and verifies that reads fail after unload.
@@ -296,6 +296,8 @@ stop
 ### 1. Create an independent build
 
 Create a top-level `keel-plugin-<id>/` directory with its own `settings.gradle.kts`, `build.gradle.kts`, sources, and resources. The plugin build must declare the build-time plugins it uses:
+
+> The smallest complete example in this repository is `keel-example-hello/`; `keel-example-animal/` + `keel-example-dog/` demonstrate cross-plugin `@PublicApi`. Example directories are not published; they serve as templates and compile checks.
 
 ```kotlin
 pluginManagement {
@@ -318,7 +320,7 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "keel-plugin-hello"
+rootProject.name = "keel-plugin-myplugin"
 ```
 
 When developing inside this repository, also add the new directory to the `includeBuild` list in the root [`settings.gradle.kts`](settings.gradle.kts) so the root build can substitute Maven coordinates and aggregate tasks.
@@ -343,9 +345,9 @@ keel {
 }
 
 kotlin {
-    mingwX64 { binaries.sharedLib { baseName = "keel-plugin-hello" } }
-    linuxArm64 { binaries.sharedLib { baseName = "keel-plugin-hello" } }
-    linuxX64 { binaries.sharedLib { baseName = "keel-plugin-hello" } }
+    mingwX64 { binaries.sharedLib { baseName = "keel-plugin-myplugin" } }
+    linuxArm64 { binaries.sharedLib { baseName = "keel-plugin-myplugin" } }
+    linuxX64 { binaries.sharedLib { baseName = "keel-plugin-myplugin" } }
 
     sourceSets {
         commonMain.dependencies {
@@ -370,7 +372,7 @@ Place the manifest at `src/commonMain/resources/plugin.json`. Packaging copies i
   "abiVersion": 1,
   "entry": "keel_plugin_worker_main",
   "lib": {
-    "mingwX64": "lib/mingwX64/keel_plugin_hello.dll"
+    "mingwX64": "lib/mingwX64/keel_example_hello.dll"
   },
   "resources": "resources/",
   "requires": [],
@@ -459,15 +461,15 @@ A class annotated with `@KeelPluginMain` must implement `Plugin` and provide a n
 ### 5. Package and install
 
 ```powershell
-gradlew -p keel-plugin-hello keelPackage
+gradlew -p keel-example-hello keelPackage
 ```
 
 Package layout:
 
 ```text
-keel-plugin-hello-0.2.0-SNAPSHOT.keel
+keel-example-hello-0.2.0-SNAPSHOT.keel
   plugin.json
-  lib/mingwX64/keel_plugin_hello.dll
+  lib/mingwX64/keel_example_hello.dll
   resources/hello.txt
 ```
 
@@ -643,7 +645,7 @@ keel {
             name = "myapp"
             dataMode = KeelDataMode.PROGRAM
             include(file("libs/keel-database-mariadb-0.2.0.keel"))
-            include(project(":keel-plugin-hello"))
+            include(project(":keel-example-hello"))
         }
     }
 }
@@ -683,14 +685,14 @@ Both default to the program directory: the working directory in `--plugins` mode
 | `gradlew -p keel-host linkReleaseExecutableLinuxArm64` | Build the arm64 release host |
 | `gradlew -p keel-host linkReleaseExecutableLinuxX64` | Build the x64 release host |
 | `gradlew -p keel-launcher linkReleaseExecutableMingwX64` | Build the Windows single-file launcher entry |
-| `gradlew -p keel-plugin-hello keelPackage` | Package the example plugin (debug) |
-| `gradlew -p keel-plugin-hello keelPackageRelease` | Package the example plugin (release + strip) |
-| `gradlew -p keel-plugin-hello keelRun` | Assemble `build/keel-run` and start the host |
+| `gradlew -p keel-example-hello keelPackage` | Package the example plugin (debug) |
+| `gradlew -p keel-example-hello keelPackageRelease` | Package the example plugin (release + strip) |
+| `gradlew -p keel-example-hello keelRun` | Assemble `build/keel-run` and start the host |
 | `gradlew -p keel-thirdparty compileAll` | Cross-compile every native dependency from source |
 | `gradlew -p keel-thirdparty publishToMavenLocal` | Publish the native dependency zips |
 | `gradlew publishAllToMavenLocal` | Publish every publishable Keel artifact to `~/.m2` |
 | `gradlew -p keel-api build` | Build the plugin contract |
-| `gradlew -p keel-plugin-hello build` | Verify that a consumer compiles |
+| `gradlew -p keel-example-hello build` | Verify that a consumer compiles |
 
 When building one directory on its own, cross-directory dependencies come from Maven coordinates. Local verification can pass `--include-build=../keel-api` and similar options to provide dependent builds. The root composite build performs the substitution automatically.
 
@@ -770,7 +772,7 @@ keel/
 ├── keel-logger-compiler-plugin/     log call-site IR transformation
 ├── keel-logger-gradle-plugin/       logger compiler plugin attachment
 ├── keel-plugin-gradle-plugin/       .keel packaging and bundling
-├── keel-plugin-hello/               example plugin
+├── keel-example-hello/               example plugin
 ├── keel-plugin-basic-biz/           default user / account / setting plugin
 ├── keel-plugin-basic-rbac/          replaceable RBAC implementation
 ├── keel-plugin-ksp/                 worker entry and api artifact generation

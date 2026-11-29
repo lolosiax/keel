@@ -108,7 +108,7 @@
   <g filter="url(#shadow)">
     <rect x="60" y="540" width="340" height="150" rx="18" fill="#101C35" stroke="#2B3B58"/>
     <rect x="80" y="540" width="64" height="3" rx="1.5" fill="#8B5CF6"/>
-    <text x="80" y="580" class="h3 mono">keel-plugin-hello</text>
+    <text x="80" y="580" class="h3 mono">keel-example-hello</text>
     <text x="80" y="602" class="body">own Kotlin/Native runtime B</text>
     <rect x="80" y="618" width="100" height="24" rx="12" fill="#162443" stroke="#2E4166"/>
     <text x="130" y="634" text-anchor="middle" class="pillText">worker thread</text>

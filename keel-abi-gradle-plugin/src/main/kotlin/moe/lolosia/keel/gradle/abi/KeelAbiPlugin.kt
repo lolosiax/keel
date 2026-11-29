@@ -118,7 +118,7 @@ class KeelAbiPlugin : Plugin<Project> {
     /**
      * 找 ABI 包：显式配置 → composite 里的本地打包产物 → Maven 上的 `keel-abi:<version>@zip`。
      *
-     * 独立仓库（`keel-plugin-hello` / `lolosia-feel-plugins` 这类）没有兄弟目录，
+     * 独立仓库（`keel-example-hello` / `lolosia-feel-plugins` 这类）没有兄弟目录，
      * 只能从 Maven 解析；composite 下仍然走本地任务，避免发布才能构建。
      */
     private fun resolveZip(project: Project, extension: KeelAbiExtension): File? {

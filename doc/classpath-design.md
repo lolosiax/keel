@@ -54,9 +54,9 @@ keel-plugin-gradle-plugin      .keel 打包
 hello-0.1.0.keel                  # 外层就是 zip
   plugin.json
   lib/
-    mingwX64/keel_plugin_hello.dll
-    linuxArm64/libkeel_plugin_hello.so
-    linuxX64/libkeel_plugin_hello.so
+    mingwX64/keel_example_hello.dll
+    linuxArm64/libkeel_example_hello.so
+    linuxX64/libkeel_example_hello.so
   resources/
     static/home/index.html
     permissions.yaml
@@ -76,7 +76,7 @@ hello-0.1.0.keel                  # 外层就是 zip
   "version": "0.1.0",
   "abiVersion": 1,
   "entry": "keel_plugin_bootstrap",
-  "lib": { "mingwX64": "lib/mingwX64/keel_plugin_hello.dll" },
+  "lib": { "mingwX64": "lib/mingwX64/keel_example_hello.dll" },
   "resources": "resources/",
   "requires": [],
   "sha256": "..."
@@ -239,11 +239,11 @@ pluginId -> PluginClasspathEntry(
 - `keelPackage` 任务输出 `build/keel/<project>-<version>.keel`；
 - 包内容：根 `plugin.json`、`lib/<target>/<sharedLib>`、`resources/...`；
 - 默认自动给 `commonMainImplementation` 加 `keel-classpath-full`，可关闭；
-- `keel-plugin-hello` 已接入，`keelPackage` 产出：
+- `keel-example-hello` 已接入，`keelPackage` 产出：
 
 ```
 plugin.json
-lib/mingwX64/keel_plugin_hello.dll
+lib/mingwX64/keel_example_hello.dll
 resources/hello.txt
 ```
 

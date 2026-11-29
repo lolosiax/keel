@@ -1,4 +1,4 @@
-﻿<div align="center">
+<div align="center">
 
 <img src="doc/logo/keel-icon-hollow.svg" width="112" alt="Keel" />
 
@@ -212,14 +212,14 @@ Kotlin/Native 运行时无法安全卸载。`dlclose` 之后 TLS 与 GC 可能�
 
 ```powershell
 gradlew -p keel-host linkDebugExecutableMingwX64
-gradlew -p keel-plugin-hello keelPackage
+gradlew -p keel-example-hello keelPackage
 ```
 
 产物位置：
 
 ```text
 keel-host/build/bin/mingwX64/debugExecutable/keel-host.exe
-keel-plugin-hello/build/keel/keel-plugin-hello-0.2.0-SNAPSHOT.keel
+keel-example-hello/build/keel/keel-example-hello-0.2.0-SNAPSHOT.keel
 ```
 
 构建全部独立构建：
@@ -232,7 +232,7 @@ gradlew buildAll
 
 ```powershell
 .\keel-host\build\bin\mingwX64\debugExecutable\keel-host.exe `
-    --plugins .\keel-plugin-hello\build\keel `
+    --plugins .\keel-example-hello\build\keel `
     --http=7180 `
     --serve
 ```
@@ -277,7 +277,7 @@ stop
 
 ```powershell
 .\keel-host\build\bin\mingwX64\debugExecutable\keel-host.exe `
-    --plugins .\keel-plugin-hello\build\keel `
+    --plugins .\keel-example-hello\build\keel `
     --once
 ```
 
@@ -287,7 +287,7 @@ stop
 
 ```powershell
 .\keel-host\build\bin\mingwX64\debugExecutable\keel-host.exe `
-    --inspect .\keel-plugin-hello\build\keel\keel-plugin-hello-0.2.0-SNAPSHOT.keel
+    --inspect .\keel-example-hello\build\keel\keel-example-hello-0.2.0-SNAPSHOT.keel
 ```
 
 `--inspect` 读取清单与资源条目，并验证卸载后资源读取立即失效。
@@ -297,6 +297,8 @@ stop
 ### 1. 创建独立构建
 
 在顶层新建 `keel-plugin-<id>/` 目录，并为它准备独立的 `settings.gradle.kts`、`build.gradle.kts`、源码与资源。插件构建必须声明依赖的构建期插件：
+
+> 仓库内的最小完整示例是 `keel-example-hello/`；`keel-example-animal/` + `keel-example-dog/` 演示跨插件的 `@PublicApi`。示例目录不发布，只作为模板与编译校验。
 
 ```kotlin
 pluginManagement {
@@ -319,7 +321,7 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "keel-plugin-hello"
+rootProject.name = "keel-plugin-myplugin"
 ```
 
 在仓库内开发时，还需要把新目录加入根 [`settings.gradle.kts`](settings.gradle.kts) 的 `includeBuild` 列表，根构建才能替换 Maven 坐标并聚合任务。
@@ -344,9 +346,9 @@ keel {
 }
 
 kotlin {
-    mingwX64 { binaries.sharedLib { baseName = "keel-plugin-hello" } }
-    linuxArm64 { binaries.sharedLib { baseName = "keel-plugin-hello" } }
-    linuxX64 { binaries.sharedLib { baseName = "keel-plugin-hello" } }
+    mingwX64 { binaries.sharedLib { baseName = "keel-plugin-myplugin" } }
+    linuxArm64 { binaries.sharedLib { baseName = "keel-plugin-myplugin" } }
+    linuxX64 { binaries.sharedLib { baseName = "keel-plugin-myplugin" } }
 
     sourceSets {
         commonMain.dependencies {
@@ -371,7 +373,7 @@ kotlin {
   "abiVersion": 1,
   "entry": "keel_plugin_worker_main",
   "lib": {
-    "mingwX64": "lib/mingwX64/keel_plugin_hello.dll"
+    "mingwX64": "lib/mingwX64/keel_example_hello.dll"
   },
   "resources": "resources/",
   "requires": [],
@@ -460,15 +462,15 @@ class HelloPlugin : Plugin {
 ### 5. 打包与安装
 
 ```powershell
-gradlew -p keel-plugin-hello keelPackage
+gradlew -p keel-example-hello keelPackage
 ```
 
 产物结构：
 
 ```text
-keel-plugin-hello-0.2.0-SNAPSHOT.keel
+keel-example-hello-0.2.0-SNAPSHOT.keel
   plugin.json
-  lib/mingwX64/keel_plugin_hello.dll
+  lib/mingwX64/keel_example_hello.dll
   resources/hello.txt
 ```
 
@@ -643,7 +645,7 @@ keel {
             name = "myapp"
             dataMode = KeelDataMode.PROGRAM
             include(file("libs/keel-database-mariadb-0.2.0.keel"))
-            include(project(":keel-plugin-hello"))
+            include(project(":keel-example-hello"))
         }
     }
 }
@@ -689,14 +691,14 @@ Windows 写进 PE 资源，Linux 追加 32 字节文件尾 trailer。`.keel` 与
 | `gradlew -p keel-host linkReleaseExecutableLinuxArm64` | 构建 arm64 发布宿主 |
 | `gradlew -p keel-host linkReleaseExecutableLinuxX64` | 构建 x64 发布宿主 |
 | `gradlew -p keel-launcher linkReleaseExecutableMingwX64` | 构建 Windows 单文件发行版入口 |
-| `gradlew -p keel-plugin-hello keelPackage` | 打包示例插件（debug） |
-| `gradlew -p keel-plugin-hello keelPackageRelease` | 打包示例插件（release + strip） |
-| `gradlew -p keel-plugin-hello keelRun` | 组装 `build/keel-run` 并启动宿主 |
+| `gradlew -p keel-example-hello keelPackage` | 打包示例插件（debug） |
+| `gradlew -p keel-example-hello keelPackageRelease` | 打包示例插件（release + strip） |
+| `gradlew -p keel-example-hello keelRun` | 组装 `build/keel-run` 并启动宿主 |
 | `gradlew -p keel-thirdparty compileAll` | 从源码交叉编译全部原生依赖 |
 | `gradlew -p keel-thirdparty publishToMavenLocal` | 发布原生依赖 zip |
 | `gradlew publishAllToMavenLocal` | 把全部可发布工件发到 `~/.m2` |
 | `gradlew -p keel-api build` | 构建插件契约 |
-| `gradlew -p keel-plugin-hello build` | 验证消费方能够编译 |
+| `gradlew -p keel-example-hello build` | 验证消费方能够编译 |
 
 单独构建某个目录时，跨目录依赖通过 Maven 坐标获取。本地验证可以用 `--include-build=../keel-api` 之类的参数提供被依赖工程，根 composite 构建会自动完成替换。
 
@@ -776,7 +778,7 @@ keel/
 ├── keel-logger-compiler-plugin/     日志调用点 IR 改写
 ├── keel-logger-gradle-plugin/       挂载日志编译器插件
 ├── keel-plugin-gradle-plugin/       .keel 打包与单文件注入
-├── keel-plugin-hello/               示例插件
+├── keel-example-hello/               示例插件
 ├── keel-plugin-basic-biz/           默认用户 / 账户 / 设置插件
 ├── keel-plugin-basic-rbac/          可替换的 RBAC 实现
 ├── keel-plugin-ksp/                 Worker 入口与 api 工件生成

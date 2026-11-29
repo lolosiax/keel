@@ -60,7 +60,7 @@
 ### 3.1 两个模块
 
 ```text
-keel-plugin-animal/
+keel-example-animal/
 ├── settings.gradle.kts        # include(":api")
 ├── build.gradle.kts           # 插件主体（impl，dylib）
 ├── src/commonMain/kotlin/...  # ← 手写：@PublicApi 声明、@KeelPluginMain、实现
@@ -657,7 +657,7 @@ interface ImageResource {
 
 #### 验证
 
-- `keel-plugin-dog` + `keel-plugin-animal` 冒烟通过（`SpawnAnimal` 构造 / 初始化、跨插件
+- `keel-example-dog` + `keel-example-animal` 冒烟通过（`SpawnAnimal` 构造 / 初始化、跨插件
   `register`、`Flow<Int>` / `Flow<ByteArray>`、停用清理）；
 - 临时把 `AnimalPlugin.register` 改成 `delay(8000)` 后冒烟仍通过，确认跨插件 8s 调用不再被
   旧的 3s / 5s 上限打断。

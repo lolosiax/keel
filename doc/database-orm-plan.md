@@ -16,7 +16,7 @@
 > `-Pkeel.thirdparty.libs=sqlite` 可只发布该库）；新模块 `keel-database-sqlite`
 > （纯 C，静态并入 amalgamation，`.keel` 只带一个动态库；仓库内构建通过 composite
 > 自动触发 sqlite 的编译与 staging，单独 clone 该目录时退回 Maven 工件）；
-> `keel-plugin-hello` 的数据库自检扩成 exec / query / 参数绑定 / NULL / BLOB / Unicode /
+> `keel-example-hello` 的数据库自检扩成 exec / query / 参数绑定 / NULL / BLOB / Unicode /
 > 事务回滚，`KEEL_DB_URL=sqlite://./check.db` 下已通过。
 > `Context.database` / `Context.transaction` / `Context.execute` / `Context.query(sql)` 扩展已加，
 > `requireDatabase()` 在缺包 / 未配置 / open 失败时抛 status = -2 的 `DatabaseException`；
@@ -43,7 +43,7 @@
 > 避免给暂未使用 ORM 的数据库插件生成空引导器）。
 > `keel-plugin-ksp` 生成的 Worker 入口在 `keel.orm.enabled=true` 时先调用
 > `OrmMetaBootstrap.install()`。
-> `keel-plugin-hello` 用 `HellUser` 跑通垂直切片：
+> `keel-example-hello` 用 `HellUser` 跑通垂直切片：
 > `orm: insert=1/2, first=alice, page=[alice]/2, total=2, filtered=1, nullEmails=1,
 > updatedNull=1, delete=1->1, rollback=1`（SQLite）。
 > **2026-11-21 续：ABI v2 与 MariaDB 真实后端已落地（mingwX64）**——

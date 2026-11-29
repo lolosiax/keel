@@ -50,7 +50,7 @@ if (-not $SkipBuild) {
             "keelLauncherPackageRelease$suffix",
             "publishLauncherRelease${suffix}PublicationToMavenLocal"
         ) @('--include-build=../keel-host')
-        Invoke-Gradle 'keel-plugin-hello' @(
+        Invoke-Gradle 'keel-example-hello' @(
             'keelExecutable',
             '-Pkeel.executable=true',
             "-Pkeel.targets=$Target",
@@ -58,7 +58,7 @@ if (-not $SkipBuild) {
         )
     } else {
         Invoke-Gradle 'keel-host' @("linkReleaseExecutable$Target")
-        Invoke-Gradle 'keel-plugin-hello' @(
+        Invoke-Gradle 'keel-example-hello' @(
             'keelPackageRelease',
             "-Pkeel.targets=$Target",
             '-Pkeel.buildType=RELEASE'
@@ -71,20 +71,20 @@ if (Test-Path $runDir) { Remove-Item -Recurse -Force $runDir }
 New-Item -ItemType Directory -Force -Path $runDir | Out-Null
 
 if ($SingleFile) {
-    $appExe = Join-Path $repo "keel-plugin-hello/build/keel/$Target/keel-plugin-hello"
+    $appExe = Join-Path $repo "keel-example-hello/build/keel/$Target/keel-example-hello"
     if (-not (Test-Path $appExe)) { throw "找不到单 exe：$appExe" }
-    Copy-Item $appExe (Join-Path $runDir 'keel-plugin-hello')
-    $runExe = 'keel-plugin-hello'
+    Copy-Item $appExe (Join-Path $runDir 'keel-example-hello')
+    $runExe = 'keel-example-hello'
     $mode = 'single'
 } else {
     $hostExe = Join-Path $repo "keel-host/build/bin/$Target/releaseExecutable/keel-host.kexe"
     if (-not (Test-Path $hostExe)) { throw "找不到 Host：$hostExe" }
-    $pluginPackage = Get-ChildItem (Join-Path $repo 'keel-plugin-hello/build/keel') -Filter '*-release.keel' |
+    $pluginPackage = Get-ChildItem (Join-Path $repo 'keel-example-hello/build/keel') -Filter '*-release.keel' |
         Sort-Object LastWriteTime | Select-Object -Last 1
     if (-not $pluginPackage) { throw '找不到 hello 的 release .keel，请先构建 keelPackageRelease' }
     New-Item -ItemType Directory -Force -Path (Join-Path $runDir 'plugins') | Out-Null
     Copy-Item $hostExe (Join-Path $runDir 'keel-host.kexe')
-    Copy-Item $pluginPackage.FullName (Join-Path $runDir 'plugins/keel-plugin-hello.keel')
+    Copy-Item $pluginPackage.FullName (Join-Path $runDir 'plugins/keel-example-hello.keel')
     $runExe = 'keel-host.kexe'
     $mode = 'plugins'
 }

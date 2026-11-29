@@ -1,4 +1,4 @@
-﻿# AGENTS.md —— Keel 仓库约定
+# AGENTS.md —— Keel 仓库约定
 
 > 本仓库是 **Keel**：一个 Kotlin/Native 的模块化 Web 框架（Host + Plugin API + Launcher + Gradle 工具链）。
 > 本文件是**规范性**文档（约定，不是教程）：改结构、加依赖、写插件都按这里来；与代码冲突时以代码为准，并顺手回来修本文。
@@ -55,7 +55,9 @@
 | `keel-plugin-basic-biz/` | `keel-plugin-basic-biz` + `api/`（坐标 `keel-plugin-basic-biz-api`） | 用户 / 账户 / 设置插件；契约与 DTO 在 impl，api 由 KSP 生成 | 是 |
 | `keel-host/` | `keel-host` | 主进程：插件加载、生命周期、Ktor 引擎、上下文注入 | 是（作为库） |
 | `keel-launcher/` | `keel-launcher` | 单文件发行版入口，静态链接 Host 并内嵌插件 | 是（可执行文件） |
-| `keel-plugin-hello/` | `keel-plugin-hello` | 示例插件；新插件按 `keel-plugin-<id>/` 平铺在顶层 | 是 |
+| `keel-example-hello/` | `keel-example-hello` | 最小示例插件（不发布）：新插件模板，兼作 `keel-api` 编译校验 | 是 |
+| `keel-example-animal/` | `keel-example-animal` + `api/`（坐标 `keel-example-animal-api`） | `@PublicApi` 声明方示例（不发布） | 是 |
+| `keel-example-dog/` | `keel-example-dog` | `@PublicApi` 消费方示例（不发布）：继承 animal 并实现 `Callable` | 是 |
 | `keel-idea-plugin/` | `keel-idea-plugin` | IntelliJ IDEA 插件：识别插件工程、构建 / 运行分离 | 否（不参与 `buildAll`） |
 | `doc/` | — | 设计与计划；图标源文件在 `doc/logo/`（SVG + 生成脚本，不参与构建） | — |
 
@@ -99,16 +101,16 @@ gradlew -p keel-logger-compiler-plugin build
 gradlew -p keel-logger-gradle-plugin build
 gradlew -p keel-host linkDebugExecutableMingwX64
 gradlew -p keel-launcher linkReleaseExecutableLinuxArm64
-gradlew -p keel-plugin-hello linkReleaseSharedLibLinuxArm64
+gradlew -p keel-example-hello linkReleaseSharedLibLinuxArm64
 
 # 只组装运行目录（不启动 Host），供 IDE / 调试器使用
-gradlew -p keel-plugin-hello keelPrepareRun
+gradlew -p keel-example-hello keelPrepareRun
 
 # 跨目标出包：只打 linuxArm64，plugin.json 的 lib 表按实际产物自动补全
-gradlew -p keel-plugin-hello keelPackageRelease "-Pkeel.targets=linuxArm64" "-Pkeel.buildType=RELEASE"
+gradlew -p keel-example-hello keelPackageRelease "-Pkeel.targets=linuxArm64" "-Pkeel.buildType=RELEASE"
 
 # 单 exe：不改构建脚本，命令行开启；输出 build/keel/<target>/<name>[.exe]
-gradlew -p keel-plugin-hello keelExecutable "-Pkeel.executable=true" "-Pkeel.targets=linuxArm64" "-Pkeel.buildType=RELEASE"
+gradlew -p keel-example-hello keelExecutable "-Pkeel.executable=true" "-Pkeel.targets=linuxArm64" "-Pkeel.buildType=RELEASE"
 
 # Linux 冒烟（linuxX64 走 WSL；linuxArm64 只产出可上传目录）
 pwsh scripts/smoke-linux.ps1
@@ -116,8 +118,8 @@ pwsh scripts/smoke-linux.ps1 -Target linuxArm64
 pwsh scripts/smoke-linux.ps1 -SingleFile
 
 # api 生成物在 build/generated/keel/api（不入库）；需要时单独重新生成
-gradlew -p keel-plugin-animal keelApiGenerate
-gradlew -p keel-plugin-hello keelApiGenerate
+gradlew -p keel-example-animal keelApiGenerate
+gradlew -p keel-example-hello keelApiGenerate
 gradlew -p keel-plugin-basic-biz keelApiGenerate
 
 # IDEA 插件（独立构建，不参与 buildAll）
@@ -159,7 +161,7 @@ gradlew -p keel-thirdparty publishTpSqliteMingwX64PublicationToMavenLocal "-Pkee
 # 也可用 -Pkeel.thirdparty.out=<已在别处编译好的 out 目录> 复用产物。
 ```
 
-- **改了公共 API 至少跑**：`gradlew -p keel-api build` + `gradlew -p keel-plugin-hello build`（消费方必须能编过）。
+- **改了公共 API 至少跑**：`gradlew -p keel-api build` + `gradlew -p keel-example-hello build`（消费方必须能编过）。
 - 单独构建 `keel-host` / `keel-launcher` / `keel-plugin-*` 时，`keel-api`（以及 `keel-host`）必须已发布到 Maven；否则用根聚合，或加 `--include-build ../keel-api`。
 - Kotlin/Native 首次编译会下载 konan 工具链；Windows 上链接前先确认没有旧的 `keel*.exe` 进程占用输出文件。
 - **KSP 生成约定**（`keel-router-ksp` / `keel-plugin-ksp` 都适用）：
@@ -351,7 +353,7 @@ ABI 头文件在 [`keel-abi/src/nativeCpp/keel_abi.h`](keel-abi/src/nativeCpp/ke
     `keel_plugin_worker_main`，开发者只实现 `Plugin` 生命周期钩子。
 - 插件产出**动态库**（`binaries.sharedLib`），`baseName` 默认取工程名（`keel-plugin-<id>`）；
   launcher 发行版另行静态并入，不改变插件工程形态。
-  ⚠️ Kotlin/Native 会把 `baseName` 里的短横线换成下划线（实际产物是 `keel_plugin_hello.dll`），加载器按目录里的实际文件名扫描，不要写死。
+  ⚠️ Kotlin/Native 会把 `baseName` 里的短横线换成下划线（实际产物是 `keel_example_hello.dll`），加载器按目录里的实际文件名扫描，不要写死。
 - 插件工程至少包含：
 
 ```
@@ -437,7 +439,7 @@ keel {
             console = true                                   // false = 桌面应用（Windows GUI 子系统）
             dataMode = KeelDataMode.PROGRAM                  // PROGRAM（默认）/ USERDATA（用户目录）
             include(file("libs/keel-database-mariadb-0.1.0.keel"))
-            include(project(":keel-plugin-hello"))           // 同构建工程，自动依赖对应的打包任务
+            include(project(":keel-example-hello"))           // 同构建工程，自动依赖对应的打包任务
             launcher = null                                  // 可选：本地 launcher，便于调试
             buildType = "RELEASE"                            // DEBUG = keelPackage + launcher-dev；RELEASE = keelPackageRelease + launcher
             compression = "zstd"                             // bundle 容器：zstd（默认）/ deflate
@@ -731,7 +733,7 @@ keel-host/src/nativeMain/…/host/plugin/
 keel-logger-compiler-plugin/src/main/…/logger/
   KeelLoggerRegistrar / KeelLoggerCliProcessor / KeelLoggerIrExtension / LogSiteTransformer / LogSiteResolver / SourcePathIndex
   META-INF/services/                    CompilerPluginRegistrar + CommandLineProcessor
-keel-plugin-hello/                     示例插件（单项目形态）
+keel-example-hello/                     最小示例插件（单项目形态，不发布）
 keel-idea-plugin/src/main/kotlin/moe/lolosia/keel/idea/
   KeelPluginDiscovery.kt               静态扫描 `plugin.json` + 构建脚本
   KeelPluginProject.kt                 插件工程模型

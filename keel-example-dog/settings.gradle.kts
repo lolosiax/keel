@@ -1,8 +1,6 @@
 pluginManagement {
     includeBuild("../keel-plugin-gradle-plugin")
     includeBuild("../keel-abi-gradle-plugin")
-    // ORM 接线：keel { database { dialect = "sqlite" } }
-    includeBuild("../keel-database-gradle-plugin")
     repositories {
         maven("https://maven.aliyun.com/repository/public/")
         maven("https://maven.aliyun.com/repository/gradle-plugin")
@@ -42,8 +40,4 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "keel-plugin-hello"
-
-// api 工件与插件同属一个构建：目录叫 api，工程名保持发布坐标 `keel-plugin-hello-api`
-include(":keel-plugin-hello-api")
-project(":keel-plugin-hello-api").projectDir = file("api")
+rootProject.name = "keel-example-dog"

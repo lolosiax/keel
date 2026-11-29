@@ -8,7 +8,7 @@
   "entry": "keel_plugin_worker_main",
   "provides": [],
   "lib": {
-    "mingwX64": "lib/mingwX64/keel_plugin_animal.dll"
+    "mingwX64": "lib/mingwX64/keel_example_animal.dll"
   },
   "resources": "resources/",
   "requires": [],

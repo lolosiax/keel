@@ -403,7 +403,7 @@ keelPlugin {
 | `keel-host` | `LogArchive.kt`（环 + 容量核算 + 分页）、`LogHub.kt`（订阅表 / 合并唤醒 / dropPlugin）、`LogWake`、`HostLogSource.kt`、`HostLogSink` 改为「建记录 → 渲染」、`HostPump` 处理 4 个 subject 与 `flushWakes`、`HostPlugins.stop` 清理订阅、`HostBootstrap` 改用 `Log.banner`、`currentTimeMillis()`、`Console`（可用性 / 附着） |
 | `keel-abi` | `keel_lock.c`；`KEEL_SUBJECT_LOG_WAKE`；`keel_console_available` / `keel_console_attach` |
 | `keel-plugin-gradle-plugin` | `KeelExecutableExtension.console`、`KeelExecutableTask` 的 PE 子系统 patch、`KeelBundlePlugin` 透传、`KeelRunTask` 注入 `KEEL_CONSOLE=1` |
-| `keel-plugin-hello` | 增加 `observeRecords(startId = -1)` 与 `getText(id)` 的最小示例 |
+| `keel-example-hello` | 增加 `observeRecords(startId = -1)` 与 `getText(id)` 的最小示例 |
 | `../AGENTS.md` | 第 4.10 节与文档地图指向本文 |
 
 ---
@@ -426,7 +426,7 @@ PE 子系统 patch + 运行期 attach/alloc + `keelRun` 默认控制台。
 `console = false` 时 `observeRecords` 仍能拿到完整日志。**已落地。**
 
 **P4 文档与示例**
-`AGENTS.md` 定稿约定（`log.archive`、`console`、订阅规则），`keel-plugin-hello` 示例可运行。**已落地。**
+`AGENTS.md` 定稿约定（`log.archive`、`console`、订阅规则），`keel-example-hello` 示例可运行。**已落地。**
 
 ---
 

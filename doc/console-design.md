@@ -21,7 +21,7 @@
 | 标题 | `TITLE` 帧 + 插件运行期单例保存 | 默认 `Keel Console`；被其他插件改过之后关窗 / 重开 / 插件重载都保留，见 §7.6 |
 | 窗口输入 | 逐行转发给 Host 的 stdin 接收器 | helper 行模式收整行 → `IN` 帧 → 插件 `ctx.host.post(CONSOLE_INPUT)` → 与真实 stdin 同一条环形缓冲，由 Host 原有命令分发执行（§7.4） |
 | helper 图标与版本资源 | RC 里写 `Keel Console` + keel 程序图标 | 资源管理器 / 任务栏看到的是 helper 自己的 PE 资源，与运行期标题互不影响 |
-| 代码位置 | `keel/keel-plugin-console/` | 与 `keel-plugin-hello` 同级；Messenger 的框架改动与插件必须一起验证 |
+| 代码位置 | `keel/keel-plugin-console/` | 与 `keel-example-hello` 同级；Messenger 的框架改动与插件必须一起验证 |
 
 ---
 
@@ -446,7 +446,7 @@ gradlew -p keel-abi build
 
 # 2. API（改了公共面，按 AGENTS 必须连带编消费方）
 gradlew -p keel-api build
-gradlew -p keel-plugin-hello build
+gradlew -p keel-example-hello build
 
 # 3. Host（Messenger 路由）
 gradlew -p keel-host linkDebugExecutableMingwX64

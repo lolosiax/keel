@@ -134,7 +134,7 @@ open class KeelPluginExtension(private val project: Project) {
         runPlugins += coordinate
     }
 
-    /** 追加一个本地 `.keel` 产物，例如 `../keel-plugin-dog/build/keel/mingwX64/keel-plugin-dog.keel`。 */
+    /** 追加一个本地 `.keel` 产物，例如 `../keel-example-dog/build/keel/mingwX64/keel-example-dog.keel`。 */
     fun runPluginFile(path: String) {
         runPluginFiles += path
     }

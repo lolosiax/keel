@@ -22,7 +22,7 @@ keel {
         // 联调本仓库的 Host 源码：直接用本地 debug Host，并带上它的位置表
         localHost()
         // animal 是另一个独立构建：先构建它，把产物塞进同一个运行目录
-        runPluginFile("../keel-plugin-animal/build/keel/keel-plugin-animal.keel")
+        runPluginFile("../keel-example-animal/build/keel/keel-example-animal.keel")
     }
 }
 
@@ -30,7 +30,7 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             // Animal / Callable / AnimalPlugin 的镜像由声明方的 api 工件提供
-            api("moe.lolosia.keel:keel-plugin-animal-api:${libs.versions.keel.get()}")
+            api("moe.lolosia.keel:keel-example-animal-api:${libs.versions.keel.get()}")
         }
     }
 }
