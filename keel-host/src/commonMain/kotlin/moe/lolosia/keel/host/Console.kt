@@ -9,6 +9,15 @@ package moe.lolosia.keel.host
 internal expect fun consoleAvailable(): Boolean
 
 /**
+ * stdout 是否是交互式终端。
+ *
+ * 管道 / 重定向到文件时返回 false：此时 [consoleAvailable] 仍为 true（日志照写），
+ * 但不能往输出里掺 `> ` 提示符。提示符只看 stdin 是否终端是不够的——
+ * 常见场景就是「在终端里跑，但把 stdout 转存到日志文件」。
+ */
+internal expect fun consoleOutTerminal(): Boolean
+
+/**
  * 启动前准备控制台。
  *
  * `--no-console` 优先；`--console` 或 `KEEL_CONSOLE=1` 时附着到父进程控制台，

@@ -5,7 +5,7 @@ import platform.posix.getenv
 import platform.windows.*
 
 /** `STD_OUTPUT_HANDLE` 在 mingw 头文件里不一定导出，自己按 Win32 约定写。 */
-private const val KEEL_STD_OUTPUT_HANDLE = 0xFFFFFFF5u
+internal const val KEEL_STD_OUTPUT_HANDLE = 0xFFFFFFF5u
 
 private const val KEEL_ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004u
 

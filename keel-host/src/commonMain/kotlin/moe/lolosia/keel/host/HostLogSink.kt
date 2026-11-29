@@ -106,14 +106,12 @@ object HostLogSink : LogSink {
         )
 
         if (useConsole) {
-            consoleOutBegin()
-            println(
+            consoleOutLine(
                 LogRecordFormat.render(
                     record,
                     if (useColor) LogTextFormat.ANSI else LogTextFormat.PLAIN,
                 )
             )
-            consoleOutEnd()
         }
 
         // 文件里始终是纯文本；着色版只用于控制台

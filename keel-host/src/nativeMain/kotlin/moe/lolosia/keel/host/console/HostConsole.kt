@@ -8,6 +8,7 @@ import moe.lolosia.keel.abi.c.*
 import moe.lolosia.keel.api.Log
 import moe.lolosia.keel.api.command.*
 import moe.lolosia.keel.api.error.*
+import moe.lolosia.keel.host.consoleOutTerminal
 import moe.lolosia.keel.host.plugin.HostPlugins
 import moe.lolosia.keel.host.plugin.HostPump
 
@@ -44,8 +45,9 @@ internal object HostConsole {
         }
         val interactive = keel_console_start() != 0
         Log.info("控制台已就绪，输入help或?查看可用命令", tag = "Console")
-        // 先打日志再画提示符，避免第一行日志把提示符顶掉
-        if (interactive) ConsolePrompt.enable()
+        // 先打日志再画提示符，避免第一行日志把提示符顶掉；
+        // stdout 不是终端（重定向到文件 / 管道）时不能把 `> ` 掺进输出。
+        if (interactive && consoleOutTerminal()) ConsolePrompt.enable()
     }
 
     fun requestStop() {

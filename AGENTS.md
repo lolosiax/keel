@@ -685,7 +685,7 @@ keel-host/src/commonMain/…/host/                      LogArchive（expect）/ 
 keel-host/src/nativeMain/…/host/                      LogArchive.native / LogHub / LogLocalSubscriptions.native
 keel-host/src/commonMain/…/host/Banner.kt             启动横幅
 keel-host/src/commonMain/…/host/AnsiSupport.kt        ANSI 检测（expect）+ mingw/linux actual
-keel-host/src/commonMain/…/host/ConsoleOut.kt         日志行前后的控制台钩子（expect），native 侧接 ConsolePrompt
+keel-host/src/commonMain/…/host/ConsoleOut.kt         日志整行输出钩子（expect），native 侧接 ConsolePrompt（带锁，原子写一行）
 keel-host/src/nativeMain/…/host/                      Inspect / Plugins（CLI 实现）
 keel-host/src/nativeMain/…/host/classpath/HostClasspath.kt
 keel-host/src/nativeMain/…/host/console/              HostConsole / ConsolePrompt / ConsoleCommand / HelpCommand / StopCommand / PluginsCommand

@@ -1,13 +1,12 @@
 package moe.lolosia.keel.host
 
 /**
- * 日志行输出前后的控制台钩子。
+ * 把一整行日志（不带换行）原子地写到控制台。
  *
- * 交互式控制台常驻一条 `> ` 提示符：日志行前要把光标退回行首覆盖提示符，
- * 日志行后再补回来，否则用户看不出「这里可以继续输入」。
+ * 日志会从 Ktor、事件泵等多个线程并发产生。交互式控制台常驻一条 `> ` 提示符：
+ * 覆盖提示符、写正文与换行、补回提示符必须作为一次不可分割的输出，
+ * 否则两个线程的正文 / 换行会交错成一行，提示符也会残留成行首的 `> `。
  *
- * 非交互模式（`--once` / 管道 / 重定向）下两个钩子都是空实现。
+ * 非交互模式（`--once` / 管道 / 重定向）下只写正文与换行，不掺提示符。
  */
-internal expect fun consoleOutBegin()
-
-internal expect fun consoleOutEnd()
+internal expect fun consoleOutLine(line: String)
