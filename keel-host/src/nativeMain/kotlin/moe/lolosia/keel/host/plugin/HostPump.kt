@@ -38,6 +38,7 @@ import moe.lolosia.keel.host.shared.HostShared
 import moe.lolosia.keel.host.shared.HostSharedStreams
 import moe.lolosia.keel.host.sse.HostSse
 import moe.lolosia.keel.host.storage.HostStorage
+import moe.lolosia.keel.host.ws.HostWebSockets
 
 /** 插件间调用的 Host 侧兜底超时；调用方自己的 3s 超时通常先到。 */
 private const val SERVICE_TIMEOUT_MS = 5000L
@@ -1056,6 +1057,12 @@ internal object HostPump {
                 val request = decodePayload(HttpBodyRequest.serializer(), payload, "请求体分块")
                 val chunk = HostRequestBodies.read(source, request.streamId)
                 HttpBodyWire.encode(chunk.bytes, chunk.eof, chunk.pending)
+            }
+
+            HostSubjects.WS_SEND -> {
+                val request = decodePayload(WsSendRequest.serializer(), payload, "WebSocket 发送")
+                HostWebSockets.send(request)
+                ByteArray(0)
             }
 
             HostSubjects.RESOURCE_REGISTER -> {

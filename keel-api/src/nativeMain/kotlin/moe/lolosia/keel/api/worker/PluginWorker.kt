@@ -132,6 +132,7 @@ object PluginWorker {
 
         return try {
             PluginRoutes.reset()
+            PluginWebSockets.reset()
             PublicApiObjects.reset()
             PublicApiBridge.install(PublicApiObjects)
             val instance = factory()
@@ -194,6 +195,7 @@ object PluginWorker {
         PluginCapabilities.databaseDialect = null
         PluginCapabilities.databaseFeatures = emptyList()
         PluginRoutes.reset()
+        PluginWebSockets.reset()
         PluginResources.reset()
         PublicApiObjects.reset()
         CallRegistry.reset()
@@ -295,6 +297,9 @@ private fun dispatchEventBody(e: KeelEvent) {
                 PluginWorker.refreshInjections()
                 if (e.correlation != 0uL) replyComplete(e, KEEL_OK.toInt())
             }
+            HostSubjects.WS_OPEN.toULong() -> PluginWebSockets.open(payloadOf(e))
+            HostSubjects.WS_FRAME.toULong() -> PluginWebSockets.frame(payloadOf(e))
+            HostSubjects.WS_CLOSE.toULong() -> PluginWebSockets.close(payloadOf(e))
             else -> warnOnce(kind)
         }
 
@@ -645,7 +650,7 @@ private fun handleAuthz(event: KeelEvent) {
 }
 
 /** 读取事件载荷；无载荷时返回空数组，调用方统一按 CBOR 解码。 */
-private fun payloadOf(event: KeelEvent): ByteArray =
+internal fun payloadOf(event: KeelEvent): ByteArray =
     if (event.payload_size > 0u) {
         event.payload?.reinterpret<ByteVar>()?.readBytes(event.payload_size.toInt()) ?: ByteArray(0)
     } else {

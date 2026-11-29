@@ -24,11 +24,18 @@ internal object PluginRoutes : Routes {
         val handler: suspend (Context) -> HttpResponse,
     )
 
+    private class WsEntry(
+        val descriptor: RouteDescriptor,
+        val handler: suspend (WebSocketContext) -> Unit,
+    )
+
     private val entries = mutableListOf<Entry>()
+    private val wsEntries = mutableListOf<WsEntry>()
     private var permissions: List<PermissionNode> = emptyList()
 
     fun reset() {
         entries.clear()
+        wsEntries.clear()
         permissions = emptyList()
     }
 
@@ -36,14 +43,38 @@ internal object PluginRoutes : Routes {
         descriptor: RouteDescriptor,
         handler: suspend (Context) -> HttpResponse,
     ) {
-        if (!PluginThreads.isWorker()) {
-            throw WrongThreadException(
-                "ctx.routes.register",
-                "路由只能在 Worker 线程注册；在协程里请用 ctx.onWorker { ctx.routes.register(...) }",
-            )
-        }
+        requireWorker("ctx.routes.register")
         entries.removeAll { it.descriptor.routeId == descriptor.routeId }
         entries += Entry(descriptor, handler)
+    }
+
+    override fun registerWebSocket(
+        path: String,
+        permissions: List<String>,
+        handler: suspend (WebSocketContext) -> Unit,
+    ) {
+        requireWorker("ctx.routes.registerWebSocket")
+        val routeId = "ws:$path"
+        wsEntries.removeAll { it.descriptor.routeId == routeId }
+        wsEntries += WsEntry(
+            descriptor = RouteDescriptor(
+                method = "GET",
+                path = path,
+                routeId = routeId,
+                permissions = permissions,
+                websocket = true,
+            ),
+            handler = handler,
+        )
+    }
+
+    private fun requireWorker(site: String) {
+        if (!PluginThreads.isWorker()) {
+            throw WrongThreadException(
+                site,
+                "路由只能在 Worker 线程注册；在协程里请用 ctx.onWorker { $site(...) }",
+            )
+        }
     }
 
     /** 并入 KSP 生成的路由；必须在 [publish] 之前调用。 */
@@ -56,7 +87,7 @@ internal object PluginRoutes : Routes {
     fun publish() {
         val inbox = PluginWorker.hostInbox ?: return
         val registration = RouteRegistration(
-            routes = entries.map { it.descriptor },
+            routes = entries.map { it.descriptor } + wsEntries.map { it.descriptor },
             permissions = permissions,
         )
         val json = Json.encodeToString(registration)
@@ -94,6 +125,10 @@ internal object PluginRoutes : Routes {
             Debug.exitBridge(bridge)
         }
     }
+
+    /** 查找 WebSocket handler；会话由 Worker 在握手完成后启动。 */
+    fun webSocketHandler(routeId: String): (suspend (WebSocketContext) -> Unit)? =
+        wsEntries.firstOrNull { it.descriptor.routeId == routeId }?.handler
 
     /** 把插件响应压成跨 ABI 的一次性响应；流式响应登记后只回 streamId。 */
     fun toWire(response: HttpResponse): HttpRouteResponse {

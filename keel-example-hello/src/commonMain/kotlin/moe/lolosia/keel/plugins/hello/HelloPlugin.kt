@@ -52,9 +52,20 @@ class HelloPlugin : Plugin {
                 ),
             )
         }
+        // WebSocket 回显：验证握手、双向帧与关闭流程
+        context.routes.registerWebSocket("/ws/echo") { ws ->
+            Log.info("WebSocket 会话打开：${ws.pathParameters()}")
+            while (true) {
+                val frame = ws.receive() ?: break
+                when (frame.type) {
+                    WebSocketFrameType.TEXT -> ws.sendText(frame.text)
+                    WebSocketFrameType.BINARY -> ws.sendBinary(frame.data)
+                }
+            }
+            Log.info("WebSocket 会话结束")
+        }
         // 编程式资源挂载：运行时生成的内容也能走 Host 统一的资源出口
-        context.resources.mount(
-            path = "dynamic",
+        context.resources.mount(            path = "dynamic",
             resolver = ResourceResolver { name ->
                 when (name) {
                     "hello.txt" -> ByteArrayResource(

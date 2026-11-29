@@ -19,7 +19,7 @@ import moe.lolosia.keel.api.web.*
  * `webRequest()` 走同一条路径；[destroy] 会级联销毁所有挂载组件。
  */
 @PublicApiProvider(Context::class, WebContext::class)
-internal class RequestContextImpl(
+internal open class RequestContextImpl(
     override val plugin: PluginContext,
     request: HttpRequest,
     pathParameters: Map<String, String>,

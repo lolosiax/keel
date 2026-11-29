@@ -124,6 +124,18 @@ object HostSubjects {
     /** 请求：读取流式请求体的下一块；载荷见 [HttpBodyRequest]，应答见 [HttpBodyReply]。 */
     const val HTTP_BODY: Long = 0x101AL
 
+    /** 控制：WebSocket 会话建立（Host → 插件）；载荷见 [WsOpenRequest]。 */
+    const val WS_OPEN: Long = 0x1022L
+
+    /** 控制：WebSocket 入站帧（Host → 插件）；载荷见 [WsFrameRequest]。 */
+    const val WS_FRAME: Long = 0x1023L
+
+    /** 控制：WebSocket 会话关闭（Host → 插件）；载荷见 [WsCloseRequest]。 */
+    const val WS_CLOSE: Long = 0x1024L
+
+    /** 请求：发送 WebSocket 帧或关闭会话；载荷见 [WsSendRequest]，应答为空。 */
+    const val WS_SEND: Long = 0x1025L
+
     /**
      * 通知：上报本插件的资源挂载表；载荷见
      * `moe.lolosia.keel.api.res.ResourceRegistration`。

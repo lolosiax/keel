@@ -10,6 +10,8 @@ internal class RouteMatch(
     val routeId: String,
     val pathParameters: Map<String, String>,
     val permissions: List<String>,
+    /** 是否是 WebSocket 路由；只有升级请求会命中。 */
+    val websocket: Boolean = false,
 )
 
 /**
@@ -58,13 +60,16 @@ internal object HostRoutes {
      *
      * 无通配的精确路由区分末尾 `/`：`/hello` 与 `/hello/` 分别命中不同目标，
      * 这样插件可以把 SPA 挂到 `/hello/` 而不被同名的 `/hello` 路由吞掉。
+     *
+     * [websocket] 区分升级请求与普通 HTTP：两类路由互不命中。
      */
-    fun match(method: String, path: String): RouteMatch? {
+    fun match(method: String, path: String, websocket: Boolean = false): RouteMatch? {
         val snapshot = entries
         val parts = path.trim('/').split('/').filter { it.isNotEmpty() }
         val pathTrailing = path.length > 1 && path.endsWith('/')
 
         snapshot.forEach entryLoop@ { entry ->
+            if (entry.descriptor.websocket != websocket) return@entryLoop
             if (!entry.descriptor.method.equals(method, ignoreCase = true)) return@entryLoop
 
             val pattern = entry.descriptor.path.trim('/').split('/').filter { it.isNotEmpty() }
@@ -90,6 +95,7 @@ internal object HostRoutes {
                         routeId = entry.descriptor.routeId,
                         pathParameters = params,
                         permissions = entry.descriptor.permissions,
+                        websocket = entry.descriptor.websocket,
                     )
                 }
 
@@ -107,6 +113,7 @@ internal object HostRoutes {
                 routeId = entry.descriptor.routeId,
                 pathParameters = params,
                 permissions = entry.descriptor.permissions,
+                websocket = entry.descriptor.websocket,
             )
         }
         return null

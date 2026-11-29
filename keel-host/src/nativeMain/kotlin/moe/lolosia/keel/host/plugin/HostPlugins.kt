@@ -18,6 +18,7 @@ import moe.lolosia.keel.host.route.HostPermissionCatalog
 import moe.lolosia.keel.host.route.HostRoutes
 import moe.lolosia.keel.host.shared.HostShared
 import moe.lolosia.keel.host.storage.HostStorage
+import moe.lolosia.keel.host.ws.HostWebSockets
 
 /**
  * Host 侧已安装插件的注册表。
@@ -385,6 +386,7 @@ internal object HostPlugins {
         started.remove(entry)
         PluginResources.endLoad(entry.pluginId)
         HostRoutes.remove(entry.pluginId)
+        HostWebSockets.closeAll(entry.pluginId)
         HostPermissionCatalog.remove(entry.pluginId)
         HostShared.removePlugin(entry.pluginId)
         HostSites.removePlugin(entry.pluginId)

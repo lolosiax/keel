@@ -11,6 +11,7 @@ import io.ktor.server.request.*
 import io.ktor.server.plugins.cors.routing.CORS
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
+import io.ktor.server.websocket.WebSockets
 import io.ktor.utils.io.*
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runBlocking
@@ -49,6 +50,7 @@ import moe.lolosia.keel.host.route.HostRoutes
 import moe.lolosia.keel.host.route.RouteMatch
 import moe.lolosia.keel.host.sse.HostSse
 import moe.lolosia.keel.host.sse.HostSseContent
+import moe.lolosia.keel.host.ws.HostWebSockets
 
 /**
  * Host 独占的 HTTP 入口。
@@ -134,6 +136,12 @@ internal object HostHttp {
                 exposeHeader(HttpHeaders.LastModified)
                 allowNonSimpleContentTypes = true
                 anyHost()
+            }
+
+            // WebSocket 握手与帧编解码；业务帧仍由插件处理，Host 只做转发
+            install(WebSockets) {
+                // 单帧上限：限制一次内存分配；更大的消息应在应用层分片
+                maxFrameSize = 16L * 1024 * 1024
             }
 
             // 入站 / 出站日志：模块列固定 HTTP IN / HTTP OUT [status]，来源列是客户端地址
@@ -389,7 +397,9 @@ internal object HostHttp {
 
         // `/res/` 是资源保留命名空间：插件路由（包括根级通配）不得吞掉它
         val reservedResourcePath = path == "/res" || path.startsWith("/res/")
-        val match = if (reservedResourcePath) null else HostRoutes.match(method, path)
+        // 升级请求只匹配 WebSocket 路由，普通请求反之；两类路由互不串味
+        val upgrade = isWebSocketUpgrade(call)
+        val match = if (reservedResourcePath) null else HostRoutes.match(method, path, websocket = upgrade)
         if (match != null) {
             handleRoute(call, match)
             return
@@ -405,6 +415,11 @@ internal object HostHttp {
         }
         HostHttpSupport.respondLoggedText(call, "not found", HttpStatusCode.NotFound)
     }
+
+    /** 是否是 WebSocket 升级请求；只有 GET 且带 `Upgrade: websocket` 才算。 */
+    private fun isWebSocketUpgrade(call: ApplicationCall): Boolean =
+        call.request.httpMethod == HttpMethod.Get &&
+            call.request.headers[HttpHeaders.Upgrade]?.equals("websocket", ignoreCase = true) == true
 
     private suspend fun handleRoute(call: ApplicationCall, match: RouteMatch) {
         // 这一层是 suspend，影子栈看不到；用调用点标注一帧，调试器才能把「谁在等插件」拼全
@@ -491,6 +506,12 @@ internal object HostHttp {
                 HostHttpSupport.respondFailure(call, HttpStatusCode.Forbidden, "没有权限访问该资源")
                 return
             }
+        }
+
+        // WebSocket：鉴权与普通路由一致，握手后会话交给 HostWebSockets 双向转发
+        if (match.websocket) {
+            HostWebSockets.handle(call, match, request, user)
+            return
         }
 
         // release 构建（K/N 2.4.20）里，协程恢复后再去取 `Json` 伴生对象会得到 null

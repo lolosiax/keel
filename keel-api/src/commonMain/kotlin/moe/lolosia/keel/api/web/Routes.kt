@@ -17,4 +17,16 @@ interface Routes {
         descriptor: RouteDescriptor,
         handler: suspend (Context) -> HttpResponse,
     )
+
+    /**
+     * 注册一条 WebSocket 路由。
+     *
+     * 只有升级请求会命中；握手成功后 [handler] 在插件协程上执行，返回即关闭会话。
+     * 同一路径重复注册会覆盖上一条。
+     */
+    fun registerWebSocket(
+        path: String,
+        permissions: List<String> = emptyList(),
+        handler: suspend (WebSocketContext) -> Unit,
+    )
 }

@@ -120,6 +120,8 @@ kotlin {
             implementation(libs.ktor.server.cio)
             // 前端 / CDN 与 API 不同源，预检需要 CORS
             implementation(libs.ktor.server.cors)
+            // WebSocket 握手与帧编解码由 Ktor 负责，业务帧经事件泵转给插件
+            implementation(libs.ktor.server.websockets)
             // YAML 只在 Host 侧解析；写回用原文本编辑，插件不依赖 KAML
             implementation(libs.kaml)
         }
