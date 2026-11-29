@@ -26,8 +26,10 @@ publishing {
 // 目标 / sharedLib / keel-api 依赖 / opt-in / 数据库门面（requires: database）由插件自动补齐
 keel {
     plugin {
-        // 当前开发机先打 mingwX64；Linux 目标在对应平台或 CI 上打
+        // 默认三目标一起出包：Linux 部署（RK3566 / x64）直接用同一个 .keel
         target("mingwX64")
+        target("linuxX64")
+        target("linuxArm64")
         // 联调本仓库 Host 源码：本地 debug Host + 同一次构建的位置表
         localHost()
     }
@@ -50,4 +52,13 @@ kotlin {
             implementation(libs.ktor.client.curl)
         }
     }
+    // Ktor 的 curl cinterop klib 内置了未按 -fPIC 编译的静态 libcurl / nghttp2 / OpenSSL。
+    // 链接 Linux 共享库时，链接器不允许对可被抢占的符号做 PC32 重定位；`-Bsymbolic`
+    // 把这些引用绑定到库内定义，即可产出 .so（插件只通过 C ABI 导出入口，不受影响）。
+    targets.withType<org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget>()
+        .matching { it.name.startsWith("linux") }
+        .configureEach {
+            binaries.withType<org.jetbrains.kotlin.gradle.plugin.mpp.SharedLibrary>()
+                .configureEach { linkerOpts("-Bsymbolic") }
+        }
 }

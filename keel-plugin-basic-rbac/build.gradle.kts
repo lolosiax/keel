@@ -28,8 +28,10 @@ publishing {
 // 目标 / sharedLib / keel-api 依赖 / opt-in / 数据库门面（requires: database）由插件自动补齐
 keel {
     plugin {
-        // 与其它插件一致：开发机先打 mingwX64，Linux 目标由对应平台 / CI 打
+        // 与其它插件一致：默认三目标一起出包，Linux 部署直接用同一个 .keel
         target("mingwX64")
+        target("linuxX64")
+        target("linuxArm64")
         // 联调本仓库 Host 源码：本地 debug Host + 同一次构建的位置表
         localHost()
         // 开发时可用 sqlite 直接跑迁移与 ORM：KEEL_DB_URL=sqlite://keel-rbac.db

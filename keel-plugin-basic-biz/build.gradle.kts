@@ -30,8 +30,11 @@ publishing {
 // 目标 / sharedLib / keel-api 依赖 / opt-in 由 moe.lolosia.keel.plugin 自动补齐
 keel {
     plugin {
-        // 当前开发机先只打 mingwX64；Linux 目标在对应平台或 CI 上打
+        // 默认三目标一起出包：Linux 部署（RK3566 / x64）直接用同一个 .keel，
+        // 无需再显式 `-Pkeel.targets=linuxArm64,linuxX64` 重打包
         target("mingwX64")
+        target("linuxX64")
+        target("linuxArm64")
         // 联调本仓库的 Host 源码：直接用本地 debug Host，并带上它的位置表
         localHost()
         // 开发时可用 sqlite 直接跑迁移与 ORM：KEEL_DB_URL=sqlite://keel-basic-biz.db
