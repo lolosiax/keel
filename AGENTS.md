@@ -43,6 +43,7 @@
 | `keel-abi/` | `keel-abi` | 跨运行时 ABI 的 C 实现与每目标静态库（`nativeCpp/keel_abi.h` 是唯一布局来源） | 是 |
 | `keel-classpath/` | `keel-classpath` | 独立资源 Classpath 库（zip / 目录 / 前缀视图），不依赖 keel-api | 是 |
 | `keel-classpath-full/` | `keel-classpath-full` | Host 注册表、`ClasspathRef`、generation 失效、跨模块代理 | 是 |
+| `keel-image/` | `keel-image` | 独立图像库：PNG / JPEG 解码、probe、尺寸上限、缩放 / 缩略图；codec 静态链进 klib，不依赖 keel-api | 是 |
 | `keel-api/` | `keel-api` | 插件契约：生命周期、上下文、消息、调度（`moe.lolosia.keel.api`） | 是 |
 | `keel-database-api/` | `keel-database-api` | 数据库能力 ABI + 插件侧 Kotlin 门面（不含驱动、不含加载器） | 是 |
 | `keel-orm/` | `keel-orm` | ORM 运行时：`@Table` / `EntityMeta` / `SqlDialect` / 查询 DSL / CRUD / 分页 | 是 |
@@ -191,6 +192,7 @@ gradlew -p keel-thirdparty publishTpSqliteMingwX64PublicationToMavenLocal "-Pkee
 | `keel-host` | 主进程库（launcher 静态链接） |
 | `keel-launcher` | 单文件可执行产物 |
 | `keel-classpath` | 独立资源 Classpath 库 |
+| `keel-image` | 独立图像库（PNG / JPEG 解码、缩放、缩略图） |
 | `keel-classpath-full` | Host 注册表 / `ClasspathRef` / 跨模块代理 |
 | `keel-abi` | C ABI 静态库 + 头文件工件 |
 | `keel-database-api` | 数据库能力包 ABI + 插件侧 Kotlin 门面（数据插件的唯一查库依赖，不含驱动） |
@@ -490,7 +492,7 @@ keel.password=<password>
 - 自建 Maven 通常是内网 HTTP 或自签 HTTPS，仓库配置需 `isAllowInsecureProtocol = true`（各 `keel-*-gradle-plugin` / `keel-router-ksp` / `keel-plugin-ksp` 的 `build.gradle.kts` 与各构建的 `settings.gradle.kts` 已处理）。
 - **凭据、内网地址、口令一律不入库**，包括本文档与 `doc/`；用占位符。
 - 构建期工具各自在自己的 `build.gradle.kts` 里配置发布仓库，没有统一入口；功能插件用 `moe.lolosia.keel.publish` 插件，不要在业务构建里手写 `publishing {}`。
-- 发布顺序：`keel-gradle-common` → `keel-*-gradle-plugin` / `keel-router-ksp` / `keel-plugin-ksp` / `keel-orm-ksp` → `keel-abi` → `keel-classpath` → `keel-api` → `keel-database-api` → `keel-orm` → `keel-classpath-full` → `keel-host` → `keel-plugin-*` → `keel-launcher`；`keel-thirdparty`（sqlite 等原生库）必须先于 `keel-database-*` 驱动发布。改了 `keel-api` 必须确认消费方重新编译。
+- 发布顺序：`keel-gradle-common` → `keel-*-gradle-plugin` / `keel-router-ksp` / `keel-plugin-ksp` / `keel-orm-ksp` → `keel-abi` → `keel-classpath` / `keel-image` → `keel-api` → `keel-database-api` → `keel-orm` → `keel-classpath-full` → `keel-host` → `keel-plugin-*` → `keel-launcher`；`keel-thirdparty`（sqlite 等原生库）必须先于 `keel-database-*` 驱动发布。改了 `keel-api` 必须确认消费方重新编译。
 
 ## 8. Monorepo 与 Sparse Checkout
 
@@ -573,6 +575,13 @@ keel-classpath-full/src/commonMain/…/classpath/full/
   ClasspathRef / ClasspathRegistry / CompositeClasspath / GuardedClasspath / RegistryClasspath
   ClasspathTransport / RemoteClasspath / HostClasspathTransport / PluginClasspathEntry
 keel-classpath-full/src/nativeMain/…/classpath/full/DefaultClasspathRegistry.kt
+keel-image/src/commonMain/kotlin/moe/lolosia/keel/image/
+  ImageTypes.kt                       ImageData / ImageInfo / ExifInfo / DecodeLimits / 异常
+  ImageCodec.kt                       probe / decode / decodeScaled + 格式探测与上限校验
+  ImageOps.kt                         resize / thumbnail
+  NativeImage.kt                      expect 声明（common 侧不引用 cinterop 类型）
+keel-image/src/nativeInteropMain/kotlin/moe/lolosia/keel/image/NativeImage.kt
+  PNG 简化接口 / TurboJPEG 绑定（actual，三个 native 目标共享）
 keel-database-api/src/nativeMain/…/database/        KeelDatabase / Row / QueryResult / DbValue / currentDatabase()
 keel-database-api/src/nativeMain/…/database/ContextDatabase.kt   Context.database / transaction / execute / query(sql) / requireDatabase
 keel-orm/src/nativeMain/…/orm/

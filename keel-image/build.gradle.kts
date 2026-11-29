@@ -1,0 +1,42 @@
+import moe.lolosia.keel.gradle.common.*
+
+// keel-image：纯图像处理库（不依赖 keel-api）。
+//
+// codec 通过 cinterop 把 png / jpeg 的静态库嵌入 klib，消费方只加一行依赖。
+// P1 只接 png 与 jpeg；webp / gif 在 P2 补。
+plugins {
+    alias(libs.plugins.kotlin.multiplatform)
+    id("moe.lolosia.keel.thirdparty")
+    `maven-publish`
+}
+
+group = "moe.lolosia.keel"
+version = libs.versions.keel.get()
+
+apply(from = "../gradle/publishing.gradle.kts")
+
+kotlin {
+    mingwX64()
+    linuxX64()
+    linuxArm64()
+
+    sourceSets {
+        all {
+            languageSettings.optIn("kotlinx.cinterop.ExperimentalForeignApi")
+        }
+        // cinterop 的结构体在 commonMain 的契约里会被降级成不透明类型，
+        // 因此 native 侧实现放在目标源集；同一份 actual 通过 srcDir 被三个目标共享。
+        val nativeInteropDir = "src/nativeInteropMain/kotlin"
+        getByName("mingwX64Main").kotlin.srcDir(nativeInteropDir)
+        getByName("linuxX64Main").kotlin.srcDir(nativeInteropDir)
+        getByName("linuxArm64Main").kotlin.srcDir(nativeInteropDir)
+    }
+}
+
+keel {
+    thirdparty {
+        // 版本来自 keel-thirdparty/manifest.json 的 `version-keel.revision`
+        library("png") { version = "1.6.44-keel.1" }
+        library("jpeg") { version = "3.1.0-keel.1" }
+    }
+}

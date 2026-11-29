@@ -34,6 +34,7 @@ val publishableBuilds = listOf(
     "keel-plugin-ksp",
     "keel-orm-ksp",
     "keel-classpath",
+    "keel-image",
     "keel-abi",
     "keel-classpath-full",
     "keel-api",

@@ -537,6 +537,8 @@ resource.open(offset = 0, length = 256L * 1024).collect { chunk ->
 ## 6. 构建、发布与许可
 
 - `keel-image` 发布 klib（含各目标 `.a`）与 `THIRD-PARTY-NOTICES.md`；
+  仓库内开发时 png / jpeg 工件从 `mavenLocal` 解析，首次需要执行一次
+  `gradlew -p keel-thirdparty publishAll`；独立消费用 Maven 上的 klib；
 - `keel-plugin-image` 发布 `.keel`，内含本插件 dylib 与 codec（codec 已静态并入 dylib）；
 - `keel-plugin-image-api` 发布生成的 api klib；
 - 消费方：
@@ -601,6 +603,19 @@ resource.open(offset = 0, length = 256L * 1024).collect { chunk ->
 4. **P4 业务接入**：basic-biz 头像改用 `ctx.imageService`；可选 `/res/` 直出；
 5. **P5 后续**：动画帧、ICC、更多格式、capability 形态（仅在确有共享 codec 需求时）。
 
+> **P1 实现状态（2026-11-29）**
+>
+> - 已实现：`probe` / `decode` / `decodeScaled`（JPEG 走 TurboJPEG DCT scaling）、
+>   `ImageOps.resize` / `thumbnail`、`maxPixels` / `maxDimension` 上限；
+> - PNG 走 libpng 简化接口（`png_image`），调色板 / 16-bit / 灰度统一转 RGBA8；
+> - **PNG 的 `decodeScaled` 仍是完整解码后缩小**，源像素超过 `maxPixels` 时会拒绝，
+>   逐行降采样待 P2 评估；
+> - encode / EXIF / WebP / GIF 未实现（P2）；
+> - `THIRD-PARTY-NOTICES.md` / SBOM 已能由 `keelThirdpartyNotices` 生成，
+>   但尚未作为 artifact 附到 klib 发布物；
+> - 已在 `mingwX64` 冒烟（1x1 / alpha PNG、JPEG、4000×3000 大图 scaled decode、
+>   超限拒绝、garbage 拒绝），三个目标均可编译。
+
 ---
 
 ## 9. 开放问题
@@ -616,6 +631,8 @@ resource.open(offset = 0, length = 256L * 1024).collect { chunk ->
 8. 跨插件图片操作的超时：链路已改为心跳 + RST、业务 `withTimeout`，
    大图 `encode` / `resize` 走 Job + 进度 Flow，
    见 [public-api-design.md](public-api-design.md) §8.5。
+9. PNG 的 `decodeScaled`：当前必须先完整解码；108MP PNG 只能靠 `probe` 通过。
+   是否改用 libpng 低层逐行读取（需要处理 setjmp/longjmp 的跨语言安全），P2 再定。
 
 ---
 
