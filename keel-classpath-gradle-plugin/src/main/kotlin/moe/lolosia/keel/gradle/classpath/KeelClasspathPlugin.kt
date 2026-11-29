@@ -117,10 +117,33 @@ class KeelClasspathPlugin : Plugin<Project> {
             task.from(extension.resources.map { project.file(it) }, Action<CopySpec> { it.into("") })
         }
 
+        // 依赖 klib / jar 里随库发布的 default/resources：解出来作为最后一层并入，
+        // 项目自身与工程依赖的源码资源优先（Zip 的 DuplicatesStrategy.EXCLUDE）。
+        val klibResources = project.configurations.findByName("${target.name}CompileKlibraries")
+            ?.let { klibs ->
+                project.tasks.register(
+                    "keelKlibResources$suffix",
+                    KeelKlibResourceExtractTask::class.java,
+                ) { task ->
+                    task.group = "keel"
+                    task.description = "解开 ${target.name} 依赖 klib 里的 default/resources"
+                    task.archives.from(klibs)
+                    task.outputDirectory.set(
+                        project.layout.buildDirectory.dir("generated/keel/klib-resources/${target.name}")
+                    )
+                }
+            }
+
         project.gradle.projectsEvaluated {
             dependencyClasspathResources(project, target.name).forEach { resource ->
                 zipTask.configure { task ->
                     task.from(resource, Action<CopySpec> { it.into("") })
+                }
+            }
+            klibResources?.let { extract ->
+                zipTask.configure { task ->
+                    task.dependsOn(extract)
+                    task.from(extract.flatMap { it.outputDirectory }, Action<CopySpec> { it.into("") })
                 }
             }
         }

@@ -29,6 +29,8 @@
         <!-- Keel 自己的上下箭头：原生图标保持原生行为，这两个只做 impl 跳转 -->
         <codeInsight.lineMarkerProvider language="kotlin"
                                         implementationClass="moe.lolosia.keel.idea.nav.KeelNavigationLineMarkerProvider"/>
+        <!-- 按工程实际依赖的 keel-api 版本定位 plugin.json 的 JSON Schema -->
+        <projectService serviceImplementation="moe.lolosia.keel.idea.schema.KeelPluginSchemaCache"/>
     </extensions>
 
     <!-- plugin.json 绑定 keel-api 里的 JSON Schema：补全、悬浮文档、波浪线校验都交给 JSON 插件 -->

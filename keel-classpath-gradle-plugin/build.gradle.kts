@@ -26,6 +26,11 @@ gradlePlugin {
             id = "moe.lolosia.keel.classpath"
             implementationClass = "moe.lolosia.keel.gradle.classpath.KeelClasspathPlugin"
         }
+        // 让 klib / metadata jar 携带资源，随 Maven 工件跨项目传播
+        create("keelKlibResources") {
+            id = "moe.lolosia.keel.klib"
+            implementationClass = "moe.lolosia.keel.gradle.classpath.KeelKlibResourcesPlugin"
+        }
     }
 }
 

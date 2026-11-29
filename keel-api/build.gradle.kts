@@ -7,6 +7,8 @@ plugins {
     alias(libs.plugins.ksp)
     // 本模块自己也要被日志插件处理：`Log.site()` 在 keel-api 内部才有调用点
     id("moe.lolosia.keel.logger")
+    // plugin.json 的 JSON Schema 随 klib / metadata jar 发布，消费方按版本读取
+    id("moe.lolosia.keel.klib")
     `maven-publish`
 }
 
@@ -25,6 +27,11 @@ keel {
         // 类型展开实现要生成：keel-api 的模型（插件清单、日志记录等）在调试器里也要能展开
         debugValues = true
         exceptionTrace = false
+    }
+    // Schema 真源放在 commonMain 资源里；klib 是 zip，打包时写进 default/resources/，
+    // 这样 IDEA 插件能按工程实际依赖的 keel-api 版本读取，而不是用插件自带的旧副本。
+    klibResources {
+        resources("src/commonMain/resources")
     }
 }
 

@@ -1,6 +1,8 @@
 pluginManagement {
     // 日志改写插件同样要作用于本模块：`Log.site()` 在 keel-api 内部也要能拿到调用点
     includeBuild("../keel-logger-gradle-plugin")
+    // plugin.json 的 schema 随 klib 发布：需要 klib 资源注入插件
+    includeBuild("../keel-classpath-gradle-plugin")
     repositories {
         maven("https://maven.aliyun.com/repository/public/")
         maven("https://maven.aliyun.com/repository/gradle-plugin")

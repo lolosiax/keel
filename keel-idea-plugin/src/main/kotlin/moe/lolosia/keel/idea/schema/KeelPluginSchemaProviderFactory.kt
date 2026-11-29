@@ -19,14 +19,16 @@ import moe.lolosia.keel.idea.KeelPluginDiscovery
  * - 校验：类型错误标红，未知键标黄（additionalProperties = false）
  * - Ctrl+点击：由 JSON 插件的 GotoDeclarationHandler 跳到 schema 里的定义
  *
- * schema 的真源在 keel-api 的资源目录，构建时复制进本插件。
+ * schema 优先取自工程依赖的 keel-api（klib / metadata jar 里的
+ * `default/resources/keel/plugin.schema.json`），这样跟插件协议的版本一致；
+ * 只有依赖里找不到时才回落到本插件自带的副本。
  */
 class KeelPluginSchemaProviderFactory : JsonSchemaProviderFactory, DumbAware {
 
     override fun getProviders(project: Project): List<JsonSchemaFileProvider> =
-        if (project.isDisposed) emptyList() else listOf(KeelPluginSchemaProvider())
+        if (project.isDisposed) emptyList() else listOf(KeelPluginSchemaProvider(project))
 
-    private class KeelPluginSchemaProvider : JsonSchemaFileProvider {
+    private class KeelPluginSchemaProvider(private val project: Project) : JsonSchemaFileProvider {
 
         override fun isAvailable(file: VirtualFile): Boolean {
             if (file.name != MANIFEST_NAME || !file.isInLocalFileSystem) return false
@@ -37,10 +39,7 @@ class KeelPluginSchemaProviderFactory : JsonSchemaProviderFactory, DumbAware {
         override fun getName(): String = "Keel 插件清单（plugin.json）"
 
         override fun getSchemaFile(): VirtualFile? =
-            JsonSchemaProviderFactory.getResourceFile(
-                KeelPluginSchemaProvider::class.java,
-                SCHEMA_RESOURCE,
-            )
+            KeelPluginSchemaCache.getInstance(project).schemaFile() ?: bundledSchema()
 
         override fun getSchemaType(): SchemaType = SchemaType.schema
 
@@ -50,5 +49,12 @@ class KeelPluginSchemaProviderFactory : JsonSchemaProviderFactory, DumbAware {
     private companion object {
         const val MANIFEST_NAME = "plugin.json"
         const val SCHEMA_RESOURCE = "/keel/plugin.schema.json"
+
+        /** 工程依赖里没有 keel-api（或尚未同步）时的兜底副本。 */
+        fun bundledSchema(): VirtualFile? =
+            JsonSchemaProviderFactory.getResourceFile(
+                KeelPluginSchemaProvider::class.java,
+                SCHEMA_RESOURCE,
+            )
     }
 }
