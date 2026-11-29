@@ -18,8 +18,8 @@ data class HttpRequest(
     /**
      * 大请求体：为 true 时 [body] 为空，改用 `ctx.bodyStream()` 经 Host 分块读取。
      *
-     * Host 在分发前已经把完整体接收并落在缓存目录，插件侧按需拉取，
-     * 不会把整包复制进事件载荷。
+     * Host 不等请求体收完就分发；客户端一边上传，插件一边拉取，
+     * 中间只有 Host 侧有界队列缓冲，整包不会复制进事件载荷。
      */
     val streaming: Boolean = false,
     /** 流式请求体的读取句柄；[streaming] 为 false 时为空。只能读一次。 */

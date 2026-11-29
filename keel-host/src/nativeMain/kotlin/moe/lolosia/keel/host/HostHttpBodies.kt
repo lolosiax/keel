@@ -6,30 +6,48 @@ import io.ktor.server.application.*
 import io.ktor.server.request.*
 import io.ktor.util.AttributeKey
 import io.ktor.utils.io.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.ClosedSendChannelException
+import kotlinx.coroutines.launch
 import kotlinx.io.readByteArray
+import moe.lolosia.keel.api.Log
 import moe.lolosia.keel.host.plugin.HostRequestBodies
 import moe.lolosia.keel.host.plugin.StoredRequestBody
 
 /**
- * 请求体捕获：Monitoring 阶段读一次，后续分发直接复用。
+ * 请求体捕获：Monitoring 阶段接上，后续分发直接复用。
  *
- * 小请求体留在内存随事件载荷下发；超过上限的落盘，插件经 `ctx.bodyStream()`
- * 分块拉取。这里也负责 1 GiB 硬上限与 413 响应。
+ * - 小请求体（≤ 64 KiB）一次读完，随事件载荷下发；
+ * - 大请求体 / 分块传输（长度未知）不阻塞分发：立刻返回一个在途句柄，
+ *   由独立的接收协程边收边投进有界队列，插件经 `ctx.bodyStream()` 拉多少收多少；
+ * - 请求体超过 1 GiB 硬上限时回 413（已知长度在分发前拦，未知长度在接收中中断）。
  */
 internal object HostHttpBodies {
 
     private val RequestBodyKey = AttributeKey<StoredRequestBody>("keel.http.requestBody")
 
-    /** 小请求体直接随事件载荷下发；超过后落盘，插件按块拉取。 */
+    private val ReaderJobKey = AttributeKey<Job>("keel.http.bodyReader")
+
+    /** 小请求体直接随事件载荷下发；超过后改走边收边处理。 */
     private const val SMALL_BODY_LIMIT = 64 * 1024
 
     /** 单次请求体硬上限：1 GiB。 */
     private const val MAX_BODY_BYTES = 1024L * 1024 * 1024
 
+    /** 单次网络读取的块大小。 */
+    private const val LIVE_CHUNK_BYTES = 64 * 1024
+
+    /** 接收协程的作用域：每个请求一个 Job，释放时取消。 */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
     /** 请求体超过硬上限；在 Monitoring 阶段直接回 413。 */
     private class BodyTooLarge : Exception()
 
-    /** 读一次请求体；超过硬上限时回 413 并返回 null。 */
+    /** 接上请求体；超过硬上限时回 413 并返回 null。 */
     suspend fun capture(call: ApplicationCall, method: String): StoredRequestBody? {
         val body = try {
             call.read(method)
@@ -44,6 +62,7 @@ internal object HostHttpBodies {
     fun get(call: ApplicationCall): StoredRequestBody? = call.attributes.getOrNull(RequestBodyKey)
 
     fun release(call: ApplicationCall) {
+        call.attributes.getOrNull(ReaderJobKey)?.cancel()
         call.attributes.getOrNull(RequestBodyKey)?.let { HostRequestBodies.release(it) }
     }
 
@@ -65,21 +84,35 @@ internal object HostHttpBodies {
             return HostRequestBodies.memory(channel.readRemaining(contentLength).readByteArray())
         }
 
-        val spool = HostRequestBodies.openSpool()
+        // 大请求体 / 分块传输：先把句柄交出去，接收在后台继续
+        val live = HostRequestBodies.openLive(contentLength)
+        attributes.put(ReaderJobKey, scope.launch { pumpBody(channel, live) })
+        return live.body
+    }
+
+    /** 把网络通道里的块搬进在途队列；队列满时挂起，形成背压。 */
+    private suspend fun pumpBody(channel: ByteReadChannel, live: HostRequestBodies.Live) {
+        val buffer = ByteArray(LIVE_CHUNK_BYTES)
+        var total = 0L
         try {
-            val buffer = ByteArray(64 * 1024)
-            var total = 0L
             while (true) {
                 val read = channel.readAvailable(buffer, 0, buffer.size)
                 if (read <= 0) break
                 total += read
-                if (total > MAX_BODY_BYTES) throw BodyTooLarge()
-                spool.append(buffer, read)
+                if (total > MAX_BODY_BYTES) {
+                    live.abort(BodyTooLarge())
+                    Log.warn("请求体超过 ${MAX_BODY_BYTES} 字节上限，已中断接收", tag = "Http")
+                    return
+                }
+                live.append(buffer.copyOf(read), read)
             }
-            return spool.finish()
+            live.finish()
         } catch (t: Throwable) {
-            spool.abort()
-            throw t
+            live.abort(t)
+            // 请求已被释放 / 插件提前应答时队列关闭，不是接收失败
+            if (t !is CancellationException && t !is ClosedSendChannelException) {
+                Log.warn("请求体接收中断：${t.message}", tag = "Http")
+            }
         }
     }
 }

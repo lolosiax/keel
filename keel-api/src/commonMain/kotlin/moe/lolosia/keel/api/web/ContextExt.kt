@@ -1,5 +1,6 @@
 package moe.lolosia.keel.api.web
 
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import moe.lolosia.keel.api.KeelServer
 import moe.lolosia.keel.api.PluginContext
@@ -52,8 +53,9 @@ suspend fun Context.body(): ByteArray = request().body
 /**
  * 按块读取请求体。
  *
- * 小请求体直接返回 `body` 一块；大请求体经 Host 分块拉取，
- * 内存占用与单块大小成正比。只能在 Web handler 的本地上下文里调用，且只能读一次。
+ * 小请求体直接返回 `body` 一块；大请求体经 Host 分块拉取。
+ * 上传尚未送达时 Host 回 `pending`，这里短暂等待后重试，不会阻塞插件调度器。
+ * 只能在 Web handler 的本地上下文里调用，且只能读一次。
  */
 suspend fun Context.bodyStream(): Flow<ByteArray> {
     val request = request()
@@ -72,9 +74,13 @@ suspend fun Context.bodyStream(): Flow<ByteArray> {
             )
             if (reply.bytes.isNotEmpty()) emit(reply.bytes)
             if (reply.eof) break
+            if (reply.pending) delay(BODY_RETRY_MS)
         }
     }
 }
+
+/** 在途请求体暂时没有数据时的重试间隔。 */
+private const val BODY_RETRY_MS: Long = 5
 
 /**
  * 读取完整请求体；超过 [maxBytes] 抛 413。

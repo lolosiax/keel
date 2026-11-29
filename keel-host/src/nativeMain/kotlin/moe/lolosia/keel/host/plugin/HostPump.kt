@@ -1055,7 +1055,7 @@ internal object HostPump {
             HostSubjects.HTTP_BODY -> {
                 val request = decodePayload(HttpBodyRequest.serializer(), payload, "请求体分块")
                 val chunk = HostRequestBodies.read(source, request.streamId)
-                HttpBodyWire.encode(chunk.bytes, chunk.eof)
+                HttpBodyWire.encode(chunk.bytes, chunk.eof, chunk.pending)
             }
 
             HostSubjects.RESOURCE_REGISTER -> {

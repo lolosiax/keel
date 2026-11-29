@@ -66,6 +66,17 @@ internal object HostHttp {
     /** 流式响应单次拉取的最长等待；插件空闲时回 `pending`，Host 继续拉。 */
     private const val STREAM_PULL_TIMEOUT_MS = 30_000L
 
+    /** 普通请求等待插件应答的上限。 */
+    private const val REQUEST_TIMEOUT_MS = 30_000L
+
+    /**
+     * 带在途请求体的请求等待插件应答的上限。
+     *
+     * 边收边处理时插件要等客户端上传完才可能应答，30 秒对大文件明显不够；
+     * 1 GiB 按 2 MiB/s 也要 8 分钟以上。
+     */
+    private const val STREAMING_REQUEST_TIMEOUT_MS = 10 * 60 * 1000L
+
     /** SSE 握手：`POST /api/sse` 必须带 `x-upgrade: event-source`。 */
     private const val SSE_UPGRADE_HEADER = "x-upgrade"
     private const val SSE_UPGRADE_VALUE = "event-source"
@@ -147,11 +158,15 @@ internal object HostHttp {
                 }
 
                 HttpLog.inbound(method, path, remote)
-                if (storedBody.length > 0) {
+                if (storedBody.streaming || storedBody.length > 0) {
                     HttpLog.inboundBody(
                         remote,
-                        if (storedBody.streaming) "[stream ${storedBody.length} bytes]"
-                        else HostHttpSupport.snippet(storedBody.memoryBytes()),
+                        if (storedBody.streaming) {
+                            val length = storedBody.length
+                            if (length >= 0) "[stream $length bytes]" else "[stream chunked]"
+                        } else {
+                            HostHttpSupport.snippet(storedBody.memoryBytes())
+                        },
                     )
                 }
 
@@ -506,12 +521,14 @@ internal object HostHttp {
             return
         }
 
+        // 在途请求体：插件要等上传完成才可能应答，用更长的等待上限
+        val timeout = if (storedBody.streaming) STREAMING_REQUEST_TIMEOUT_MS else REQUEST_TIMEOUT_MS
         val reply = try {
             HostPump.request(
                 match.pluginId,
                 KEEL_SUBJECT_HTTP.toULong(),
                 payload,
-                30_000,
+                timeout,
                 trace,
             )
         } finally {
