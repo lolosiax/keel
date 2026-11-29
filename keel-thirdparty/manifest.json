@@ -41,6 +41,26 @@
       "licenseFiles": ["licenses/png/LICENSE"],
       "patches": []
     },
+    "pngscale": {
+      "version": "1.6.44",
+      "revision": 1,
+      "source": {
+        "name": "libpng",
+        "url": "https://github.com/pnggroup/libpng/archive/refs/tags/v1.6.44.tar.gz",
+        "sha256": "0ef5b633d0c65f780c4fced27ff832998e71478c13b45dfb6e94f23a82f64f7c"
+      },
+      "headers": ["pngscale"],
+      "def": "pngscale.def",
+      "libs": {
+        "mingwX64": ["libpngscale.a"],
+        "linuxArm64": ["libpngscale.a"],
+        "linuxX64": ["libpngscale.a"]
+      },
+      "link": "static",
+      "license": "Libpng",
+      "licenseFiles": ["licenses/png/LICENSE"],
+      "patches": []
+    },
     "webp": {
       "version": "1.6.0",
       "revision": 1,

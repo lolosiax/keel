@@ -1,0 +1,11 @@
+# keel 自己的 libpng 封装（逐行 / 逐列降采样）。
+#
+# libpng 的低层接口用 setjmp/longjmp 报错，这套机制只在 C 里出现；
+# Kotlin 侧只调用 keel_png_decode_scaled / keel_png_free。
+# libpng.a / libz.a 不在这里声明：keel-image 同时依赖 png 工件，链接参数由它提供。
+package = moe.lolosia.keel.thirdparty.pngscale
+
+headers = pngscale/keel_pngscale.h
+headerFilter = pngscale/keel_pngscale.h
+
+staticLibraries = libpngscale.a

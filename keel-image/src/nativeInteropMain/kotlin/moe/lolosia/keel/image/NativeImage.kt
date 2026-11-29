@@ -19,6 +19,8 @@ import moe.lolosia.keel.thirdparty.jpeg.tj3SetScalingFactor
 import moe.lolosia.keel.thirdparty.jpeg.tjscalingfactor
 import moe.lolosia.keel.thirdparty.png.PNG_FORMAT_RGBA
 import moe.lolosia.keel.thirdparty.png.PNG_IMAGE_VERSION
+import moe.lolosia.keel.thirdparty.pngscale.keel_png_decode_scaled
+import moe.lolosia.keel.thirdparty.pngscale.keel_png_free
 import moe.lolosia.keel.thirdparty.png.png_image
 import moe.lolosia.keel.thirdparty.png.png_image_begin_read_from_memory
 import moe.lolosia.keel.thirdparty.png.png_image_finish_read
@@ -100,6 +102,40 @@ internal actual fun nativeDecodeWebpScaled(bytes: ByteArray, maxEdge: Int): Imag
         WebPFreeDecBuffer(config.output.ptr)
     }
 }
+
+internal actual fun nativeDecodePngScaled(bytes: ByteArray, maxEdge: Int): ImageData = memScoped {
+    val pixels = alloc<CPointerVar<UByteVar>>()
+    val width = alloc<IntVar>()
+    val height = alloc<IntVar>()
+    val error = allocArray<ByteVar>(PngScaleErrorSize)
+    val status = bytes.usePinned { pinned ->
+        keel_png_decode_scaled(
+            data = pinned.addressOf(0).reinterpret(),
+            size = bytes.size.convert(),
+            max_edge = maxEdge,
+            out_pixels = pixels.ptr,
+            out_width = width.ptr,
+            out_height = height.ptr,
+            error = error,
+            error_size = PngScaleErrorSize.convert(),
+        )
+    }
+    if (status != 0) {
+        throw ImageException("PNG scaled decode failed: ${error.toKString()}")
+    }
+    val buffer = pixels.value ?: throw ImageException("PNG scaled decode returned no pixels")
+    try {
+        val w = width.value
+        val h = height.value
+        if (w <= 0 || h <= 0) throw ImageException("invalid PNG scaled size ${w}x$h")
+        ImageData(w, h, buffer.readBytes(w * h * 4), ImageFormat.PNG)
+    } finally {
+        keel_png_free(buffer)
+    }
+}
+
+/** 与 C 侧 `KEEL_PNG_ERROR_SIZE` 一致。 */
+private const val PngScaleErrorSize = 256
 
 // ---------------------------------------------------------------- PNG
 

@@ -13,6 +13,9 @@ internal object PngCodec : ImageCodecProvider {
     override fun decode(bytes: ByteArray, limits: DecodeLimits): ImageData =
         nativeDecode(bytes, ImageFormat.PNG)
 
+    override fun decodeScaled(bytes: ByteArray, maxEdge: Int, limits: DecodeLimits): ImageData =
+        nativeDecodePngScaled(bytes, maxEdge)
+
     override fun encode(image: ImageData, format: ImageFormat, quality: Int): ByteArray =
         nativeEncodePng(image)
 }

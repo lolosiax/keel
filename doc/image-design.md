@@ -152,10 +152,10 @@ object ImageCodec {
     /**
      * 解码时直接缩放到最长边不超过 [maxEdge]。
      *
-     * 大图（例如 108MP）走这条路径。当前只有 JPEG 实现了 DCT scaling；
-     * PNG / WebP / GIF 会回退到完整解码 + thumbnail，源像素超过 `maxPixels` 时抛
-     * [ImageTooLargeException]。WebP decoder scaling 与 PNG 逐行降采样尚未实现，
-     * 见 §10.3。
+     * 大图（例如 108MP）走这条路径。JPEG 用 DCT scaling，WebP 用 decoder scaling，
+     * PNG 用自写 C 封装的逐行 / 逐列抽样，GIF 在 LZW 解码时按目标尺寸采样；
+     * 都不需要先分配整幅原图。provider 不支持时仍会回退到完整解码 + thumbnail，
+     * 源像素超过 `maxPixels` 则抛 [ImageTooLargeException]。
      */
     fun decodeScaled(
         bytes: ByteArray,
@@ -715,9 +715,8 @@ resource.open(offset = 0, length = 256L * 1024).collect { chunk ->
 >
 > - 已实现：`probe` / `decode` / `decodeScaled`（JPEG 走 TurboJPEG DCT scaling）、
 >   `ImageOps.resize` / `thumbnail`、`maxPixels` / `maxDimension` 上限；
-> - PNG 走 libpng 简化接口（`png_image`），调色板 / 16-bit / 灰度统一转 RGBA8；
-> - **PNG 的 `decodeScaled` 仍是完整解码后缩小**，源像素超过 `maxPixels` 时会拒绝，
->   逐行降采样待 P2 评估；
+> - PNG 全尺寸解码走 libpng 简化接口（`png_image`），调色板 / 16-bit / 灰度统一转 RGBA8；
+>   `decodeScaled` 改走 `pngscale`（见 §10.2.3），不再受 `maxPixels` 限制；
 > - encode / EXIF / WebP / GIF 未实现（P2）；
 > - `THIRD-PARTY-NOTICES.md` / SBOM 已能由 `keelThirdpartyNotices` 生成，
 >   但尚未作为 artifact 附到 klib 发布物；
@@ -739,21 +738,19 @@ resource.open(offset = 0, length = 256L * 1024).collect { chunk ->
 8. 跨插件图片操作的超时：链路已改为心跳 + RST、业务 `withTimeout`，
    大图 `encode` / `resize` 走 Job + 进度 Flow，
    见 [public-api-design.md](public-api-design.md) §8.5。
-9. PNG 的 `decodeScaled`：当前必须先完整解码；108MP PNG 只能靠 `probe` 通过。
-   是否改用 libpng 低层逐行读取（需要处理 setjmp/longjmp 的跨语言安全），P2 再定。
-10. 动画 WebP：当前只标记 `animated`，首帧解码需要 demux API（`WebPDemux` /
-    `WebPDemuxGetFrame`）；GIF 已能解首帧，WebP 待补。
-11. 第三方 codec 的分发形态：当前要求调用方在启动阶段显式 `register`；
+9. 动画 WebP：当前只标记 `animated`，首帧解码需要 demux API（`WebPDemux` /
+   `WebPDemuxGetFrame`）；GIF 已能解首帧，WebP 待补。
+10. 第三方 codec 的分发形态：当前要求调用方在启动阶段显式 `register`；
     是否需要 `.keel` 插件形式的自动注册，或由 `keel-plugin-image` 统一收集。
-12. `ImageFormat` 目前只有 MIME：是否需要扩展名、探测优先级等元数据；
+11. `ImageFormat` 目前只有 MIME：是否需要扩展名、探测优先级等元数据；
     多个 provider 声明同一 MIME 时按注册顺序取第一个。
-13. 远程 codec 的编码：契约里 `canEncode` 已预留，但 v1 只做内置编码；
+12. 远程 codec 的编码：契约里 `canEncode` 已预留，但 v1 只做内置编码；
     如果要让插件输出 AVIF 等格式，需要在不混用共享参数的前提下补请求对象。
-14. `Image` / `ImageResource` 代理：当前用 `ImageId` + 服务方法替代；
+13. `Image` / `ImageResource` 代理：当前用 `ImageId` + 服务方法替代；
     只有在“把图片对象直接传给另一个插件”成为真实需求时再引入每实例共享对象。
-15. codec 生命周期：第三方插件停用后，服务里的代理会失效；是否需要在
+14. codec 生命周期：第三方插件停用后，服务里的代理会失效；是否需要在
     Host 层面通知图片服务自动注销，以及注销后已缓存解码结果的处理。
-16. 缩略图磁盘额度：v1 没有按目录淘汰，长期运行需要补 LRU 或容量上限。
+15. 缩略图磁盘额度：v1 没有按目录淘汰，长期运行需要补 LRU 或容量上限。
 
 ---
 
@@ -823,11 +820,24 @@ resource.open(offset = 0, length = 256L * 1024).collect { chunk ->
 
 ### 10.2.2 仍未做
 
-- PNG 逐行降采样：可以用自写 C shim 把 libpng 低层 API 与 setjmp/longjmp 都关在 C 内，
-  只暴露一个“解码并按目标尺寸输出 RGBA”的函数给 K/N；下一步实现。
 - 缩略图磁盘额度 / LRU：需要文件 mtime 或访问记录，暂未做。
 - 远程 codec encode 与停用自动注销：需要新的共享对象与 Host 生命周期钩子。
 - `readPixels` 超过 2 GiB：`ImageData` 是单个 `ByteArray`，暂不支持。
+
+### 10.2.3 PNG 抽样解码（2026-11-29）
+
+`keel-thirdparty` 新增 `pngscale`：仓库自带 `keel_pngscale.c/.h`，用 libpng 低层行 API
+解码，并在解码时按 `step = ceil(最长边 / maxEdge)` 做行 / 列抽样，输出 RGBA8。
+
+- `setjmp` / `longjmp`、`png_struct`、行缓冲全部关在 C 内；K/N 只看到
+  `keel_png_decode_scaled(...)` + `keel_png_free(...)`，返回错误码与错误字符串；
+- 8/16-bit、调色板、tRNS、灰度、1/2/4-bit 统一展开成 8-bit RGBA；
+- 非交错图逐行读取，只保留抽样命中的行，额外内存约为输出大小；
+  交错图按 Adam7 pass 读入命中的行（约全图 `1/step`）再合并，最后做列抽样；
+- `keel-image` 的 `PngCodec.decodeScaled` 改走它；40MP（8000×5000）PNG 出缩略图
+  不再触发 `ImageTooLargeException`；
+- 实测与 Python/PIL 的 `x=i*step, y=j*step` 精确采样逐像素一致（普通 RGB、
+  Adam7 交错、16-bit 灰度、调色板 + tRNS、1-bit 五组）。
 
 ### 10.3 明确不做（下游自行实现）
 

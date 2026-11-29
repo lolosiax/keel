@@ -281,6 +281,7 @@ Host 会整目录物化，用户可原位替换该动态库。
 | zstd | BSD-3-Clause | 静态；bundle 解压（只编 common + decompress） |
 | zlib | Zlib | 静态，附许可证 |
 | libpng | libpng License v2 | 静态；打 patch 时注明修改版 |
+| pngscale | libpng License v2 | 仓库自写封装（`keel-thirdparty/pngscale/`），静态链接 libpng |
 | libjpeg-turbo | IJG + BSD-3 + Zlib | 静态，合并列出 |
 | libwebp | BSD-3 | 静态 |
 | giflib | MIT | 静态 |

@@ -37,6 +37,8 @@ keel {
     thirdparty {
         // 版本来自 keel-thirdparty/manifest.json 的 `version-keel.revision`
         library("png") { version = "1.6.44-keel.1" }
+        // keel 自己的 libpng 逐行降采样封装，版本跟随 libpng
+        library("pngscale") { version = "1.6.44-keel.1" }
         library("jpeg") { version = "3.1.0-keel.1" }
         library("webp") { version = "1.6.0-keel.1" }
     }

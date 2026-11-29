@@ -207,6 +207,8 @@ class CodecCompiler(
     private val workspace: CodecWorkspace,
     private val toolchain: CodecToolchain,
     private val logger: Logger,
+    /** 仓库里自带的 shim / 封装源码目录（pngscale）。 */
+    private val shimDir: File,
 ) {
 
     fun compile(target: CodecTarget, sources: List<CodecSource>) {
@@ -248,6 +250,16 @@ class CodecCompiler(
         )
         val pngLib = pickArchive(pngBuild) { it.name.contains("png") && it.name != "objects.a" }
         copyArtifact(pngLib, outDir, "libpng.a")
+
+        // ---- pngscale（我们自己的 libpng 封装：解码时逐行 / 逐列降采样）----
+        // 依赖 libpng 的公共头（png.h/pngconf.h/pnglibconf.h），用低层行 API；
+        // 链接期再与 libpng.a / libz.a 合并，因此这里只归档 wrapper 自己的目标文件。
+        val pngscaleSources = listOf(File(shimDir, "keel_pngscale.c"))
+        val pngscaleObjects = compileC(
+            "pngscale", target, workspace.buildDir(target, "pngscale"), pngscaleSources,
+            listOf(pngTree, pngBuild, shimDir)
+        )
+        archive(outDir, "libpngscale.a", pngscaleObjects)
 
         // ---- libwebp ----
         // 1.6 起编码侧的 SharpYuv 拆成独立归档 libsharpyuv.a，这里合并回单个 libwebp.a：
@@ -341,6 +353,10 @@ class CodecCompiler(
             copy(from, File(workspace.includeDir, to))
             logger.info("    -> $to")
         }
+
+        // pngscale 是我们自己的封装，头文件直接从仓库里的 shim 目录取
+        copy(File(shimDir, "keel_pngscale.h"), File(workspace.includeDir, "pngscale/keel_pngscale.h"))
+        logger.info("    -> pngscale/keel_pngscale.h")
 
         // msgpack-c 头文件较多（msgpack.h + msgpack/ 子树，含模板生成的 sysdep.h / pack_template.h），整目录拷贝
         val msgpackDest = File(workspace.includeDir, "msgpack")
@@ -505,6 +521,7 @@ private class CodecBuild(private val project: Project) {
         val workspace = CodecWorkspace(project.layout.buildDirectory.dir("thirdparty").get().asFile)
         val tarballs = sources.map { File(workspace.sourcesDir, it.fileName) }
         val repository = CodecRepository.resolve(project)
+        val shimDir = project.file("pngscale")
 
         val download = project.tasks.register("downloadCodecSources") {
             group = "thirdparty"
@@ -524,12 +541,14 @@ private class CodecBuild(private val project: Project) {
         val compiled = CodecTarget.entries.map { target ->
             project.tasks.register("compileCodecs${target.name.capitalized()}") {
                 group = "thirdparty"
-                description = "交叉编译 6 个 codec 到 build/thirdparty/out/${target.name}（${target.triple}）"
+                description = "交叉编译 codec 与 pngscale 到 build/thirdparty/out/${target.name}（${target.triple}）"
                 dependsOn(extract)
                 inputs.files(tarballs)
+                inputs.dir(shimDir)
                 outputs.dir(workspace.targetOut(target))
                 doLast {
-                    CodecCompiler(workspace, CodecToolchain.detect(), logger).compile(target, sources)
+                    CodecCompiler(workspace, CodecToolchain.detect(), logger, shimDir)
+                        .compile(target, sources)
                 }
             }
         }
@@ -540,7 +559,7 @@ private class CodecBuild(private val project: Project) {
             dependsOn(compiled)
             outputs.dir(workspace.includeDir)
             doLast {
-                CodecCompiler(workspace, CodecToolchain.detect(), logger)
+                CodecCompiler(workspace, CodecToolchain.detect(), logger, shimDir)
                     .copyHeaders(CodecTarget.entries.first(), sources)
             }
         }
