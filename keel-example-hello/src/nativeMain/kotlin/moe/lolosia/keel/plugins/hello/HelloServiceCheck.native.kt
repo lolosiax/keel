@@ -8,6 +8,7 @@ import moe.lolosia.keel.api.onWorker
 import moe.lolosia.keel.api.service.ServiceWire
 import moe.lolosia.keel.api.share.PublicApiBridge
 import moe.lolosia.keel.api.share.PublicApiKey
+import moe.lolosia.keel.api.share.SharedHandles
 
 private const val HELLO_API_TYPE_ID = "moe.lolosia.keel.plugins.hello.HelloApi"
 
@@ -60,4 +61,9 @@ internal actual fun checkHelloService(context: PluginContext) {
         Log.info("权限目录自检：${nodes.size} 个节点 ${nodes.joinToString { it.node }}")
         context.host.invalidateAuthorization()
     }
+
+    // C 句柄表自检：登记 → 释放；引用归零后 Host 投递 DISPOSE，由 Worker 回收 StableRef
+    val handle = SharedHandles.share("handle-check")
+    Log.info("句柄自检：key=${handle.token}")
+    handle.release()
 }

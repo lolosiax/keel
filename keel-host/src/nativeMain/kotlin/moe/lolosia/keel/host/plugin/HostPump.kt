@@ -12,6 +12,7 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeSource
 import moe.lolosia.keel.abi.c.*
 import moe.lolosia.keel.api.Log
+import moe.lolosia.keel.api.PluginMetadata
 import moe.lolosia.keel.api.debug.Debug
 import moe.lolosia.keel.api.config.*
 import moe.lolosia.keel.api.error.KeelErrorEntry
@@ -1118,6 +1119,12 @@ internal object HostPump {
                     HostStorage.dataDir(source)
                         ?: throw IllegalStateException("插件 $source 尚未登记数据命名空间")
                 ),
+            )
+
+            HostSubjects.PLUGIN_INFO -> ServiceWire.encode(
+                PluginMetadata.serializer(),
+                HostPlugins.manifestOf(source)?.toMetadata()
+                    ?: throw IllegalStateException("插件 $source 没有对应的 plugin.json"),
             )
 
             HostSubjects.MATERIALIZE -> {

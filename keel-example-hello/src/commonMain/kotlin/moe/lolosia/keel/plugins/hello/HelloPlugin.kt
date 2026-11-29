@@ -81,7 +81,7 @@ class HelloPlugin : Plugin {
             policy = ResourcePolicy(auth = ResourceAuth.None),
         )
         Log.info(
-            "loaded ${context.metadata.id}; sites " +
+            "loaded ${context.metadata.id} (${context.metadata.name}/${context.metadata.version}); sites " +
                 "/hello/（SPA）、/res/hello/private/、/res/hello/files/、/res/hello/dynamic/"
         )
     }

@@ -1,5 +1,7 @@
 package moe.lolosia.keel.api
 
+import kotlinx.serialization.Serializable
+
 /**
  * 插件元信息，来自部署单元（插件目录 / 打包进 launcher 的清单），不来自类路径扫描。
  *
@@ -10,6 +12,7 @@ package moe.lolosia.keel.api
  * @property color 插件日志模块名的自定义颜色（`#RRGGBB` / `#RGB`）；
  *   Host 读取 `plugin.json` 后据此使用 truecolor，未配置则用哈希色
  */
+@Serializable
 data class PluginMetadata(
     val id: String,
     val name: String,

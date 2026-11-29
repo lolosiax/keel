@@ -136,6 +136,9 @@ object HostSubjects {
     /** 请求：发送 WebSocket 帧或关闭会话；载荷见 [WsSendRequest]，应答为空。 */
     const val WS_SEND: Long = 0x1025L
 
+    /** 插件元信息：读 `plugin.json` 的 name / version / entry / authors / color。 */
+    const val PLUGIN_INFO: Long = 0x1026L
+
     /**
      * 通知：上报本插件的资源挂载表；载荷见
      * `moe.lolosia.keel.api.res.ResourceRegistration`。

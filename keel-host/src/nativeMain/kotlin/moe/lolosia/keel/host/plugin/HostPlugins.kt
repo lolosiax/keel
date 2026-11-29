@@ -92,6 +92,10 @@ internal object HostPlugins {
 
     fun find(id: String): Entry? = entries.firstOrNull { it.id == id }
 
+    /** 按数字 id 取插件清单；插件运行时读取自身元信息时使用。 */
+    fun manifestOf(pluginId: ULong): KeelPackageManifest? =
+        entries.firstOrNull { it.pluginId == pluginId }?.loaded?.manifest
+
     /**
      * 扫描插件目录与内嵌 bundle 并启动插件。
      *

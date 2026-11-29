@@ -111,6 +111,12 @@ kotlin {
         commonMain {
             kotlin.srcDir(generateBuildInfo)
         }
+        // cinterop 结构体的字段访问放在目标源集：元数据编译会把这些结构体降级成不透明类型。
+        // 同一份 actual 文件通过 srcDir 被三个目标共享，避免写三遍。
+        val cinteropDir = "src/nativeCinteropMain/kotlin"
+        getByName("mingwX64Main").kotlin.srcDir(cinteropDir)
+        getByName("linuxArm64Main").kotlin.srcDir(cinteropDir)
+        getByName("linuxX64Main").kotlin.srcDir(cinteropDir)
         commonMain.dependencies {
             // 独立构建时从 Maven 取；在根 composite 下由本地构建替换
             api("moe.lolosia.keel:keel-api:${libs.versions.keel.get()}")

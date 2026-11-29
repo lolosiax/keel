@@ -157,10 +157,8 @@ internal val hostAbi: CPointer<KeelHostApi> = nativeHeap.alloc<KeelHostApi>().al
     api.host_id = 0uL
     // 普通指针，插件在自己的 Worker 线程上只读，不进入 Host 运行时
     api.host_inbox = hostInbox
-    // 句柄表未接入：handle_* 恒为 null，插件不能申请跨运行时句柄
-    api.handle_new = null
-    api.handle_retain = null
-    api.handle_release = null
+    // 句柄表由 C shim 实现：函数指针只做纯 C 的引用计数与 DISPOSE 投递
+    keel_host_api_init_handles(api.ptr)
     // database 能力由 HostCapabilities 在启动时填；没有安装能力包时保持 null
     api.database = null
     api.database_handle = null

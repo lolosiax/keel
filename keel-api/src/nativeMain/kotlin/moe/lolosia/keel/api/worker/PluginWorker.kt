@@ -47,6 +47,9 @@ object PluginWorker {
     internal var pluginId: ULong = 0uL
     internal var hostInbox: CPointer<KeelQueue>? = null
 
+    /** Host 能力表；句柄表等纯 C 函数指针从这里取。 */
+    internal var hostApi: CPointer<KeelHostApi>? = null
+
     /** KSP 生成的 `@PublicApi` 初始化 / 释放入口；停用时清空。 */
     internal var generatedPublicApi: GeneratedPublicApi? = null
 
@@ -84,6 +87,7 @@ object PluginWorker {
         val pluginId = api.pointed.plugin_id
         PluginWorker.pluginId = pluginId
         val host = api.pointed.host
+        PluginWorker.hostApi = host
         PluginWorker.hostInbox = host?.pointed?.host_inbox
         PluginWorker.inbox = api.pointed.inbox
         PluginCapabilities.databaseApi = host?.pointed?.database
@@ -101,12 +105,16 @@ object PluginWorker {
         attachDebugAgent()
         WorkerScheduler.reset()
         WorkerScope.reset()
-        val metadata = PluginMetadata(
-            id = pluginId.toString(),
-            name = "",
-            version = "",
-            entry = "",
-        )
+        val metadata = try {
+            ServiceWire.decode(
+                PluginMetadata.serializer(),
+                callHost(HostSubjects.PLUGIN_INFO.toULong(), ByteArray(0)),
+            )
+        } catch (e: Throwable) {
+            // 元信息只用于日志 / 诊断，读不到不应阻止插件启动
+            Log.warn("插件元信息读取失败：${e.message}")
+            PluginMetadata(id = pluginId.toString(), name = "", version = "", entry = "")
+        }
         // 资源目录在 onLoad 之前拿到：插件把临时文件、物化产物都写在那里
         val cacheDir = try {
             ServiceWire.decode(
@@ -200,6 +208,7 @@ object PluginWorker {
         PublicApiObjects.reset()
         CallRegistry.reset()
         SharedStreams.reset()
+        SharedHandles.reset()
         LogSubscriptions.reset()
         WorkerScheduler.reset()
         WorkerScope.reset()
@@ -270,6 +279,11 @@ private fun dispatchEventBody(e: KeelEvent) {
         KEEL_EVENT_COMPLETE.toInt() -> {
             // 反向请求的回包：等待方可能在任意插件线程上；已超时 / 取消的直接丢弃
             WorkerBroker.complete(e.correlation, e.status, payloadOf(e))
+        }
+
+        KEEL_EVENT_DISPOSE.toInt() -> {
+            // 句柄引用归零：由拥有者在本线程回收 StableRef
+            if (!SharedHandles.onDispose(e.subject)) warnOnce(kind)
         }
 
         KEEL_EVENT_COMMAND.toInt() -> when (e.subject) {

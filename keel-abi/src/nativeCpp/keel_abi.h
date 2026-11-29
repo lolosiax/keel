@@ -310,6 +310,13 @@ typedef struct KeelHostApi {
     uint32_t database_count;
 } KeelHostApi;
 
+/*
+ * 初始化 Host C shim 的句柄表，并把 handle_new / retain / release 指向纯 C 实现。
+ *
+ * 由 Host 在启动任何插件之前调用一次；实现只使用 C 运行时与队列，不进入 Kotlin。
+ */
+void keel_host_api_init_handles(KeelHostApi *api);
+
 /* 插件能力表：Host 在 bootstrap 后读取，之后只通过 inbox 投递。 */
 typedef struct KeelPluginApi {
     uint32_t abi_version;

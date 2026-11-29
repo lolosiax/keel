@@ -38,34 +38,11 @@ internal class DatabaseCapability private constructor(
     val apiPointer: COpaquePointer,
 ) {
 
-    val api: KeelDbApi get() = apiPointer.reinterpret<KeelDbApi>().pointed
-
     fun close() {
         descriptor.pointed.close?.invoke(handle)
     }
 
-    /**
-     * 连接池指标；能力包未提供 [KeelDbApi.stats] 时返回 null。
-     *
-     * 用于 Host 的周期性指标日志与 dashboard。
-     */
-    fun stats(): DbPoolStats? = memScoped {
-        val out = alloc<KeelDbStats>()
-        out.size = sizeOf<KeelDbStats>().toUInt()
-        val stats = api.stats ?: return@memScoped null
-        if (stats(handle.reinterpret<KeelDbHandle>(), out.ptr) != KEEL_OK) return@memScoped null
-        DbPoolStats(
-            maxConnections = out.max_connections.toInt(),
-            openConnections = out.open_connections.toInt(),
-            inUse = out.in_use.toInt(),
-            totalConnections = out.total_connections.toLong(),
-            reconnects = out.reconnects.toLong(),
-            waitTimeouts = out.wait_timeouts.toLong(),
-        )
-    }
-
     companion object {
-
         /**
          * `dlopen` → `keel_capability_entry` → ABI 校验 → `open`。
          *
@@ -97,58 +74,28 @@ internal class DatabaseCapability private constructor(
                 throw IllegalStateException("${manifest.id} 声明的是 capability=$provides，不是 database")
             }
 
-            val opened = memScoped {
-                val config = alloc<KeelDbConfig>()
-                config.struct_size = sizeOf<KeelDbConfig>().toUInt()
-                config.url = settings.url.cstr.ptr
-                config.username = settings.username?.cstr?.ptr
-                config.password = settings.password?.cstr?.ptr
-                config.max_connections = settings.maxConnections.toUInt()
-                config.connect_timeout_ms = settings.connectTimeoutMs.toUInt()
-                val optionEntries = settings.options.entries.toList()
-                if (optionEntries.isEmpty()) {
-                    config.option_count = 0u
-                    config.options = null
-                } else {
-                    val options = allocArray<KeelDbOption>(optionEntries.size)
-                    optionEntries.forEachIndexed { index, (key, value) ->
-                        options[index].key = key.cstr.ptr
-                        options[index].value = value.cstr.ptr
-                    }
-                    config.option_count = optionEntries.size.toUInt()
-                    config.options = options
-                }
-
-                val instanceOut = alloc<COpaquePointerVar>()
-                val apiOut = alloc<COpaquePointerVar>()
-                val status = descriptor.pointed.open!!(
-                    hostAbi,
-                    config.ptr,
-                    config.struct_size,
-                    instanceOut.ptr,
-                    apiOut.ptr,
-                )
-                if (status != KEEL_OK) {
-                    throw IllegalStateException("${manifest.id} 打开失败：status=$status")
-                }
-                (instanceOut.value ?: throw IllegalStateException("${manifest.id} 未返回实例")) to
-                    (apiOut.value ?: throw IllegalStateException("${manifest.id} 未返回函数表"))
-            }
-
+            val opened = openDatabaseCapability(descriptor, settings, manifest.id)
             val database = DatabaseCapability(library, descriptor, opened.first, opened.second)
-            if (database.api.abi_version != KEEL_DB_ABI_VERSION) {
-                database.close()
-                throw IllegalStateException(
-                    "${manifest.id} 的 db ABI 版本是 ${database.api.abi_version}，Host 支持 $KEEL_DB_ABI_VERSION"
-                )
-            }
-            if (database.api.struct_size < sizeOf<KeelDbApi>().toUInt()) {
-                database.close()
-                throw IllegalStateException(
-                    "${manifest.id} 的 db 函数表过小：${database.api.struct_size}"
-                )
-            }
+            database.validateAbi(manifest.id)
             return database
         }
     }
 }
+
+/**
+ * 读取 `KeelDbConfig` 并调用能力包的 `open`。
+ *
+ * 放在目标源集（`nativeCinteropMain`）里：KMP 元数据编译会把 cinterop 结构体的字段
+ * 降级成不透明类型，这一层只做指针与字段访问。
+ */
+internal expect fun openDatabaseCapability(
+    descriptor: CPointer<KeelCapabilityDescriptor>,
+    settings: DatabaseSettings,
+    manifestId: String,
+): Pair<COpaquePointer, COpaquePointer>
+
+/** 校验 `KeelDbApi` 的 ABI 版本与结构体大小；不匹配时关闭能力并抛错。 */
+internal expect fun DatabaseCapability.validateAbi(manifestId: String)
+
+/** 连接池指标；能力包未提供 `stats` 时返回 null。 */
+internal expect fun DatabaseCapability.stats(): DbPoolStats?
