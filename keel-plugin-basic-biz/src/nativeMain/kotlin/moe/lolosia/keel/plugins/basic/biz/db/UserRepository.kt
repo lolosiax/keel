@@ -1,83 +1,109 @@
 package moe.lolosia.keel.plugins.basic.biz.db
 
 import moe.lolosia.keel.api.web.ApiException
-import moe.lolosia.keel.database.DbValue
+import moe.lolosia.keel.orm.insert
+import moe.lolosia.keel.orm.query
+import moe.lolosia.keel.orm.update
 import moe.lolosia.keel.plugins.basic.biz.api.dto.*
 import moe.lolosia.keel.plugins.basic.biz.crypto.BCrypt
+import moe.lolosia.keel.plugins.basic.biz.db.entity.*
+import moe.lolosia.keel.plugins.basic.biz.displayTime
 import moe.lolosia.keel.plugins.basic.biz.newIdentifier
 import moe.lolosia.keel.plugins.basic.biz.nowDb
 import moe.lolosia.keel.plugins.basic.biz.ROLE_ID_USER
 import moe.lolosia.keel.plugins.basic.biz.ROLE_TYPE_USER
 
 /**
- * 用户表仓库（手写 SQL，不依赖 ORM / KSP）。
+ * 用户表仓库（ORM）。
  *
  * 读写都发生在插件 Worker 线程；数据库连接池由能力包管理，这里不持有连接。
- * 时间列统一按能力包返回的文本处理（MariaDB 的 `timestamp` 驱动会给字符串）。
+ * 时间列用 String 承载 UTC 文本，展示时再转东八区。
  */
 internal object UserRepository {
 
-    private const val USER_COLUMNS =
-        "id, user_name, password, real_name, phone, email, avatar, is_use, " +
-            "created_at, created_by, updated_at, updated_by, deleted"
+    private fun db() = database()
 
-    private const val LIST_SELECT = """
-        SELECT u.id, u.user_name, u.real_name, u.phone, u.email, u.avatar, u.is_use,
-               u.created_at, u.updated_at, r.id AS role_id, r.role_name, r.type
-        FROM sys_user u
-        LEFT JOIN sys_user_roles ur ON ur.user_id = u.id AND ur.deleted = 0
-        LEFT JOIN sys_role r ON r.id = ur.role_id AND r.deleted = 0
-    """
+    // ---------------------------------- 读 ----------------------------------
 
-    fun findById(id: String): UserRecord? = selectOne(
-        "SELECT $USER_COLUMNS FROM sys_user WHERE id = ? AND deleted = 0",
-        listOf(textParam(id)),
-    ) { it.toUserRecord() }
+    fun findById(id: String): UserRecord? = db().query<SysUser> {
+        where {
+            this.id eq id
+            deleted eq false
+        }
+    }.findFirst()?.toRecord()
 
     /** 账号可以是用户名 / 手机号 / 邮箱（与 backend 的 `findOneByAccount` 一致）。 */
-    fun findByAccount(account: String): UserRecord? = selectOne(
-        "SELECT $USER_COLUMNS FROM sys_user " +
-            "WHERE deleted = 0 AND (user_name = ? OR phone = ? OR email = ?) LIMIT 1",
-        listOf(textParam(account), textParam(account), textParam(account)),
-    ) { it.toUserRecord() }
+    fun findByAccount(account: String): UserRecord? = db().query<SysUser> {
+        where {
+            deleted eq false
+            or {
+                userName eq account
+                phone eq account
+                email eq account
+            }
+        }
+        limit(1)
+    }.findFirst()?.toRecord()
 
     fun page(pageNo: Int, pageSize: Int, keyword: String?): UserPage {
         val size = pageSize.coerceIn(1, 200)
         val offset = (pageNo.coerceAtLeast(1) - 1) * size
-        val (where, params) = keywordClause(keyword)
+        val value = keyword?.trim().orEmpty()
+        val roleUserIds = if (value.isEmpty()) emptyList() else usersOfRolesMatching(value)
+        val filter: moe.lolosia.keel.orm.QueryScope<SysUser>.() -> Unit = {
+            deleted eq false
+            if (value.isNotEmpty()) {
+                or {
+                    userName.contains(value)
+                    realName.contains(value)
+                    phone.contains(value)
+                    email.contains(value)
+                    if (roleUserIds.isNotEmpty()) this.id isIn roleUserIds
+                }
+            }
+        }
 
-        val rows = select(
-            "$LIST_SELECT $where ORDER BY u.created_at DESC, u.id LIMIT ? OFFSET ?",
-            params + listOf(longParam(size.toLong()), longParam(offset.toLong())),
-        ) { it.toListRow() }
-
-        val total = selectOne(
-            "SELECT COUNT(*) FROM sys_user u " +
-                "LEFT JOIN sys_user_roles ur ON ur.user_id = u.id AND ur.deleted = 0 " +
-                "LEFT JOIN sys_role r ON r.id = ur.role_id AND r.deleted = 0 $where",
-            params,
-        ) { it.longOrNull(0) ?: 0L } ?: 0L
-
-        return UserPage(data = rows, total = total)
+        val users = db().query<SysUser> {
+            where(filter)
+            orderBy(createdAt.desc(), this.id.asc())
+            limit(size).offset(offset)
+        }.findList()
+        val total = db().query<SysUser> { where(filter) }.findCount()
+        return UserPage(data = toListRows(users), total = total)
     }
 
     fun search(keyword: String?, limit: Int): List<UserRecord> {
         val value = keyword?.trim().orEmpty()
-        val where = if (value.isEmpty()) "WHERE deleted = 0" else
-            "WHERE deleted = 0 AND (user_name LIKE ? OR real_name LIKE ? OR phone LIKE ? OR email LIKE ?)"
-        val params = if (value.isEmpty()) {
-            emptyList()
-        } else {
-            val like = "%$value%"
-            listOf(textParam(like), textParam(like), textParam(like), textParam(like))
-        }
-        return select(
-            "SELECT $USER_COLUMNS FROM sys_user $where ORDER BY created_at DESC LIMIT ?",
-            params + listOf(longParam(limit.coerceIn(1, 50).toLong())),
-        ) { it.toUserRecord() }
+        val users = db().query<SysUser> {
+            where {
+                deleted eq false
+                if (value.isNotEmpty()) {
+                    or {
+                        userName.contains(value)
+                        realName.contains(value)
+                        phone.contains(value)
+                        email.contains(value)
+                    }
+                }
+            }
+            orderBy(createdAt.desc())
+            limit(limit.coerceIn(1, 50))
+        }.findList()
+        return users.map { it.toRecord() }
     }
 
-    fun byIds(ids: List<String>): List<UserRecord> = ids.mapNotNull { findById(it) }
+    fun byIds(ids: List<String>): List<UserRecord> {
+        if (ids.isEmpty()) return emptyList()
+        val found = db().query<SysUser> {
+            where {
+                deleted eq false
+                id isIn ids
+            }
+        }.findList().associateBy { it.id }
+        return ids.mapNotNull { found[it]?.toRecord() }
+    }
+
+    // ---------------------------------- 写 ----------------------------------
 
     fun create(req: UserCreateReq, operatorId: String?): UserRecord {
         val userName = req.userName?.takeIf { it.isNotBlank() }
@@ -88,174 +114,276 @@ internal object UserRepository {
         if (findByAccount(userName) != null) throw ApiException(400, "账号已存在：$userName")
 
         val id = newIdentifier()
-        val password = req.password?.takeIf { it.isNotEmpty() }?.let { BCrypt.hashpw(it, BCrypt.gensalt()) }
         val now = nowDb()
-
-        execute(
-            "INSERT INTO sys_user (id, user_name, password, real_name, phone, email, is_use, " +
-                "created_at, created_by, updated_at, updated_by, deleted) " +
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
-            listOf(
-                textParam(id),
-                textParam(userName),
-                textParam(password),
-                textParam(req.realName),
-                textParam(req.phone),
-                textParam(req.email),
-                intParam(req.isUse ?: 1),
-                textParam(now),
-                textParam(operatorId),
-                textParam(now),
-                textParam(operatorId),
-            ),
-        )
+        val user = SysUser().apply {
+            this.id = id
+            this.userName = userName
+            password = req.password?.takeIf { it.isNotEmpty() }?.let { BCrypt.hashpw(it, BCrypt.gensalt()) }
+            realName = req.realName
+            phone = req.phone
+            email = req.email
+            isUse = (req.isUse ?: 1) != 0
+            createdAt = now
+            createdBy = operatorId
+            updatedAt = now
+            updatedBy = operatorId
+            deleted = false
+        }
+        db().insert(user)
         bindRole(id, req.roleId, operatorId)
         return findById(id) ?: throw ApiException(500, "用户写入后无法读回：$id")
     }
 
     fun update(req: UserUpdateReq, operatorId: String?) {
-        val existing = findById(req.id) ?: throw ApiException(400, "用户不存在：${req.id}")
+        val user = db().query<SysUser> {
+            where {
+                id eq req.id
+                deleted eq false
+            }
+        }.findFirst() ?: throw ApiException(400, "用户不存在：${req.id}")
 
         val incomingPassword = req.password
-        val password = if (incomingPassword.isNullOrEmpty()) {
-            existing.password
+        user.password = if (incomingPassword.isNullOrEmpty()) {
+            user.password
         } else {
             BCrypt.hashpw(incomingPassword, BCrypt.gensalt())
         }
-
-        execute(
-            "UPDATE sys_user SET user_name = ?, password = ?, real_name = ?, phone = ?, email = ?, " +
-                "is_use = ?, updated_at = ?, updated_by = ? WHERE id = ? AND deleted = 0",
-            listOf(
-                textParam(req.userName ?: existing.userName),
-                textParam(password),
-                textParam(req.realName ?: existing.realName),
-                textParam(req.phone ?: existing.phone),
-                textParam(req.email ?: existing.email),
-                intParam(req.isUse ?: existing.isUse ?: 1),
-                textParam(nowDb()),
-                textParam(operatorId),
-                textParam(req.id),
-            ),
-        )
+        user.userName = req.userName ?: user.userName
+        user.realName = req.realName ?: user.realName
+        user.phone = req.phone ?: user.phone
+        user.email = req.email ?: user.email
+        user.isUse = req.isUse?.let { it != 0 } ?: user.isUse ?: true
+        user.updatedAt = nowDb()
+        user.updatedBy = operatorId
+        db().update(user)
 
         req.roleId?.let { bindRole(req.id, it, operatorId) }
     }
 
     /** 软删用户与其组绑定；会话由 [AccountRepository] 一并吊销。 */
     fun softDelete(ids: List<String>, operatorId: String?) {
+        if (ids.isEmpty()) return
         val now = nowDb()
-        ids.forEach { id ->
-            execute(
-                "UPDATE sys_user SET deleted = 1, updated_at = ?, updated_by = ? WHERE id = ?",
-                listOf(textParam(now), textParam(operatorId), textParam(id)),
-            )
-            execute(
-                "UPDATE sys_user_roles SET deleted = 1, updated_at = ?, updated_by = ? WHERE user_id = ?",
-                listOf(textParam(now), textParam(operatorId), textParam(id)),
-            )
+        val users = db().query<SysUser> {
+            where { id isIn ids }
+        }.findList()
+        users.forEach { user ->
+            user.deleted = true
+            user.updatedAt = now
+            user.updatedBy = operatorId
+            db().update(user)
+        }
+        val bindings = db().query<SysUserRole> {
+            where {
+                userId isIn ids
+                deleted eq false
+            }
+        }.findList()
+        bindings.forEach { binding ->
+            binding.deleted = true
+            binding.updatedAt = now
+            binding.updatedBy = operatorId
+            db().update(binding)
         }
     }
 
     /** 改密码：库里已有密码时校验 [origin]；首次设置（库里为空）直接写入。 */
     fun changePassword(userId: String, origin: String, target: String) {
-        val existing = findById(userId) ?: throw ApiException(400, "用户不存在：$userId")
-        val stored = existing.password
+        val user = db().query<SysUser> {
+            where {
+                id eq userId
+                deleted eq false
+            }
+        }.findFirst() ?: throw ApiException(400, "用户不存在：$userId")
+        val stored = user.password
         if (!stored.isNullOrEmpty() && !BCrypt.checkpw(origin, stored)) {
             throw ApiException(400, "原密码不正确")
         }
         if (target.isEmpty()) throw ApiException(400, "新密码不能为空")
-        execute(
-            "UPDATE sys_user SET password = ?, updated_at = ? WHERE id = ? AND deleted = 0",
-            listOf(textParam(BCrypt.hashpw(target, BCrypt.gensalt())), textParam(nowDb()), textParam(userId)),
-        )
+        user.password = BCrypt.hashpw(target, BCrypt.gensalt())
+        user.updatedAt = nowDb()
+        db().update(user)
     }
 
     fun bindRole(userId: String, roleId: Long, operatorId: String?) {
         val now = nowDb()
-        execute(
-            "UPDATE sys_user_roles SET deleted = 1, updated_at = ?, updated_by = ? " +
-                "WHERE user_id = ? AND deleted = 0",
-            listOf(textParam(now), textParam(operatorId), textParam(userId)),
-        )
-        execute(
-            "INSERT INTO sys_user_roles (user_id, role_id, created_at, created_by, updated_at, updated_by, deleted) " +
-                "VALUES (?, ?, ?, ?, ?, ?, 0)",
-            listOf(
-                textParam(userId),
-                longParam(roleId),
-                textParam(now),
-                textParam(operatorId),
-                textParam(now),
-                textParam(operatorId),
-            ),
+        val existing = db().query<SysUserRole> {
+            where {
+                this.userId eq userId
+                deleted eq false
+            }
+        }.findList()
+        existing.forEach { binding ->
+            binding.deleted = true
+            binding.updatedAt = now
+            binding.updatedBy = operatorId
+            db().update(binding)
+        }
+        db().insert(
+            SysUserRole().apply {
+                this.userId = userId
+                this.roleId = roleId
+                createdAt = now
+                createdBy = operatorId
+                updatedAt = now
+                updatedBy = operatorId
+                deleted = false
+            }
         )
     }
 
     /** 当前绑定；没有绑定时按普通用户组兜底。 */
-    fun roleOf(userId: String): RoleBinding? = selectOne(
-        "SELECT ur.id, ur.user_id, r.id, r.role_name, r.type " +
-            "FROM sys_user_roles ur JOIN sys_role r ON r.id = ur.role_id AND r.deleted = 0 " +
-            "WHERE ur.user_id = ? AND ur.deleted = 0 ORDER BY ur.id DESC LIMIT 1",
-        listOf(textParam(userId)),
-    ) { row ->
-        RoleBinding(
-            bindingId = row.longOrNull(0) ?: 0L,
-            userId = row.text(1).orEmpty(),
-            roleId = row.longOrNull(2) ?: ROLE_ID_USER,
-            roleName = row.text(3),
-            type = row.text(4),
+    fun roleOf(userId: String): RoleBinding? {
+        val binding = db().query<SysUserRole> {
+            where {
+                this.userId eq userId
+                deleted eq false
+            }
+            orderBy(id.desc())
+            limit(1)
+        }.findFirst() ?: return null
+        val role = db().query<SysRole> {
+            where {
+                id eq binding.roleId
+                deleted eq false
+            }
+        }.findFirst()
+        return RoleBinding(
+            bindingId = binding.id,
+            userId = userId,
+            roleId = role?.id ?: ROLE_ID_USER,
+            roleName = role?.roleName,
+            type = role?.type,
         )
     }
 
-    fun roleTypes(userId: String): List<String> = select(
-        "SELECT r.type FROM sys_user_roles ur JOIN sys_role r ON r.id = ur.role_id AND r.deleted = 0 " +
-            "WHERE ur.user_id = ? AND ur.deleted = 0",
-        listOf(textParam(userId)),
-    ) { it.text(0) }.filterNotNull().filter { it.isNotBlank() }
+    fun roleTypes(userId: String): List<String> {
+        val roleIds = db().query<SysUserRole> {
+            where {
+                this.userId eq userId
+                deleted eq false
+            }
+        }.findList().map { it.roleId }.distinct()
+        if (roleIds.isEmpty()) return emptyList()
+        return db().query<SysRole> {
+            where {
+                id isIn roleIds
+                deleted eq false
+            }
+        }.findList().mapNotNull { it.type?.takeIf(String::isNotBlank) }
+    }
 
     /** 注册默认组：优先按 `type = user` 查，查不到回落固定 id。 */
-    fun defaultUserRoleId(): Long = selectOne(
-        "SELECT id FROM sys_role WHERE type = ? AND deleted = 0 LIMIT 1",
-        listOf(textParam(ROLE_TYPE_USER)),
-    ) { it.longOrNull(0) } ?: ROLE_ID_USER
+    fun defaultUserRoleId(): Long = db().query<SysRole> {
+        where {
+            type eq ROLE_TYPE_USER
+            deleted eq false
+        }
+        orderBy(id.asc())
+        limit(1)
+    }.findFirst()?.id ?: ROLE_ID_USER
 
     /** 头像文件名（`sys_user.avatar`）；没有设置返回 null。 */
-    fun avatarName(userId: String): String? = selectOne(
-        "SELECT avatar FROM sys_user WHERE id = ? AND deleted = 0",
-        listOf(textParam(userId)),
-    ) { it.text(0) }
+    fun avatarName(userId: String): String? = db().query<SysUser> {
+        where {
+            id eq userId
+            deleted eq false
+        }
+    }.findFirst()?.avatar
 
     fun updateAvatar(userId: String, fileName: String, operatorId: String?) {
-        execute(
-            "UPDATE sys_user SET avatar = ?, updated_at = ?, updated_by = ? WHERE id = ? AND deleted = 0",
-            listOf(textParam(fileName), textParam(nowDb()), textParam(operatorId), textParam(userId)),
-        )
+        val user = db().query<SysUser> {
+            where {
+                id eq userId
+                deleted eq false
+            }
+        }.findFirst() ?: return
+        user.avatar = fileName
+        user.updatedAt = nowDb()
+        user.updatedBy = operatorId
+        db().update(user)
     }
 
-    private fun keywordClause(keyword: String?): Pair<String, List<DbValue>> {
-        val value = keyword?.trim().orEmpty()
-        if (value.isEmpty()) return "WHERE u.deleted = 0" to emptyList()
-        val like = "%$value%"
-        return "WHERE u.deleted = 0 AND (u.user_name LIKE ? OR u.real_name LIKE ? OR " +
-            "u.phone LIKE ? OR u.email LIKE ? OR r.role_name LIKE ?)" to
-            listOf(textParam(like), textParam(like), textParam(like), textParam(like), textParam(like))
+    // ---------------------------------- 内部 ----------------------------------
+
+    /** 角色名命中的用户 id；用于列表 / 计数的关键字过滤。 */
+    private fun usersOfRolesMatching(keyword: String): List<String> {
+        val roleIds = db().query<SysRole> {
+            where {
+                deleted eq false
+                roleName.contains(keyword)
+            }
+            select(SysRole::id)
+        }.findIds<Long>()
+        if (roleIds.isEmpty()) return emptyList()
+        return db().query<SysUserRole> {
+            where {
+                deleted eq false
+                roleId isIn roleIds
+            }
+            select(SysUserRole::userId)
+        }.findIds<String>()
     }
 
-    private fun moe.lolosia.keel.database.Row.toListRow(): UserListRow = UserListRow(
-        id = text(0) ?: "",
-        userId = text(0) ?: "",
-        userName = text(1),
-        realName = text(2),
-        phone = text(3),
-        email = text(4),
-        avatar = text(5),
-        isUse = flagOrNull(6) ?: intOrNull(6),
-        createdAt = displayTime(7),
-        updatedAt = displayTime(8),
-        roleId = longOrNull(9),
-        roleName = text(10),
-        type = text(11),
-        roleType = text(11),
-    )
+    /** 给一页用户补组信息：绑定取最新一条，组信息批量查。 */
+    private fun toListRows(users: List<SysUser>): List<UserListRow> {
+        if (users.isEmpty()) return emptyList()
+        val userIds = users.map { it.id }
+        val latest = db().query<SysUserRole> {
+            where {
+                this.userId isIn userIds
+                deleted eq false
+            }
+            orderBy(id.asc())
+        }.findList().groupBy { it.userId }.mapValues { (_, list) -> list.last() }
+
+        val roleIds = latest.values.map { it.roleId }.distinct()
+        val roles = if (roleIds.isEmpty()) {
+            emptyMap()
+        } else {
+            db().query<SysRole> {
+                where {
+                    id isIn roleIds
+                    deleted eq false
+                }
+            }.findList().associateBy { it.id }
+        }
+
+        return users.map { user ->
+            val role = latest[user.id]?.let { roles[it.roleId] }
+            UserListRow(
+                id = user.id,
+                userId = user.id,
+                userName = user.userName,
+                realName = user.realName,
+                phone = user.phone,
+                email = user.email,
+                avatar = user.avatar,
+                isUse = user.isUse?.let { if (it) 1 else 0 },
+                roleId = role?.id,
+                roleName = role?.roleName,
+                type = role?.type,
+                roleType = role?.type,
+                createdAt = displayTime(user.createdAt),
+                updatedAt = displayTime(user.updatedAt),
+            )
+        }
+    }
 }
+
+/** ORM 实体 → 内部完整行（含密码哈希）。 */
+internal fun SysUser.toRecord(): UserRecord = UserRecord(
+    id = id,
+    userName = userName,
+    password = password,
+    realName = realName,
+    phone = phone,
+    email = email,
+    avatar = avatar,
+    isUse = isUse?.let { if (it) 1 else 0 },
+    createdAt = createdAt,
+    createdBy = createdBy,
+    updatedAt = updatedAt,
+    updatedBy = updatedBy,
+    deleted = deleted,
+)

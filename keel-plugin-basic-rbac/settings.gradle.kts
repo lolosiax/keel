@@ -1,6 +1,7 @@
 pluginManagement {
     includeBuild("../keel-plugin-gradle-plugin")
     includeBuild("../keel-abi-gradle-plugin")
+    includeBuild("../keel-database-gradle-plugin")
     repositories {
         mavenLocal()
         maven("https://maven.aliyun.com/repository/public/")

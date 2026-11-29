@@ -19,7 +19,7 @@ import moe.lolosia.keel.api.auth.Authorizer
 class BasicRbacPlugin : Plugin {
 
     override fun onLoad(context: PluginContext) {
-        RbacSchema.apply()
+        RbacSchema.apply(context)
         Log.info("loaded rbac", tag = "RBAC")
     }
 

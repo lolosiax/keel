@@ -22,7 +22,15 @@ object OrmTypes {
 
     val TEXT: OrmType<String> = object : OrmType<String> {
         override fun encode(value: String): DbValue = DbValue.Text(value)
-        override fun decode(row: Row, index: Int): String = row.text(index) ?: ""
+
+        override fun decode(row: Row, index: Int): String {
+            row.text(index)?.let { return it }
+            // MariaDB 的 TIMESTAMP 列会读成 epoch 微秒；统一转成 ISO 文本，业务再按展示时区格式化
+            row.timestampOrNull(index)?.let {
+                return Instant.fromEpochMilliseconds(it / 1000).toString()
+            }
+            return ""
+        }
     }
 
     val INT: OrmType<Long> = object : OrmType<Long> {

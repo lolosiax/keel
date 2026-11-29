@@ -23,7 +23,7 @@ import moe.lolosia.keel.plugins.basic.biz.db.UserRepository
 class BasicBizPlugin : Plugin {
 
     override fun onLoad(context: PluginContext) {
-        Schema.apply()
+        Schema.apply(context)
         context.routes.register(
             RouteDescriptor("GET", "/api/user/avatar", "basic-biz#avatar"),
         ) { ctx -> avatar(ctx, ctx.query("id") ?: ctx.userId()) }

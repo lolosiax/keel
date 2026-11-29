@@ -1,102 +1,78 @@
 package moe.lolosia.keel.plugins.rbac
 
 import moe.lolosia.keel.api.Log
+import moe.lolosia.keel.api.PluginContext
+import moe.lolosia.keel.database.DbValue
+import moe.lolosia.keel.database.currentDialect
 import moe.lolosia.keel.plugins.rbac.db.database
 
 /**
- * rbac 的表结构与内置组初始数据（幂等，启动时尽力执行）。
+ * rbac 的版本化迁移。
  *
- * 用户表、会话表与用户↔组绑定由 `keel-plugin-basic-biz` 写；这里只保证组、组规则、
- * 用户直授规则三类数据可用。两边都用 `CREATE TABLE IF NOT EXISTS` / 幂等 upsert，
- * 同时安装不会互相破坏。
+ * 脚本在 `resources/sql/<dialect>/V<版本>.sql`；用 `keel_migrations` 记录已应用版本。
+ * 数据库不可达时只记日志，不阻断插件启用。
  */
 internal object RbacSchema {
 
-    /** 数据库不可达时只记日志，不阻断插件启用。 */
-    fun apply() {
+    fun apply(context: PluginContext) {
         val database = runCatching { database() }.getOrElse {
-            Log.warn("数据库不可用，跳过建表：${it.message}", tag = "RBAC")
+            Log.warn("数据库不可用，跳过迁移：${it.message}", tag = "RBAC")
             return
         }
-        STATEMENTS.forEachIndexed { index, sql ->
-            runCatching { database.exec(sql) }.onFailure {
-                Log.warn("第 ${index + 1} 条建表 / 初始数据语句失败：${it.message}", tag = "RBAC")
-            }
+        val pluginId = context.metadata.id
+        val dialect = currentDialect() ?: "mariadb"
+
+        database.exec(
+            "create table if not exists keel_migrations (" +
+                "plugin varchar(64) not null, version integer not null, " +
+                "applied_at varchar(32) not null, primary key (plugin, version))"
+        )
+        val applied = mutableSetOf<Int>()
+        database.query(
+            "select version from keel_migrations where plugin = ?",
+            listOf(DbValue.Text(pluginId)),
+        ).use { result ->
+            while (result.next()) result.row?.longOrNull(0)?.let { applied += it.toInt() }
         }
-        Log.info("表结构检查完成（${STATEMENTS.size} 条语句）", tag = "RBAC")
+
+        val scripts = context.classpath.list("sql/$dialect")
+            .mapNotNull { path ->
+                val matched = Regex("""^V(\d+)\.sql$""").find(path.substringAfterLast('/'))
+                    ?: return@mapNotNull null
+                val version = matched.groupValues[1].toIntOrNull() ?: return@mapNotNull null
+                version to path
+            }
+            .sortedBy { it.first }
+
+        if (scripts.isEmpty()) {
+            Log.warn("没有找到 sql/$dialect 下的迁移脚本", tag = "RBAC")
+            return
+        }
+
+        var count = 0
+        scripts.forEach { (version, path) ->
+            if (version in applied) return@forEach
+            val text = context.classpath.read(path)?.decodeToString()
+                ?: throw IllegalStateException("迁移脚本读取失败：$path")
+            statements(text).forEach { database.exec(it) }
+            database.exec(
+                "insert into keel_migrations (plugin, version, applied_at) values (?, ?, ?)",
+                listOf(DbValue.Text(pluginId), DbValue.Integer(version.toLong()), DbValue.Text(nowDb())),
+            )
+            count++
+            Log.info("迁移 V$version 已应用", tag = "RBAC")
+        }
+        Log.info(
+            "表结构检查完成（$dialect，${scripts.size} 个版本，本次应用 $count 个）",
+            tag = "RBAC",
+        )
     }
 
-    private val STATEMENTS: List<String> by lazy {
-        SCHEMA
-            .lineSequence()
-            .filterNot { it.trimStart().startsWith("--") }
-            .joinToString("\n")
-            .split(';')
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-    }
-
-    private val SCHEMA = """
-        CREATE TABLE IF NOT EXISTS `sys_role` (
-          `id` int(11) NOT NULL AUTO_INCREMENT,
-          `role_name` varchar(50) DEFAULT NULL,
-          `type` varchar(50) DEFAULT NULL,
-          `parent_id` int(11) DEFAULT NULL,
-          `created_at` timestamp NULL DEFAULT NULL,
-          `created_by` varchar(40) DEFAULT NULL,
-          `updated_at` timestamp NULL DEFAULT NULL,
-          `updated_by` varchar(40) DEFAULT NULL,
-          `deleted` tinyint(1) NOT NULL DEFAULT 0,
-          PRIMARY KEY (`id`),
-          KEY `idx_sys_role_type` (`type`)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
-        INSERT INTO `sys_role` (`id`, `role_name`, `type`, `parent_id`, `created_at`, `deleted`)
-        VALUES (1, '拥有者', 'owner', NULL, NOW(), 0),
-               (2, '管理员', 'admin', 4, NOW(), 0),
-               (4, '普通用户', 'user', 5, NOW(), 0),
-               (5, '访客', 'guest', NULL, NOW(), 0)
-        ON DUPLICATE KEY UPDATE `role_name` = VALUES(`role_name`), `type` = VALUES(`type`),
-                                `parent_id` = VALUES(`parent_id`), `deleted` = 0;
-
-        CREATE TABLE IF NOT EXISTS `sys_user_roles` (
-          `id` int(11) NOT NULL AUTO_INCREMENT,
-          `user_id` varchar(40) NOT NULL,
-          `role_id` int(11) NOT NULL,
-          `created_at` timestamp NULL DEFAULT NULL,
-          `created_by` varchar(40) DEFAULT NULL,
-          `updated_at` timestamp NULL DEFAULT NULL,
-          `updated_by` varchar(40) DEFAULT NULL,
-          `deleted` tinyint(1) NOT NULL DEFAULT 0,
-          PRIMARY KEY (`id`),
-          KEY `idx_sys_user_roles_user` (`user_id`),
-          KEY `idx_sys_user_roles_role` (`role_id`)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
-        CREATE TABLE IF NOT EXISTS `sys_role_permission` (
-          `id` int(11) NOT NULL AUTO_INCREMENT,
-          `role_id` int(11) NOT NULL,
-          `permission` varchar(255) NOT NULL,
-          `created_at` timestamp NULL DEFAULT NULL,
-          `created_by` varchar(40) DEFAULT NULL,
-          `updated_at` timestamp NULL DEFAULT NULL,
-          `updated_by` varchar(40) DEFAULT NULL,
-          `deleted` tinyint(1) NOT NULL DEFAULT 0,
-          PRIMARY KEY (`id`),
-          KEY `idx_sys_role_permission_role` (`role_id`)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
-        CREATE TABLE IF NOT EXISTS `sys_user_permission` (
-          `id` int(11) NOT NULL AUTO_INCREMENT,
-          `user_id` varchar(40) NOT NULL,
-          `permission` varchar(255) NOT NULL,
-          `created_at` timestamp NULL DEFAULT NULL,
-          `created_by` varchar(40) DEFAULT NULL,
-          `updated_at` timestamp NULL DEFAULT NULL,
-          `updated_by` varchar(40) DEFAULT NULL,
-          `deleted` tinyint(1) NOT NULL DEFAULT 0,
-          PRIMARY KEY (`id`),
-          KEY `idx_sys_user_permission_user` (`user_id`)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-    """.trimIndent()
+    private fun statements(text: String): List<String> = text
+        .lineSequence()
+        .filterNot { it.trimStart().startsWith("--") }
+        .joinToString("\n")
+        .split(';')
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
 }

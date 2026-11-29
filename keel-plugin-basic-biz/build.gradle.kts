@@ -7,6 +7,8 @@ plugins {
     alias(libs.plugins.kotlin.multiplatform)
     alias(libs.plugins.kotlin.serialization)
     id("moe.lolosia.keel.plugin")
+    // 用户 / 会话走 ORM；迁移脚本按运行期方言选择
+    id("moe.lolosia.keel.database")
     `maven-publish`
 }
 
@@ -32,6 +34,12 @@ keel {
         target("mingwX64")
         // 联调本仓库的 Host 源码：直接用本地 debug Host，并带上它的位置表
         localHost()
+        // 开发时可用 sqlite 直接跑迁移与 ORM：KEEL_DB_URL=sqlite://keel-basic-biz.db
+        runPlugin("moe.lolosia.keel:keel-database-sqlite:${libs.versions.keel.get()}@keel")
+    }
+    database {
+        // 仅作为没有运行期能力包时的兜底；实际方言优先读能力包下发的值
+        dialect = "mariadb"
     }
 }
 

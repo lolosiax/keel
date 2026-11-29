@@ -1079,9 +1079,9 @@ api 生成已迁到 `build/generated/keel/api`，`keelApiCheck` 于 2026-11-28 �
 3. **Host `CapabilityLoader` 的目录物化（已完成）**
    - `installLibrarySet` 把 `lib/<target>/` 整组落盘；Windows 用
      `LoadLibraryExW` + `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR`（路径必须是反斜杠）。
-4. **配置切到 `application.yaml`**
-   - `DatabaseSettings` 从 Host 配置读取，环境变量保留为覆盖；日志不打印含密码的 URL。
-   - `options` 的配置入口（WAL / charset / sslmode）也在这里接。
+4. **配置切到 `application.yaml`（数据库部分已完成）**
+   - `DatabaseSettings` 已从 `database.*` 读取，环境变量同名覆盖；日志用遮掉密码的 URL。
+   - 仍待：`auth` 段与其它 Host 配置的 YAML 入口。
 5. **D2：关联与图写入（已完成）**
    - `Children<T>`（`MutableList` + `loaded`）、`withChildren` / `withRef`（1+N 批量）；
    - `saveGraph` / `deleteGraph`、软删除、审计字段、乐观锁 `@Version`；
@@ -1094,10 +1094,11 @@ api 生成已迁到 `build/generated/keel/api`，`keelApiCheck` 于 2026-11-28 �
    - 非生成主键恒为 true，业务保存前的判断仍以 `isNew` / 显式 diff 为准。
 7. **实体序列化（仍后置）**
    - 设计保留在 §3.5；当前 HTTP 入口继续用 DTO，不做 `KSerializer` 生成。
-8. **basic-biz / rbac 迁移 ORM**
-   - 手写 SQL 仓库替换为 `db.query<T>` / `insert` / `update` / `insertAll`；
-   - `Schema.kt` 的 MariaDB 写法拆成版本化迁移（`resources/sql/<dialect>/V*.sql`），
-     DDL / upsert / 自增回填交给方言或迁移脚本。
+8. **basic-biz / rbac 迁移 ORM（已完成）**
+   - 用户 / 会话 / 组 / 绑定 / 组规则 / 用户直授全部换成 `db.query<T>` / `insert` / `update`；
+   - `Schema.kt` 拆成 `resources/sql/<dialect>/V*.sql`，用 `keel_migrations` 记录版本，
+     SQLite 与 MariaDB 各一份，重复启动不会重复执行；
+   - 复杂列表（用户 + 组）用两次批量查询替代 join。
 9. **PgSQL 方言与多数据源**
    - `$n` 占位符、`RETURNING`、`TRUE/FALSE`；`databases` / `database_count` 的真实实现；
    - ES 作为独立能力（`provides: ["search"]`），不塞进 `database`。

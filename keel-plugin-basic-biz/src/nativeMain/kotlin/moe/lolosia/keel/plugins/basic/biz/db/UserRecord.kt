@@ -1,6 +1,5 @@
 package moe.lolosia.keel.plugins.basic.biz.db
 
-import moe.lolosia.keel.database.Row
 import moe.lolosia.keel.plugins.basic.biz.api.dto.UserRow
 import moe.lolosia.keel.plugins.basic.biz.displayTime
 
@@ -23,23 +22,6 @@ internal class UserRecord(
     val updatedAt: String?,
     val updatedBy: String?,
     val deleted: Boolean,
-)
-
-/** `SELECT id, user_name, password, real_name, phone, email, avatar, is_use, created_at, created_by, updated_at, updated_by, deleted` 的列序。 */
-internal fun Row.toUserRecord(): UserRecord = UserRecord(
-    id = text(0) ?: "",
-    userName = text(1).orEmpty(),
-    password = text(2),
-    realName = text(3),
-    phone = text(4),
-    email = text(5),
-    avatar = text(6),
-    isUse = flagOrNull(7) ?: intOrNull(7),
-    createdAt = dbTimeText(8),
-    createdBy = text(9),
-    updatedAt = dbTimeText(10),
-    updatedBy = text(11),
-    deleted = boolOrNull(12) ?: false,
 )
 
 internal fun UserRecord.toRow(): UserRow = UserRow(
