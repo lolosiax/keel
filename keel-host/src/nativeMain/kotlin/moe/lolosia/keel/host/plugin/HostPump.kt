@@ -33,6 +33,7 @@ import moe.lolosia.keel.host.console.HostConsole
 import moe.lolosia.keel.host.res.HostSites
 import moe.lolosia.keel.host.route.HostPermissionCatalog
 import moe.lolosia.keel.host.route.HostRoutes
+import moe.lolosia.keel.host.shared.HostCalls
 import moe.lolosia.keel.host.shared.HostShared
 import moe.lolosia.keel.host.shared.HostSharedStreams
 import moe.lolosia.keel.host.sse.HostSse
@@ -40,6 +41,14 @@ import moe.lolosia.keel.host.storage.HostStorage
 
 /** 插件间调用的 Host 侧兜底超时；调用方自己的 3s 超时通常先到。 */
 private const val SERVICE_TIMEOUT_MS = 5000L
+
+/**
+ * 带心跳的共享调用在 Host 侧保留的最长时间。
+ *
+ * 真正的存活判断由两端心跳负责；这里只清理「两端都没了但没人发 RST」的残留，
+ * 每次收到 PING / PONG 都会续租。
+ */
+private const val ORPHAN_TTL_MS = 5 * 60 * 1000L
 
 /** 业务 subject 从 0x1000 开始；协议 subject 仍由各自的处理器消费。 */
 private const val BUSINESS_SUBJECT_MIN = 0x1000uL
@@ -83,13 +92,15 @@ private class Forward(
     val callerId: ULong,
     val callerCorrelation: ULong,
     val providerId: ULong,
-    val deadlineMs: Long,
+    var deadlineMs: Long,
     /** 转发给提供方时使用的 subject，回包与超时错误都原样带回。 */
     val subject: ULong,
     /** 远程构造：提供者回执后补全句柄表，并把 `SharedHandleReply` 回给创建者。 */
     val createHandle: Long? = null,
     /** `initialization` 调用：成功后转 Open，失败 / 超时转 Closed。 */
     val initializationHandle: Long? = null,
+    /** 带心跳的共享调用 id；完成 / 超时时同步清理会话表。 */
+    val callId: String? = null,
 )
 
 /** `initialization` / `initialization/...` 线名；只有创建者能在 Creating 状态调用。 */
@@ -498,10 +509,14 @@ internal object HostPump {
             callerId = event.source,
             callerCorrelation = event.correlation,
             providerId = target,
-            deadlineMs = nowMs() + debugTimeoutMs(SERVICE_TIMEOUT_MS),
+            deadlineMs = nowMs() + forwardBudget(call.callId),
             subject = HostSubjects.SHARED_CALL.toULong(),
             initializationHandle = if (initializing) call.handle else null,
+            callId = call.callId.takeIf { it.isNotEmpty() },
         )
+        if (call.callId.isNotEmpty()) {
+            HostCalls.open(call, event.source, target, correlation, nowMs())
+        }
     }
 
     /**
@@ -669,8 +684,114 @@ internal object HostPump {
         )
     }
 
+    /**
+     * 链路控制帧：按 [CallSignal.callId] 把 PING / PONG / RST 转给对端。
+     *
+     * - 会话不存在时只对 PING 回 RST（让调用方尽快失败）；
+     * - 对端不在线时对 PING 回 RST；
+     * - RST 幂等，并沿 `parentCallId` 向下清理整棵子树。
+     */
+    private fun routeCallSignal(event: HostEvent) {
+        val signal = try {
+            ServiceWire.decode(CallSignal.serializer(), event.payload ?: ByteArray(0))
+        } catch (error: Throwable) {
+            Log.warn("链路控制帧无法解码：${error.message}", tag = "Shared")
+            return
+        }
+        val subject = event.subject
+        val session = HostCalls.get(signal.callId)
+        if (session == null) {
+            if (subject == HostSubjects.CALL_PING.toULong()) {
+                sendCallSignal(
+                    event.source,
+                    HostSubjects.CALL_RST.toULong(),
+                    signal.copy(reason = CallSignal.REASON_PEER_GONE),
+                )
+            }
+            return
+        }
+
+        HostCalls.touch(signal.callId, nowMs())
+        // 心跳也算会话存活：续租 Host 侧的转发记录，避免被 orphan TTL 清掉
+        forwards.get(session.forwardCorrelation)?.let { it.deadlineMs = nowMs() + ORPHAN_TTL_MS }
+
+        val peer = HostCalls.peerOf(session, event.source) ?: return
+
+        if (subject == HostSubjects.CALL_RST.toULong()) {
+            val affected = buildList {
+                add(session)
+                addAll(HostCalls.descendants(session.callId))
+                if (signal.callId == signal.rootCallId) addAll(HostCalls.byRoot(signal.rootCallId))
+            }.distinctBy { it.callId }
+
+            affected.forEach { item ->
+                val rst = CallSignal(
+                    callId = item.callId,
+                    rootCallId = item.rootCallId,
+                    parentCallId = item.parentCallId,
+                    reason = signal.reason,
+                )
+                // 两端都通知（幂等）；发送方自己不再重复收 RST
+                listOf(item.caller, item.provider)
+                    .filter { it != event.source && pluginInbox(it) != null }
+                    .distinct()
+                    .forEach { target ->
+                        sendCallSignal(target, HostSubjects.CALL_RST.toULong(), rst)
+                    }
+                forwards.remove(item.forwardCorrelation)?.let { forward ->
+                    forward.createHandle?.let { HostShared.markClosed(it) }
+                    forward.initializationHandle?.let { HostShared.markClosed(it) }
+                }
+                HostCalls.close(item.callId)
+            }
+            return
+        }
+
+        if (pluginInbox(peer) == null) {
+            if (subject == HostSubjects.CALL_PING.toULong()) {
+                sendCallSignal(
+                    event.source,
+                    HostSubjects.CALL_RST.toULong(),
+                    signal.copy(reason = CallSignal.REASON_PEER_GONE),
+                )
+            }
+            return
+        }
+        forwardCallSignal(peer, event.source, subject, event.payload ?: ByteArray(0))
+    }
+
+    private fun forwardCallSignal(
+        pluginId: ULong,
+        source: ULong,
+        subject: ULong,
+        payload: ByteArray,
+    ): Boolean =
+        pushToPlugin(
+            pluginId = pluginId,
+            kind = KEEL_EVENT_COMMAND.toInt(),
+            subject = subject,
+            correlation = 0uL,
+            payload = payload,
+            source = source,
+            timeoutMs = REPLY_PUSH_TIMEOUT_MS,
+        )
+
+    private fun sendCallSignal(pluginId: ULong, subject: ULong, signal: CallSignal) {
+        forwardCallSignal(
+            pluginId = pluginId,
+            source = 0uL,
+            subject = subject,
+            payload = ServiceWire.encode(CallSignal.serializer(), signal),
+        )
+    }
+
+    /** 带心跳的共享调用不再受 5s 限制；旧调用方仍用原来的兜底超时。 */
+    private fun forwardBudget(callId: String): Long =
+        if (callId.isEmpty()) debugTimeoutMs(SERVICE_TIMEOUT_MS) else ORPHAN_TTL_MS
+
     /** 把提供者的回包送回调用方；correlation 换回调用方当初发出去的值。 */
     private fun completeForward(forward: Forward, reply: HostEvent) {
+        forward.callId?.let { HostCalls.close(it) }
         val createHandle = forward.createHandle
         if (createHandle != null) {
             completeCreate(forward, createHandle, reply)
@@ -759,9 +880,34 @@ internal object HostPump {
     /**
      * 插件停用 / 卸载时清掉与它相关的在途调用。
      *
-     * 提供者离线时调用方会自己超时；这里只负责不再为它保留转发记录。
+     * 另起一半：向所有相关会话的对端发 RST，避免另一端继续等一个已经消失的插件。
      */
     fun dropPlugin(pluginId: ULong) {
+        HostCalls.removePlugin(pluginId).forEach { session ->
+            val callerGone = session.caller == pluginId
+            val other = if (callerGone) session.provider else session.caller
+            val reason = if (callerGone) {
+                CallSignal.REASON_CALLER_GONE
+            } else {
+                CallSignal.REASON_PROVIDER_GONE
+            }
+            if (pluginInbox(other) != null) {
+                sendCallSignal(
+                    other,
+                    HostSubjects.CALL_RST.toULong(),
+                    CallSignal(
+                        callId = session.callId,
+                        rootCallId = session.rootCallId,
+                        parentCallId = session.parentCallId,
+                        reason = reason,
+                    ),
+                )
+            }
+            forwards.remove(session.forwardCorrelation)?.let { forward ->
+                forward.createHandle?.let { HostShared.markClosed(it) }
+                forward.initializationHandle?.let { HostShared.markClosed(it) }
+            }
+        }
         forwards.entries.removeAll { it.value.callerId == pluginId || it.value.providerId == pluginId }
     }
 
@@ -794,6 +940,14 @@ internal object HostPump {
         }
         if (event.subject == HostSubjects.SHARED_STREAM_CLOSE.toULong()) {
             routeSharedStreamClose(event)
+            return
+        }
+        // 链路控制面：PING / PONG / RST 只带 callId，由会话表找回对端
+        if (event.subject == HostSubjects.CALL_PING.toULong() ||
+            event.subject == HostSubjects.CALL_PONG.toULong() ||
+            event.subject == HostSubjects.CALL_RST.toULong()
+        ) {
+            routeCallSignal(event)
             return
         }
 
@@ -1167,6 +1321,7 @@ internal object HostPump {
                 // 半成品（构造 / 初始化）没有成功回执，超时后不再对外可用
                 forward.createHandle?.let { HostShared.markClosed(it) }
                 forward.initializationHandle?.let { HostShared.markClosed(it) }
+                forward.callId?.let { HostCalls.close(it) }
                 val reason =
                     if (forward.subject == KEEL_SUBJECT_MESSAGE.toULong()) "message timed out"
                     else "service call timed out"

@@ -2,6 +2,7 @@ package moe.lolosia.keel.api.worker
 
 import kotlinx.cinterop.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.decodeFromString
@@ -144,6 +145,8 @@ object PluginWorker {
             instance.onEnable()
             PluginRoutes.publish()
             PluginResources.publish()
+            // 入站调用会话的失联检查：全插件共用一条定时协程
+            CallRegistry.startWatchdog()
             out.pointed.on_event = staticCFunction(::dispatch)
             KEEL_OK
         } catch (e: Throwable) {
@@ -176,6 +179,7 @@ object PluginWorker {
         PluginRoutes.reset()
         PluginResources.reset()
         PublicApiObjects.reset()
+        CallRegistry.reset()
         SharedStreams.reset()
         LogSubscriptions.reset()
         WorkerScheduler.reset()
@@ -263,6 +267,9 @@ private fun dispatchEventBody(e: KeelEvent) {
             HostSubjects.PUBLIC_API_CREATE.toULong() -> handleSharedCreate(e)
             HostSubjects.SHARED_STREAM_PULL.toULong() -> handleSharedStreamPull(e)
             HostSubjects.SHARED_STREAM_CLOSE.toULong() -> handleSharedStreamClose(e)
+            HostSubjects.CALL_PING.toULong() -> handleCallPing(e)
+            HostSubjects.CALL_PONG.toULong() -> handleCallPong(e)
+            HostSubjects.CALL_RST.toULong() -> handleCallRst(e)
             KEEL_SUBJECT_AUTHN.toULong() -> handleAuthn(e)
             KEEL_SUBJECT_AUTHZ.toULong() -> handleAuthz(e)
             KEEL_SUBJECT_LOG_WAKE.toULong() -> LogSubscriptions.signal(e.correlation.toLong())
@@ -503,13 +510,69 @@ private fun handleSharedCreate(event: KeelEvent) {
     replyCompleteWithPayload(event, ServiceWire.encode(SharedCreateReply.serializer(), reply))
 }
 
-/** 处理 Host 转来的共享对象调用：解码信封 → 本地 / 声明方分发 → 回包。 */
+/**
+ * 处理 Host 转来的共享对象调用：解码信封 → 本地 / 声明方分发 → 回包。
+ *
+ * 分发放到 compute 线程：长任务（AI 等）执行期间 Worker 泵仍能处理心跳与 RST，
+ * 否则 PING 会排在长调用后面，被误判为“泵已死”。
+ */
 private fun handleSharedCall(event: KeelEvent) {
     val call = ServiceWire.decode(SharedCall.serializer(), payloadOf(event))
-    val reply = runBlocking {
-        PublicApiObjects.dispatch(call, event.source.toLong())
+    val callerModule = event.source.toLong()
+    val subject = event.subject
+    val correlation = event.correlation
+    val json = Json
+    val context = if (call.callId.isEmpty()) {
+        null
+    } else {
+        CallContext(
+            callId = call.callId,
+            rootCallId = call.rootCallId.ifEmpty { call.callId },
+            parentCallId = call.parentCallId,
+        )
     }
-    replyCompleteWithPayload(event, reply)
+
+    // 先登记再启动：RST / PING 可能紧接着到达
+    val job = WorkerScope.launch(start = CoroutineStart.LAZY) {
+        try {
+            val reply = PublicApiObjects.dispatch(call, callerModule)
+            context?.let { CallRegistry.removeIncoming(it.callId) }
+            replyCompleteWithPayload(subject, correlation, reply)
+        } catch (e: CancellationException) {
+            // 被 RST 或停用取消：不再制造回包
+            context?.let { CallRegistry.removeIncoming(it.callId) }
+            throw e
+        } catch (t: Throwable) {
+            context?.let { CallRegistry.removeIncoming(it.callId) }
+            val payload = json
+                .encodeToString(t.toKeelError(plugin = PluginWorker.pluginId.toString()))
+                .encodeToByteArray()
+            replyCompleteWithPayload(subject, correlation, payload, KEEL_ERR_FAILED.toInt())
+        }
+    }
+    if (context != null) {
+        CallRegistry.registerIncoming(context, callerModule, job)
+    }
+    job.start()
+}
+
+/** 调用方探活：续租入站会话并回 PONG。 */
+private fun handleCallPing(event: KeelEvent) {
+    val signal = ServiceWire.decode(CallSignal.serializer(), payloadOf(event))
+    CallRegistry.touchIncoming(signal.callId)
+    CallRegistry.sendPong(signal)
+}
+
+/** 提供方还活着：重置调用方的静默计时。 */
+private fun handleCallPong(event: KeelEvent) {
+    val signal = ServiceWire.decode(CallSignal.serializer(), payloadOf(event))
+    CallRegistry.onPong(signal.callId)
+}
+
+/** 上游 / 下游中止：取消本地任务或让等待方抛出明确异常。 */
+private fun handleCallRst(event: KeelEvent) {
+    val signal = ServiceWire.decode(CallSignal.serializer(), payloadOf(event))
+    CallRegistry.onRst(signal)
 }
 
 /**

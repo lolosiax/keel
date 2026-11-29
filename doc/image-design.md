@@ -514,9 +514,9 @@ interface ProcessorService {
   则 B 成为 owner，B 必须存活到使用方释放。
 - **每次 `Image` 方法都是一跳 RPC**：A → B 一次，B → 图片服务一次；不是零成本本地调用，
   但避免了像素序列化。
-- **超时**：当前插件侧调用默认 3 秒、Host 转发默认 5 秒；目标是改成链路心跳 + RST，
+- **超时**：链路已改为心跳 + RST（见 [public-api-design.md](public-api-design.md) §8.5），
   不设框架级总超时，业务时长由 `withTimeout` 决定。大图 `encode` / `resize` 走
-  “提交任务 + 进度/结果 Flow”的异步模式（见 [public-api-design.md](public-api-design.md) §8.5）。
+  “提交任务 + 进度/结果 Flow”的异步模式。
 - **没有逐对象 ACL**：拿到句柄就能调它的方法；把代理传给 B 等于授予 B 访问这张图的能力。
 
 数量级上，A → B 传的是 16 字节左右的 `SharedRef`，不是 432MB 的像素；
@@ -613,8 +613,8 @@ resource.open(offset = 0, length = 256L * 1024).collect { chunk ->
    `decodeScaled` 的源尺寸上限是否要单独放宽。
 6. 派生图 key 的规范：是否允许跨重启命中（当前不持久化）。
 7. 可替换实现：第三方图片服务插件与默认实现同时存在时的加载顺序与 `provides` 约定。
-8. 跨插件图片操作的超时：当前插件侧 3 秒 / Host 5 秒；目标是心跳 + RST、
-   业务 `withTimeout`，大图 `encode` / `resize` 走 Job + 进度 Flow，
+8. 跨插件图片操作的超时：链路已改为心跳 + RST、业务 `withTimeout`，
+   大图 `encode` / `resize` 走 Job + 进度 Flow，
    见 [public-api-design.md](public-api-design.md) §8.5。
 
 ---

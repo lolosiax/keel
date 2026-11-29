@@ -89,6 +89,24 @@ object HostSubjects {
      */
     const val SSE_BROADCAST: Long = 0x1019L
 
+    /**
+     * 控制：调用链路心跳；载荷见 `CallSignal`。
+     *
+     * 调用方按 [CallSignal.callId] 周期性发送，提供方回 [CALL_PONG]；
+     * Host 按会话表把帧转给对端，不进入业务收件箱的优先级判断。
+     */
+    const val CALL_PING: Long = 0x101EL
+
+    /** 控制：心跳应答；载荷见 `CallSignal`。 */
+    const val CALL_PONG: Long = 0x101FL
+
+    /**
+     * 控制：中止调用；载荷见 `CallSignal`。
+     *
+     * 幂等；Host 会沿调用树把 RST 传给所有相关的上下游。
+     */
+    const val CALL_RST: Long = 0x1020L
+
     /** 请求：拉取共享对象流的下一块；载荷见 [SharedStreamPullRequest]。 */
     const val SHARED_STREAM_PULL: Long = 0x101CL
 

@@ -1338,7 +1338,11 @@ internal class KeelPublicApiGenerator(
                     "    override ${if (method.suspend) "suspend " else ""}fun " +
                         "${method.name}(${signature(method.params)}): ${method.resultFqn} {"
                 )
-                val call = apiBridgeCall(model, method, handle, "Call")
+                val call = if (method.suspend) {
+                    apiBridgeCallAsync(model, method, handle, "Call")
+                } else {
+                    apiBridgeCall(model, method, handle, "Call")
+                }
                 when (val result = method.result) {
                     Wire.Unit -> appendLine("        $call")
                     is Wire.Shared -> {
@@ -1365,6 +1369,24 @@ internal class KeelPublicApiGenerator(
     ): String {
         val payload = payloadExpression(model, method, argsSuffix)
         return "PublicApiBridge.call(" +
+            "$handle, \"${escape(model.id)}\", \"${escape(lineName)}\", $payload)"
+    }
+
+    /**
+     * `suspend` 方法的代理不阻塞调用线程：走 [PublicApiBridge.callAsync]。
+     *
+     * 它同时让嵌套调用继承协程上下文里的 `CallContext`（root / parent callId），
+     * Host 才能沿调用树传播 RST。
+     */
+    private fun apiBridgeCallAsync(
+        model: TypeModel,
+        method: Method,
+        handle: String,
+        argsSuffix: String,
+        lineName: String = method.name,
+    ): String {
+        val payload = payloadExpression(model, method, argsSuffix)
+        return "PublicApiBridge.callAsync(" +
             "$handle, \"${escape(model.id)}\", \"${escape(lineName)}\", $payload)"
     }
 
@@ -1562,7 +1584,7 @@ internal class KeelPublicApiGenerator(
     }
 
     private fun proxyBody(model: TypeModel, method: Method, indent: String): String = buildString {
-        val call = bridgeCall(model, method)
+        val call = if (method.suspend) bridgeCallAsync(model, method) else bridgeCall(model, method)
         when (val result = method.result) {
             Wire.Unit -> appendLine("$indent$call")
             is Wire.Shared -> append(decodeSharedResult(result, call, "$indent ", ""))
@@ -1614,6 +1636,12 @@ internal class KeelPublicApiGenerator(
     private fun bridgeCall(model: TypeModel, method: Method): String {
         val payload = payloadExpression(model, method, "Call")
         return "PublicApiBridge.call(" +
+            "proxyHandle, \"${escape(model.id)}\", \"${method.name}\", $payload)"
+    }
+
+    private fun bridgeCallAsync(model: TypeModel, method: Method): String {
+        val payload = payloadExpression(model, method, "Call")
+        return "PublicApiBridge.callAsync(" +
             "proxyHandle, \"${escape(model.id)}\", \"${method.name}\", $payload)"
     }
 
@@ -1695,6 +1723,8 @@ internal class KeelPublicApiGenerator(
         appendLine("import moe.lolosia.keel.api.share.PublicApiDirectory")
         appendLine("import moe.lolosia.keel.api.share.PublicApiDispatcher")
         appendLine("import moe.lolosia.keel.api.share.SharedRef")
+        appendLine("import kotlinx.coroutines.sync.Mutex")
+        appendLine("import kotlinx.coroutines.sync.withLock")
         if (usesFlow(model.methods)) {
             appendLine("import moe.lolosia.keel.api.share.SharedStreamRef")
             appendLine("import moe.lolosia.keel.api.share.SharedStreams")
@@ -1711,6 +1741,7 @@ internal class KeelPublicApiGenerator(
         appendLine("    override val typeId: String = \"${escape(model.id)}\"")
         appendLine()
         appendLine("    private val shadows = mutableMapOf<Long, ${model.shadowFqn}>()")
+        appendLine("    private val shadowLock = Mutex()")
         appendLine()
         appendLine("    override suspend fun dispatch(")
         appendLine("        handle: Long,")
@@ -1719,7 +1750,7 @@ internal class KeelPublicApiGenerator(
         appendLine("        callerModule: Long,")
         appendLine("        overrides: Set<String>,")
         appendLine("    ): ByteArray {")
-        appendLine("        val shadow = shadows.getOrPut(handle) { ${model.shadowFqn}() }")
+        appendLine("        val shadow = shadowLock.withLock { shadows.getOrPut(handle) { ${model.shadowFqn}() } }")
         appendLine("        return when (method) {")
         model.methods.forEach { method ->
             appendLine("            \"${method.name}\" -> {")
@@ -1755,8 +1786,8 @@ internal class KeelPublicApiGenerator(
         appendLine("        }")
         appendLine("    }")
         appendLine()
-        appendLine("    private fun forward(handle: Long, method: String, payload: ByteArray): ByteArray =")
-        appendLine("        PublicApiBridge.call(handle, typeId, method, payload, owner = true)")
+        appendLine("    private suspend fun forward(handle: Long, method: String, payload: ByteArray): ByteArray =")
+        appendLine("        PublicApiBridge.callAsync(handle, typeId, method, payload, owner = true)")
         appendLine("}")
     }
 

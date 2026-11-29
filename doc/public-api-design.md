@@ -551,7 +551,7 @@ interface ImageResource {
 
 ---
 
-### 8.5 心跳、RST 与长时间调用（待实施）
+### 8.5 心跳、RST 与长时间调用（已实施）
 
 当前实现有两道硬上限：
 
@@ -642,7 +642,31 @@ interface ImageResource {
 - 长任务长时间无数据但有心跳，不被误杀；
 - RST 后 owner 侧的协程 / Job 确实停止。
 
-当前 `@PublicApi` 仍受 3s / 5s 限制；这一节是后续实现项，不是现状。
+#### 实现落点
+
+- 协议：`SharedCall.callId/rootCallId/parentCallId`、`CallSignal`、`HostSubjects.CALL_PING/PONG/RST`；
+- 插件侧：`CallRegistry` 维护出站 / 入站会话，`CallContext` 放进协程上下文让嵌套调用继承调用树；
+  `callHostAsync` / `callHostOnWorker` 的时限改为**静默阈值**（默认 2s PING、连续 3 次无响应判死），
+  收到 PONG 续租，超时或调用方取消时发 RST；
+- 提供方：`SHARED_CALL` 分发从 Worker 泵移到 `WorkerScope`，长任务执行期间泵仍能处理心跳；
+  入站会话带失联看门狗，超时取消本地协程；
+- Host：`HostCalls` 按 `callId` 记录两端与调用树，控制帧走独立路由；带心跳的共享调用不再套
+  5s 转发超时，改用 orphan TTL（收到 PING/PONG 续租）；插件停用时向所有相关对端发 RST；
+- 生成器：`suspend` 方法的代理 / 影子转发改走 `PublicApiBridge.callAsync`，基类镜像的
+  `base.*` 仍保持同步语义；影子表加锁以适配并发分发。
+
+#### 验证
+
+- `keel-plugin-dog` + `keel-plugin-animal` 冒烟通过（`SpawnAnimal` 构造 / 初始化、跨插件
+  `register`、`Flow<Int>` / `Flow<ByteArray>`、停用清理）；
+- 临时把 `AnimalPlugin.register` 改成 `delay(8000)` 后冒烟仍通过，确认跨插件 8s 调用不再被
+  旧的 3s / 5s 上限打断。
+
+#### 未覆盖
+
+- 真正的优先级队列还没进 ABI：控制帧与业务事件共用插件收件箱，靠「分发不占泵」保证及时性；
+  极端拥塞下仍可能丢一两个 PING，由连续 3 次判死兜底。
+- `@PublicApi` 方法现在可能在多个 compute 线程并发执行；有状态实现需要自己保证线程安全。
 
 ---
 
@@ -669,7 +693,7 @@ interface ImageResource {
 | 2c-2 | 提供者侧：`@Singleton` 实现依赖里的 `@PublicApi` 契约，只生成 dispatcher / 注册 | 已完成 |
 | 2d | 访问器补齐 `ctx.xxxOrNull`；Host 同 typeId / `provides` 首提供者胜出 | 已完成 |
 | 2e | 跨运行时 `Flow<T>`：`SharedStreams`、`Wire.Flow`、`SHARED_STREAM_PULL/CLOSE` | 已完成（见 §8.4） |
-| 2f | 心跳 / RST / 长任务：`CALL_PING/PONG/RST`、`CallSession`、控制车道、业务 `withTimeout` | 待实施（见 §8.5） |
+| 2f | 心跳 / RST / 长任务：`CALL_PING/PONG/RST`、`CallSession`、控制车道、业务 `withTimeout` | 已完成（见 §8.5） |
 | 3 | v1 迁移：hello → basic-biz / rbac → 删除 `@ModuleService` | 已完成；rbac 默认实现 `keel-plugin-basic-rbac` 已落地 |
 
 2b 最初采用 V1 提交制：KMP 下 KSP 的 `CodeGenerator` 只能写目标 fragment，commonMain 看不到生成声明；
