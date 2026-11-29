@@ -1,15 +1,29 @@
 import groovy.json.JsonSlurper
 import moe.lolosia.keel.gradle.common.*
+import org.gradle.api.publish.maven.MavenPublication
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
 
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
     alias(libs.plugins.kotlin.serialization)
     id("moe.lolosia.keel.plugin")
+    `maven-publish`
 }
 
 group = "moe.lolosia.keel.plugins"
 version = libs.versions.keel.get()
+
+apply(from = "../gradle/publishing.gradle.kts")
+
+// 插件包以 .keel 工件发布，供外部插件在 requires 里声明 basic-biz 时自动装配
+publishing {
+    publications {
+        create<MavenPublication>("keel") {
+            artifactId = "keel-plugin-basic-biz"
+            artifact(tasks.named("keelPackageRelease")) { extension = "keel" }
+        }
+    }
+}
 
 // 目标 / sharedLib / keel-api 依赖 / opt-in 由 moe.lolosia.keel.plugin 自动补齐
 keel {

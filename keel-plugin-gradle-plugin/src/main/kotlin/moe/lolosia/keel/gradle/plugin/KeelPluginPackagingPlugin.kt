@@ -326,9 +326,16 @@ class KeelPluginPackagingPlugin : Plugin<Project> {
             // plugin.json 的 requires 自动映射成同名能力包，版本与本插件一致
             val explicit = extension.runPlugins.toMutableList()
             readRequires(manifest).forEach { id ->
-                val artifact = CAPABILITY_ARTIFACTS[id] ?: return@forEach
-                if (explicit.none { it.contains(":$artifact:") }) {
-                    explicit += "moe.lolosia.keel:$artifact:$version@keel"
+                val artifact = CAPABILITY_ARTIFACTS[id]
+                if (artifact == null) {
+                    project.logger.warn(
+                        "plugin.json 的 requires 里有未登记的能力：$id；" +
+                            "请在 keel { plugin { runPlugin(...) } } 里显式提供对应 .keel"
+                    )
+                    return@forEach
+                }
+                if (explicit.none { it.contains(":${artifact.name}:") }) {
+                    explicit += "${artifact.group}:${artifact.name}:$version@keel"
                 }
             }
             explicit.forEach { coordinate ->
@@ -480,11 +487,16 @@ class KeelPluginPackagingPlugin : Plugin<Project> {
             "kotlin.io.encoding.ExperimentalEncodingApi",
         )
 
+        /** 能力 id 对应的 Maven 坐标；插件与能力包的 group 不同。 */
+        private data class CapabilityArtifact(val group: String, val name: String)
+
         /** `requires` 里的能力 id → 运行期要加的 `.keel` 工件。 */
         val CAPABILITY_ARTIFACTS = mapOf(
-            "database" to "keel-database-mariadb",
-            "basic-biz" to "keel-plugin-basic-biz",
-            "rbac" to "keel-plugin-rbac",
+            "database" to CapabilityArtifact("moe.lolosia.keel", "keel-database-mariadb"),
+            "image" to CapabilityArtifact("moe.lolosia.keel.plugins", "keel-plugin-image"),
+            "basic-biz" to CapabilityArtifact("moe.lolosia.keel.plugins", "keel-plugin-basic-biz"),
+            "rbac" to CapabilityArtifact("moe.lolosia.keel.plugins", "keel-plugin-basic-rbac"),
+            "ai" to CapabilityArtifact("moe.lolosia.keel.plugins", "keel-plugin-ai"),
         )
     }
 }
