@@ -1057,18 +1057,19 @@ keel 统一 `MutableList` + 默认空列表；排序用显式 order 列 + `order
 已完成：SQLite 驱动与 `keel-thirdparty` native 消费、`Context` 数据库扩展、
 router KSP 的 `DbContext` 清理、ORM 三件套（`keel-orm` / `keel-orm-ksp` /
 `moe.lolosia.keel.database`）、D1 类型映射与垂直切片、D2 的关联 / 图写入 /
-软删除 / 审计 / 乐观锁、批量插入、流式结果、单列与子查询、`has*` 访问器。
+软删除 / 审计 / 乐观锁、批量插入、流式结果、单列与子查询、`has*` 访问器；
+api 生成已迁到 `build/generated/keel/api`，`keelApiCheck` 于 2026-11-28 退役。
 
 按依赖顺序剩余：
 
-1. **MariaDB 真实驱动（已完成 mingwX64，剩生产化）**
+1. **MariaDB 真实驱动（已完成，三目标）**
    - 已完成：连接池 / 预处理 / `utf8mb4` / 线程初始化 / 线程局部错误 /
-     `last_insert_id` / `ping`；`.keel` 带 `libmariadb.dll`；Host 整目录物化；
+     `last_insert_id` / `ping` / 指标 / 重连；Host 整目录物化；
    - Connector/C 已迁到 `keel-thirdparty`：`gradle/mariadb.gradle.kts` 下载源码、
-     CMake + Ninja + K/N clang 构建 `libmariadb` 共享库，stage 后发布
-     `moe.lolosia.keel.thirdparty:mariadb-mingwX64:3.4.7-keel.1`；
-     `keel-database-mariadb` 通过 composite / Maven zip 消费。
-   - 剩余：Linux 的 OpenSSL / rpath 与 `sslmode` 配置，连接池指标 / 重连。
+     CMake + Ninja + K/N clang 构建 `libmariadb` 共享库，stage 后发布；
+   - Linux 目标用 Ubuntu jammy 的 OpenSSL 3.0.2 头与运行库交叉构建，
+     `libssl.so.3` / `libcrypto.so.3` 随包，`$ORIGIN` rpath；WSL 与 RK3566 真库冒烟通过；
+   - 剩余：`sslmode` 仍只从环境变量读，等第 4 条的 `application.yaml` 接线。
 2. **ABI v2 的 Host/插件接线（已完成）**
    - `KeelDbConfig.options`、`KeelHostApi` 的 `dialect` / `features`；
    - `KeelDbValue` 的 DECIMAL / TIMESTAMP / JSON / UUID；
@@ -1103,6 +1104,3 @@ router KSP 的 `DbContext` 清理、ORM 三件套（`keel-orm` / `keel-orm-ksp` 
 10. **自动化测试**
     - 把 hello 里的 SQLite conformance 固化成可重复执行的测试（当前靠 Host 冒烟）；
     - MariaDB 一套同等的 conformance。
-11. **api 生成迁到 build 目录**
-    - 与 ORM 同样由 Gradle 参与，V1 提交制退役；
-      见 [public-api-design.md](public-api-design.md) §4.2。

@@ -812,12 +812,12 @@ Keel 处于 `0.2.0-SNAPSHOT`。宿主、C ABI、插件加载、HTTP 路由、日
 | 注解路由生成 | 可用 | `@Controller` / `@GET` 等生成 `KeelPluginRoutes` |
 | 权限判定 | 可用 | Host 认证 / 授权中间件 + `authn` / `authz` SPI，401 / 403 / 503；含默认 RBAC 实现 |
 | 数据库能力包 | 可用 | SQLite + 真实 MariaDB Connector/C 后端（mingwX64 / linuxX64 / linuxArm64，Linux 的 OpenSSL 运行库随包） |
-| ORM（单表） | 可用 | `@Table` → `EntityMeta` / 类型安全列 / `OrmMetaBootstrap`；查询 / CRUD / 分页 / 事务 |
+| ORM | 可用 | `@Table` → `EntityMeta` / 类型安全列 / `OrmMetaBootstrap`；查询 / CRUD / 分页 / 事务 / 关联补全 / 对象图 / 批量 / 流式 / 子查询 |
 | `Context` 数据库扩展 | 可用 | `ctx.database` / `transaction` / `execute` / `query(sql)`；缺包时 503 |
 | JSON 信封与响应头 | 可用 | 生成的控制器会包 JSON 信封；插件响应头已能写到客户端 |
-| 流式响应 | 契约已定义 | `ResponseBody.Stream` 尚未接入 HTTP 分发 |
-| release 宿主 | 可用 | 插件 HTTP 路由已在 mingwX64 冒烟通过；Linux 目标待复测 |
-| 单文件内嵌插件 | mingwX64 可用 | 预编译 launcher + 内存 bundle；Linux trailer 读取待验证 |
+| 流式响应 | 可用 | `ResponseBody.Stream` 已接入 HTTP 分发，Host 分块回写 |
+| release 宿主 | 可用 | mingwX64 / linuxX64 / linuxArm64 均已冒烟 |
+| 单文件内嵌插件 | 可用 | 预编译 launcher + 内存 bundle；Windows PE 资源与 Linux trailer 均验证 |
 | 发布产物 | 可用 | `gradlew publishAllToMavenLocal`；业务插件应用 `moe.lolosia.keel.publish` |
 | 自动化测试 | 未接入 | 以编译、`--inspect` 与启动冒烟验证 |
 

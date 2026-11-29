@@ -121,7 +121,7 @@ Keel is built around a componentized plug-in model. Components ship as independe
 | --- | --- |
 | `keel-api` | Plugin contract: lifecycle, context, routing, scheduling, logging, events, and messaging |
 | `keel-host` | Host: plugin loading, lifecycle, event pump, Ktor engine, route table, console, and shutdown |
-| `keel-launcher` | Single-file distribution entry: statically links the host and opens the embedded plugin bundle (mingwX64 verified; Linux pending) |
+| `keel-launcher` | Single-file distribution entry: statically links the host and opens the embedded plugin bundle (mingwX64 and Linux verified) |
 | `keel-abi` | C ABI headers and per-target static libraries: queues, events, bootstrap, console, and crash handling |
 | `keel-classpath` | Read-only resource layer: zip, directory, prefix view, and streaming reads |
 | `keel-classpath-full` | Host registry, generation-aware resource references, and cross-module proxies |
@@ -806,11 +806,11 @@ Keel is at `0.2.0-SNAPSHOT`. The host, C ABI, plugin loading, HTTP routing, logg
 | Annotation route generation | Available | `@Controller` / `@GET` etc. generate `KeelPluginRoutes` |
 | Permission checks | Available | Host middleware with `authn` / `authz` SPI, 401 / 403 / 503; RBAC default implementation |
 | JSON envelope and response headers | Available | Generated controllers envelope business objects; plugin response headers reach the client |
-| Streaming responses | Contract defined | `ResponseBody.Stream` is not connected to HTTP dispatch |
+| Streaming responses | Available | `ResponseBody.Stream` is connected to HTTP dispatch; the host writes chunks |
 | Database drivers | Available | SQLite plus a real MariaDB Connector/C backend (mingwX64 / linuxX64 / linuxArm64; Linux bundles its OpenSSL runtime) |
-| ORM (single table) | Available | `@Table` → `EntityMeta` / typed columns / `OrmMetaBootstrap`; query, CRUD, paging, transactions |
-| Release host | Available | HTTP plugin routes smoke-tested on mingwX64; Linux targets pending |
-| Single-file plugin embedding | Available on mingwX64 | Prebuilt launcher + in-memory bundle; Linux trailer reading pending |
+| ORM | Available | `@Table` → `EntityMeta` / typed columns / `OrmMetaBootstrap`; query, CRUD, paging, transactions, associations, object graphs, batch insert, streaming, subqueries |
+| Release host | Available | Plugin HTTP routes smoke-tested on mingwX64, linuxX64, and linuxArm64 |
+| Single-file plugin embedding | Available | Prebuilt launcher + in-memory bundle; Windows PE resource and Linux trailer both verified |
 | Publishing artifacts | Available | `gradlew publishAllToMavenLocal`; business plugins apply `moe.lolosia.keel.publish` |
 | Automated tests | Not connected | Validation uses compilation, `--inspect`, and startup smoke tests |
 

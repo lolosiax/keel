@@ -111,8 +111,8 @@ private fun libraryName(target: String): String =
 /**
  * 参与构建的目标。
  *
- * Linux 目标的 Connector/C 暂不带 TLS（`WITH_SSL=OFF`），`sslmode` 配置不可用；
- * 需要时再补 OpenSSL 的源码构建。默认只编宿主目标，避免拖慢 `buildAll`。
+ * Linux 目标的 Connector/C 用 OpenSSL 3.0.2 交叉构建，`libssl.so.3` / `libcrypto.so.3`
+ * 随包分发，`sslmode` 可用。默认只编宿主目标，避免拖慢 `buildAll`。
  */
 val requestedTargets: List<String> =
     (findProperty("keel.db.targets") as String?)
