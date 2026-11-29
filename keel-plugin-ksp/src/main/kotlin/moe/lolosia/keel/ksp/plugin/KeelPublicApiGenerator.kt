@@ -114,6 +114,22 @@ internal class KeelPublicApiGenerator(
 
     private class Instantiation(val expression: String, val usesPlugin: Boolean)
 
+    /** 一个 `@Inject` 属性的解析结果；[local] 决定走本地注册表还是 `PluginContext` 访问器。 */
+    private class InjectProperty(
+        val name: String,
+        val typeFqn: String,
+        val nullable: Boolean,
+        val local: Boolean,
+        val accessor: String,
+        val accessorPackage: String,
+    )
+
+    /** 一个含 `@Inject` 属性的目标类。 */
+    private class InjectTarget(
+        val fqn: String,
+        val properties: List<InjectProperty>,
+    )
+
     private class SingletonProvider(
         val declaration: KSClassDeclaration,
         val implFqn: String,
@@ -294,6 +310,17 @@ internal class KeelPublicApiGenerator(
             packageName = main.packageName.asString(),
             code = renderSetup(mainFqn, allModels, handlerEntries, allProviders, unionProviders),
             dependencies = dependencies,
+        )
+        emitInjector(
+            mainFqn = mainFqn,
+            targets = collectInjectTargets(
+                resolver,
+                localContracts = (
+                    allProviders.flatMap { it.contracts } +
+                        unionProviders.flatMap { it.contracts } +
+                        allModels.filter { it.fqn == mainFqn && it.kind == Kind.PLUGIN }
+                    ).map { it.fqn }.toSet(),
+            ),
         )
 
         if (contractFirst) {
@@ -1885,6 +1912,8 @@ internal class KeelPublicApiGenerator(
         val main = models.firstOrNull { it.fqn == mainFqn && it.kind == Kind.PLUGIN }
         val handlerByTarget = handlers.associateBy { it.target }
         val handleTypes = models.filter { !it.isValue }
+        // 注入必须在所有单例登记完成之后统一执行，否则先注入的目标查不到后登记的实现
+        val injections = mutableListOf<String>()
         val usesPlugin = main != null || handlers.any { it.usesPlugin } ||
             providers.any { it.usePlugin } || unionProviders.any { it.usePlugin }
 
@@ -1942,6 +1971,10 @@ internal class KeelPublicApiGenerator(
                 appendLine("            dispatcher = $dispatcher,")
                 appendLine("            singleton = true,")
                 appendLine("        )")
+                appendLine(
+                    "        moe.lolosia.keel.api.di.InjectionRegistry.register(\"${escape(main.fqn)}\", pluginInstance)"
+                )
+                injections += "pluginInstance"
             }
         }
         providers.forEach { provider ->
@@ -1961,7 +1994,11 @@ internal class KeelPublicApiGenerator(
                 appendLine("            dispatcher = ${contract.dispatcherFqn}(${args.joinToString(", ")}),")
                 appendLine("            singleton = true,")
                 appendLine("        )")
+                appendLine(
+                    "        moe.lolosia.keel.api.di.InjectionRegistry.register(\"${escape(contract.fqn)}\", $instance)"
+                )
             }
+            injections += instance
         }
         unionProviders.forEach { provider ->
             val instance = provider.simpleName.replaceFirstChar { it.lowercaseChar() } + "Instance"
@@ -1990,7 +2027,14 @@ internal class KeelPublicApiGenerator(
             }
             appendLine("            singleton = ${provider.singleton},")
             appendLine("        )")
+            provider.contracts.forEach { contract ->
+                appendLine(
+                    "        moe.lolosia.keel.api.di.InjectionRegistry.register(\"${escape(contract.fqn)}\", $instance)"
+                )
+            }
+            injections += instance
         }
+        injections.forEach { appendLine("        KeelPluginInjector.inject($it, context)") }
         appendLine("    }")
         appendLine()
         appendLine("    override fun release(plugin: Plugin) {}")
@@ -2268,6 +2312,151 @@ internal class KeelPublicApiGenerator(
         declaration.annotations.any { it.isNamed(SERIALIZABLE) } ||
             declaration.annotations.any { it.isNamed(SERIALIZABLE_WITH) }
 
+    /**
+     * 收集 `@Inject` 属性，按目标类分组。
+     *
+     * 只接受 `@PublicApi` 接口契约：声明方已经生成了 `PluginContext.<name>` 访问器，
+     * 注入时直接复用，不另建一张类型表。
+     */
+    private fun collectInjectTargets(
+        resolver: Resolver,
+        localContracts: Set<String>,
+    ): List<InjectTarget> {
+        val grouped = LinkedHashMap<KSClassDeclaration, MutableList<InjectProperty>>()
+        val accessorPackages = mutableMapOf<String, String>()
+
+        resolver.getSymbolsWithAnnotation(INJECT)
+            .filterIsInstance<KSPropertyDeclaration>()
+            .forEach { property ->
+                val owner = property.parentDeclaration as? KSClassDeclaration
+                if (owner == null || owner.classKind != ClassKind.CLASS) {
+                    logger.warn("@Inject 只能标在普通类的属性上：${property.simpleName.asString()}", property)
+                    return@forEach
+                }
+                if (!property.isMutable) {
+                    logger.error("@Inject 属性必须是 var：${owner.simpleName.asString()}.${property.simpleName.asString()}", property)
+                    return@forEach
+                }
+                if (property.visibility() == Visibility.PRIVATE || property.visibility() == Visibility.PROTECTED) {
+                    logger.error(
+                        "@Inject 属性不能是 private / protected：${owner.simpleName.asString()}.${property.simpleName.asString()}",
+                        property,
+                    )
+                    return@forEach
+                }
+                val type = property.type.resolve()
+                if (type.arguments.isNotEmpty()) {
+                    logger.warn("@Inject 不支持泛型类型，已跳过：${property.simpleName.asString()}", property)
+                    return@forEach
+                }
+                val contract = type.declaration as? KSClassDeclaration
+                if (contract == null ||
+                    contract.classKind != ClassKind.INTERFACE ||
+                    contract.annotations.none { it.isNamed(PUBLIC_API) } ||
+                    isSerializable(contract)
+                ) {
+                    logger.warn(
+                        "@Inject 的类型必须是 @PublicApi 接口契约，已跳过：" +
+                            "${owner.simpleName.asString()}.${property.simpleName.asString()}",
+                        property,
+                    )
+                    return@forEach
+                }
+                val accessor = contract.simpleName.asString().replaceFirstChar { it.lowercaseChar() }
+                val accessorPackage = contract.packageName.asString()
+                val typeFqn = contract.qualifiedName?.asString() ?: return@forEach
+                val local = typeFqn in localContracts
+                val previous = accessorPackages.putIfAbsent(accessor, accessorPackage)
+                if (previous != null && previous != accessorPackage) {
+                    logger.warn(
+                        "@Inject 访问器名冲突：$accessor（$previous / $accessorPackage），已跳过",
+                        property,
+                    )
+                    return@forEach
+                }
+                grouped.getOrPut(owner) { mutableListOf() } += InjectProperty(
+                    name = property.simpleName.asString(),
+                    typeFqn = typeFqn,
+                    nullable = type.isMarkedNullable,
+                    local = local,
+                    accessor = accessor,
+                    accessorPackage = accessorPackage,
+                )
+            }
+
+        return grouped.mapNotNull { (owner, properties) ->
+            val fqn = owner.qualifiedName?.asString() ?: return@mapNotNull null
+            InjectTarget(fqn, properties)
+        }
+    }
+
+    /** 生成 `KeelPluginInjector`；没有 `@Inject` 时也生成空实现，Worker 可无条件引用。 */
+    private fun emitInjector(mainFqn: String, targets: List<InjectTarget>) {
+        val packageName = mainFqn.substringBeforeLast('.')
+        val accessors = targets
+            .flatMap { it.properties }
+            .filterNot { it.local }
+            .associate { it.accessor to it.accessorPackage }
+        val code = buildString {
+            appendLine(API_HEADER)
+            appendLine("package $packageName")
+            appendLine()
+            appendLine("import moe.lolosia.keel.api.PluginContext")
+            appendLine("import moe.lolosia.keel.api.share.GeneratedInjector")
+            accessors.forEach { (name, pkg) ->
+                if (pkg != packageName) appendLine("import $pkg.$name")
+            }
+            appendLine()
+            appendLine("/** 本插件的 `@Inject` 注入器；每次进入运行时先 reset，再按目标注入。 */")
+            appendLine("object KeelPluginInjector : GeneratedInjector {")
+            appendLine()
+            appendLine("    private val targets = mutableListOf<Any>()")
+            appendLine()
+            appendLine("    override fun reset() {")
+            appendLine("        targets.clear()")
+            appendLine("        moe.lolosia.keel.api.di.InjectionRegistry.clear()")
+            appendLine("    }")
+            appendLine()
+            appendLine("    override fun inject(target: Any, context: PluginContext) {")
+            if (targets.isEmpty()) {
+                appendLine("        // 没有 @Inject 目标")
+            } else {
+                appendLine("        when (target) {")
+                targets.forEachIndexed { index, target ->
+                    appendLine("            is ${target.fqn} -> injectTarget$index(target, context)")
+                }
+                appendLine("        }")
+            }
+            appendLine("        if (targets.none { it === target }) targets += target")
+            appendLine("    }")
+            appendLine()
+            appendLine("    override fun refresh(context: PluginContext) {")
+            appendLine("        for (target in targets.toList()) inject(target, context)")
+            appendLine("    }")
+            targets.forEachIndexed { index, target ->
+                appendLine()
+                appendLine("    private fun injectTarget$index(target: ${target.fqn}, context: PluginContext) {")
+                target.properties.forEach { property ->
+                    val value = when {
+                        property.local && property.nullable ->
+                            "moe.lolosia.keel.api.di.InjectionRegistry.get<${property.typeFqn}>(\"${property.typeFqn}\")"
+
+                        property.local ->
+                            "moe.lolosia.keel.api.di.InjectionRegistry.require<${property.typeFqn}>(\"${property.typeFqn}\")"
+
+                        property.nullable -> "context.${property.accessor}OrNull"
+                        else -> "context.${property.accessor}"
+                    }
+                    appendLine("        target.${property.name} = $value")
+                }
+                appendLine("    }")
+            }
+            appendLine("}")
+        }
+        writeFile("KeelPluginInjector", packageName, code, emptyArray())
+    }
+
+
     private fun writeFile(
         fileName: String,
         packageName: String,
@@ -2292,6 +2481,7 @@ internal class KeelPublicApiGenerator(
         const val PUBLIC_API_PROVIDER = "moe.lolosia.keel.api.annotation.PublicApiProvider"
         const val LOCAL_MEMBER = "moe.lolosia.keel.api.annotation.LocalMember"
         const val SINGLETON = "moe.lolosia.keel.api.annotation.Singleton"
+        const val INJECT = "moe.lolosia.keel.api.annotation.Inject"
         const val PLUGIN_CONTEXT = "moe.lolosia.keel.api.PluginContext"
         const val SERIALIZABLE = "kotlinx.serialization.Serializable"
         const val SERIALIZABLE_WITH = "kotlinx.serialization.SerializableWith"

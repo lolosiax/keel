@@ -159,7 +159,7 @@ private class KeelPluginWorkerProcessor(
         |@OptIn(ExperimentalForeignApi::class, ExperimentalNativeApi::class)
         |@CName("keel_plugin_worker_main")
         |fun keelPluginWorkerMain(api: CPointer<KeelPluginApi>?, out: CPointer<KeelPluginHandlers>?): UInt {
-        |$bootstrap        return PluginWorker.enter(api, out, KeelPluginRoutes, KeelPluginPublicApi) { $qualified() }
+        |$bootstrap        return PluginWorker.enter(api, out, KeelPluginRoutes, KeelPluginPublicApi, KeelPluginInjector) { $qualified() }
         |}
         |
         """.trimMargin()

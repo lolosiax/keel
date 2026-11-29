@@ -50,6 +50,9 @@ object PluginWorker {
     /** KSP 生成的 `@PublicApi` 初始化 / 释放入口；停用时清空。 */
     internal var generatedPublicApi: GeneratedPublicApi? = null
 
+    /** KSP 生成的 `@Inject` 注入器；每次进入运行时重置。 */
+    internal var generatedInjector: GeneratedInjector = GeneratedInjector.Empty
+
     /** 本插件的收件箱；阻塞式服务调用等应答时要在这里重入事件泵。 */
     internal var inbox: CPointer<KeelQueue>? = null
 
@@ -60,6 +63,7 @@ object PluginWorker {
      * @param out  分发表，C 侧在 START 之后用它转发所有事件
      * @param generated KSP 生成的路由集合（固定名 `KeelPluginRoutes`），没有控制器时是空实现
      * @param publicApi KSP 生成的 `@PublicApi` 注册表（固定名 `KeelPluginPublicApi`）
+     * @param injector KSP 生成的 `@Inject` 注入器（固定名 `KeelPluginInjector`）
      * @param factory 创建插件实例（KSP 生成，指向 `@KeelPluginMain` 的类）
      * @return `KeelStatus`；C 侧据此回投 COMPLETE
      */
@@ -68,6 +72,7 @@ object PluginWorker {
         out: CPointer<KeelPluginHandlers>?,
         generated: GeneratedRoutes? = null,
         publicApi: GeneratedPublicApi = GeneratedPublicApi.Empty,
+        injector: GeneratedInjector = GeneratedInjector.Empty,
         factory: () -> Plugin,
     ): UInt {
         if (api == null || out == null) return KEEL_ERR_INVALID
@@ -136,6 +141,9 @@ object PluginWorker {
             // 生成的 @PublicApi 注册放在 onLoad 之后、onEnable 之前：
             // 此时插件已持有上下文，其它插件也还没机会调用它
             generatedPublicApi = publicApi
+            // 每次进入运行时都清空目标；setup 里会对插件本体与单例提供者重新注入
+            generatedInjector = injector
+            injector.reset()
             publicApi.setup(instance, context)
             // Host 只在 manifest 声明了对应 provides 时才会向本插件发起 SPI 请求
             authenticator = instance.authenticator()
@@ -153,6 +161,7 @@ object PluginWorker {
             // 启动失败时实例不完整，不能让后续 SHUTDOWN 走到 onDisable
             plugin = null
             generatedPublicApi = null
+            generatedInjector = GeneratedInjector.Empty
             authenticator = null
             authorizer = null
             Log.error("插件生命周期失败", cause = e)
@@ -160,14 +169,22 @@ object PluginWorker {
         }
     }
 
-    internal fun disable() {
-        // 先让其它线程上的在途反向请求立即结束，再走生命周期；避免业务协程永久挂起
+    /** Host 通知其它插件启停后重新注入：让跨插件单例代理指向最新提供者。 */
+    internal fun refreshInjections() {
+        val context = pluginContext ?: return
+        runCatching { generatedInjector.refresh(context) }
+            .onFailure { Log.warn("依赖重新注入失败：${it.message}") }
+    }
+
+    internal fun disable() {        // 先让其它线程上的在途反向请求立即结束，再走生命周期；避免业务协程永久挂起
         WorkerBroker.cancelAll()
         val instance = plugin
         instance?.onDisable()
         // 与 setup 对称：释放钩子在 onDisable 之后、本地表清空之前执行
         if (instance != null) generatedPublicApi?.release(instance)
         generatedPublicApi = null
+        generatedInjector.reset()
+        generatedInjector = GeneratedInjector.Empty
         plugin = null
         pluginContext = null
         authenticator = null
@@ -274,6 +291,10 @@ private fun dispatchEventBody(e: KeelEvent) {
             KEEL_SUBJECT_AUTHZ.toULong() -> handleAuthz(e)
             KEEL_SUBJECT_LOG_WAKE.toULong() -> LogSubscriptions.signal(e.correlation.toLong())
             KEEL_SUBJECT_MESSAGE.toULong() -> handleMessage(e)
+            HostSubjects.INJECT_REFRESH.toULong() -> {
+                PluginWorker.refreshInjections()
+                if (e.correlation != 0uL) replyComplete(e, KEEL_OK.toInt())
+            }
             else -> warnOnce(kind)
         }
 

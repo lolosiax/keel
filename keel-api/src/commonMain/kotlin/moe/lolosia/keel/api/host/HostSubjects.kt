@@ -90,6 +90,13 @@ object HostSubjects {
     const val SSE_BROADCAST: Long = 0x1019L
 
     /**
+     * 控制：让插件重新执行 `@Inject` 注入。
+     *
+     * Host 在任意插件启停后向其它已启用插件投递；无载荷、无回包。
+     */
+    const val INJECT_REFRESH: Long = 0x1021L
+
+    /**
      * 控制：调用链路心跳；载荷见 `CallSignal`。
      *
      * 调用方按 [CallSignal.callId] 周期性发送，提供方回 [CALL_PONG]；

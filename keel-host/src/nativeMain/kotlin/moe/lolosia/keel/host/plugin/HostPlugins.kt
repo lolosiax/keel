@@ -1,7 +1,9 @@
 package moe.lolosia.keel.host.plugin
 
+import moe.lolosia.keel.abi.c.KEEL_EVENT_COMMAND
 import moe.lolosia.keel.api.Log
 import moe.lolosia.keel.api.host.ClasspathNames
+import moe.lolosia.keel.api.host.HostSubjects
 import moe.lolosia.keel.api.log.ModuleColors
 import moe.lolosia.keel.classpath.Classpath
 import moe.lolosia.keel.host.LogArchive
@@ -358,6 +360,8 @@ internal object HostPlugins {
                 classpathOf(manifest.id),
             )
             Log.info("started ${manifest.id} (plugin_id=${runtime.pluginId})")
+            // 其它插件的 @Inject 目标里可能缓存了本插件的单例代理：让它们重新注入
+            notifyInjectionRefresh(entry.pluginId)
             true
         } catch (e: Exception) {
             failedStarts++
@@ -389,6 +393,25 @@ internal object HostPlugins {
         HostPluginIds.release(entry.pluginId)
         HostPump.dropPlugin(entry.pluginId)
         LogHub.dropPlugin(entry.pluginId)
+        // 提供者已经下线：让其它插件重新注入，拿到“缺席”或新的提供者
+        notifyInjectionRefresh(entry.pluginId)
+    }
+
+    /**
+     * 通知其它已启用插件重新执行 `@Inject`。
+     *
+     * 只发无载荷通知（correlation=0，不要求回包）；插件不在线或队列满时静默丢弃。
+     */
+    private fun notifyInjectionRefresh(exclude: ULong) {
+        started.forEach { other ->
+            if (other.pluginId == exclude) return@forEach
+            pushToPlugin(
+                pluginId = other.pluginId,
+                kind = KEEL_EVENT_COMMAND.toInt(),
+                subject = HostSubjects.INJECT_REFRESH.toULong(),
+                correlation = 0uL,
+            )
+        }
     }
 
     private fun logPackage(loaded: LoadedPlugin) {
