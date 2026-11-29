@@ -2,8 +2,8 @@ import moe.lolosia.keel.gradle.common.*
 
 // keel-image：纯图像处理库（不依赖 keel-api）。
 //
-// codec 通过 cinterop 把 png / jpeg 的静态库嵌入 klib，消费方只加一行依赖。
-// P1 只接 png 与 jpeg；webp / gif 在 P2 补。
+// png / jpeg / webp 通过 cinterop 把静态库嵌入 klib，消费方只加一行依赖；
+// GIF 首帧解码是纯 Kotlin（LZW / 透明色 / interlace），不链 giflib。
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
     id("moe.lolosia.keel.thirdparty")
@@ -38,5 +38,6 @@ keel {
         // 版本来自 keel-thirdparty/manifest.json 的 `version-keel.revision`
         library("png") { version = "1.6.44-keel.1" }
         library("jpeg") { version = "3.1.0-keel.1" }
+        library("webp") { version = "1.6.0-keel.1" }
     }
 }

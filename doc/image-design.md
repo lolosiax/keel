@@ -16,7 +16,8 @@
 
 - **`keel-image`**：独立的 KMP / Kotlin-Native 库，**不依赖 `keel-api`**。
   它只做纯函数式的图像处理：探测、解码、编码、缩放、缩略图、EXIF；
-  cinterop 把 png / jpeg / webp / gif 的静态库嵌进 klib，Maven 消费方只加一行依赖。
+  cinterop 把 png / jpeg / webp 的静态库嵌进 klib，Maven 消费方只加一行依赖；
+  GIF 首帧由纯 Kotlin 解码（不链 giflib）。
 - **`keel-plugin-image`**：常驻的**图片服务插件**，是图片对象的唯一 owner。
   它用 `@PublicApi` 暴露 `ImageService` / `Image` / `ImageResource`，
   按内容寻址持有原图、解码结果与缩略图；其他插件拿到的是代理与 `ImageKey`，不是像素。
@@ -88,7 +89,15 @@
 ```kotlin
 package moe.lolosia.keel.image
 
-enum class ImageFormat { PNG, JPEG, WEBP, GIF }
+/** 用 MIME 标识；内置 PNG / JPEG / WEBP / GIF，第三方可注册新格式。 */
+data class ImageFormat(val mime: String) {
+    companion object {
+        val PNG = ImageFormat("image/png")
+        val JPEG = ImageFormat("image/jpeg")
+        val WEBP = ImageFormat("image/webp")
+        val GIF = ImageFormat("image/gif")
+    }
+}
 
 /** RGBA8，行优先，左上原点，无行填充，长度 = width * height * 4；直通 alpha。 */
 class ImageData(
@@ -161,12 +170,51 @@ object ImageOps {
     fun rotate(image: ImageData, degrees: Int): ImageData
     fun flip(image: ImageData, horizontal: Boolean, vertical: Boolean): ImageData
 }
+
+/** 一种或多种图像格式的编解码实现。 */
+interface ImageCodecProvider {
+    val id: String
+    val formats: List<ImageFormat>
+
+    /** 不是本格式返回 null；认出格式但内容损坏时抛 ImageException。 */
+    fun probe(bytes: ByteArray): ImageInfo?
+
+    /** 返回未按 EXIF orientation 摆正的像素。 */
+    fun decode(bytes: ByteArray, limits: DecodeLimits): ImageData
+
+    /** 不支持时返回 null，由 ImageCodec.decodeScaled 回退到 decode + thumbnail。 */
+    fun decodeScaled(bytes: ByteArray, maxEdge: Int, limits: DecodeLimits): ImageData? = null
+
+    /** 不支持目标格式时返回 null。 */
+    fun encode(image: ImageData, format: ImageFormat, quality: Int): ByteArray? = null
+}
+
+object ImageCodecs {
+    fun providers(): List<ImageCodecProvider>
+    fun register(provider: ImageCodecProvider, replace: Boolean = false)
+    fun unregister(id: String): Boolean
+}
 ```
 
 - 库是**同步 API**：解码 / 编码是 CPU 密集操作，由调用方决定放在哪个 dispatcher。
 - 公开面只有 Kotlin 类型；`CPointer`、`cinterop`、`UByteVar` 一律不出现在签名里。
 - `probe` 只读头部，不分配像素；`decode` 先 probe 再校验上限，避免解压炸弹。
 - `ImageData` 是不可变数据；`pixels` 由库分配，调用方不要原地修改。
+- **开放注册表**：内置 provider 为 `png` / `jpeg` / `webp` / `gif`，按此顺序注册且内置在前；
+  `ImageCodec.probe` 依次询问，第一个返回非 null 的命中，`decode` 复用同一次命中的 provider。
+- 第三方实现 `ImageCodecProvider` 后，在启动阶段调用 `ImageCodecs.register`；
+  `id` 重复默认抛 `IllegalArgumentException`，`replace = true` 覆盖同 id
+  （想替换内置实现时复用其 id）。
+- `encode` 按 `ImageFormat` 找 provider；`decodeScaled` 先问 provider，
+  返回 null 时回退到 `decode` + `ImageOps.thumbnail`，回退路径仍受 `maxPixels` 约束。
+- provider 抛出的非 `ImageException` 会被包成 `ImageException("codec '<id>' …")`，
+  避免第三方实现的异常类型泄漏到调用方。
+- **运行时边界**：Kotlin/Native 没有 `ServiceLoader` / 反射，注册必须显式调用；
+  Host 与每个插件是独立运行时，注册表各自一份，不会跨插件共享。
+  需要全进程统一 codec 时，由 owner 插件（如 `keel-plugin-image`）持有并注册。
+- 注册表读取不可变快照、不加锁；写操作换掉快照引用，约定只在启动阶段注册 / 注销。
+- EXIF 仍按内置容器解析：provider 的 `ImageInfo.exif` 优先，否则尝试
+  JPEG APP1 / PNG `eXIf` / WebP `EXIF`；orientation 由 `ImageCodec` 应用到像素。
 
 ### 3.2 格式矩阵（v1）
 
@@ -185,6 +233,9 @@ object ImageOps {
 - 编码默认**丢弃元数据**（隐私与体积），保留方向后的像素。
 - JPEG 无 alpha：编码时在白底上合成；PNG / WebP 保留 alpha。
 - GIF 只解码不编码；`encode(GIF, …)` 抛 `ImageException`。
+- **扩展格式**：v1 的内置实现就是这四种；第三方可以注册任意 MIME（例如 AVIF / TIFF）。
+  内置 provider 先用自己的魔数判断归属，不是自己的字节返回 null，
+  不会抢走后续 provider 的输入。
 
 ### 3.3 尺寸、内存与安全
 
@@ -242,10 +293,12 @@ keel {
         library("png")
         library("jpeg")
         library("webp")
-        library("gif")
     }
 }
 ```
+
+- GIF 不进 cinterop：首帧解码（LZW、透明色、interlace）是纯 Kotlin 实现，
+  避免 giflib 的 C 读回调在跨语言侧携带可变状态。
 
 - `.def` 里必须写 `staticLibraries`（现有 4 个 def 已经是正确形态），
   这样 cinterop 会把 `.a` 嵌进 klib 的 `targets/<target>/included/`；
@@ -603,6 +656,31 @@ resource.open(offset = 0, length = 256L * 1024).collect { chunk ->
 4. **P4 业务接入**：basic-biz 头像改用 `ctx.imageService`；可选 `/res/` 直出；
 5. **P5 后续**：动画帧、ICC、更多格式、capability 形态（仅在确有共享 codec 需求时）。
 
+> **P2.5 开放注册表（2026-11-29）**
+>
+> - `ImageFormat` 从 enum 改为 MIME `data class`，内置 PNG / JPEG / WebP / GIF 常量；
+> - 新增 `ImageCodecProvider` / `ImageCodecs`：内置 codec 拆成四个 provider，
+>   `ImageCodec` 退化为探测、上限校验、EXIF 方向与异常包装的门面；
+> - 第三方可在启动阶段注册自定义 provider；`replace = true` 可替换内置实现；
+> - 已在 `mingwX64` 冒烟：四格式与 EXIF 1–8 保持原行为，
+>   自定义 provider 的注册 / 替换 / 注销、scaled 回退与异常包装均通过。
+
+> **P2 实现状态（2026-11-29）**
+>
+> - WebP：解码走 `WebPDecodeRGBAInto`；编码走 `WebPEncodeRGBA`，
+>   `quality = 100` 时改用 `WebPEncodeLosslessRGBA`；`VP8X` / `ANIM` / `ANMF`
+>   能标记 `animated`，但动画 WebP 的首帧解码尚未接入 demux API；
+> - GIF：首帧纯 Kotlin 解码（LZW / 透明色 / interlace / 背景色），
+>   动画标记由块扫描得到，`frameCount = 0`；不编码；
+> - 编码：PNG（libpng 简化写接口）、JPEG（TurboJPEG，白底合成、4:2:0）、
+>   WebP；GIF 抛 `ImageException`；
+> - EXIF：JPEG APP1 / PNG `eXIf` / WebP RIFF `EXIF` 的 Kotlin 最小解析，
+>   支持 orientation 1–8、make / model / dateTime；解码后像素已摆正；
+> - `ImageOps` 增加 `crop` / `rotate` / `flip`；
+> - 已在 `mingwX64` 冒烟：四格式 probe/解码、PNG/JPEG/WebP 编码往返、
+>   PNG `eXIf` orientation 1–8 像素级校验、JPEG APP1 与 WebP EXIF 方向、
+>   静态 / 动画 GIF。
+
 > **P1 实现状态（2026-11-29）**
 >
 > - 已实现：`probe` / `decode` / `decodeScaled`（JPEG 走 TurboJPEG DCT scaling）、
@@ -633,6 +711,12 @@ resource.open(offset = 0, length = 256L * 1024).collect { chunk ->
    见 [public-api-design.md](public-api-design.md) §8.5。
 9. PNG 的 `decodeScaled`：当前必须先完整解码；108MP PNG 只能靠 `probe` 通过。
    是否改用 libpng 低层逐行读取（需要处理 setjmp/longjmp 的跨语言安全），P2 再定。
+10. 动画 WebP：当前只标记 `animated`，首帧解码需要 demux API（`WebPDemux` /
+    `WebPDemuxGetFrame`）；GIF 已能解首帧，WebP 待补。
+11. 第三方 codec 的分发形态：当前要求调用方在启动阶段显式 `register`；
+    是否需要 `.keel` 插件形式的自动注册，或由 `keel-plugin-image` 统一收集。
+12. `ImageFormat` 目前只有 MIME：是否需要扩展名、探测优先级等元数据；
+    多个 provider 声明同一 MIME 时按注册顺序取第一个。
 
 ---
 

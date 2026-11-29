@@ -1,7 +1,21 @@
 package moe.lolosia.keel.image
 
-/** 支持的图像格式；P1 只实现 PNG / JPEG 的解码。 */
-enum class ImageFormat { PNG, JPEG, WEBP, GIF }
+/**
+ * 图像格式，用 MIME 标识。
+ *
+ * 内置 [PNG] / [JPEG] / [WEBP] / [GIF]；第三方 codec 可以注册任意 MIME 的新格式
+ * （见 [ImageCodecs]），相同 [mime] 的两个实例相等。
+ */
+data class ImageFormat(val mime: String) {
+    override fun toString(): String = mime
+
+    companion object {
+        val PNG = ImageFormat("image/png")
+        val JPEG = ImageFormat("image/jpeg")
+        val WEBP = ImageFormat("image/webp")
+        val GIF = ImageFormat("image/gif")
+    }
+}
 
 /**
  * RGBA8 像素，行优先、左上原点、无行填充，长度为 `width * height * 4`。

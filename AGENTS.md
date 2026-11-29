@@ -43,7 +43,7 @@
 | `keel-abi/` | `keel-abi` | 跨运行时 ABI 的 C 实现与每目标静态库（`nativeCpp/keel_abi.h` 是唯一布局来源） | 是 |
 | `keel-classpath/` | `keel-classpath` | 独立资源 Classpath 库（zip / 目录 / 前缀视图），不依赖 keel-api | 是 |
 | `keel-classpath-full/` | `keel-classpath-full` | Host 注册表、`ClasspathRef`、generation 失效、跨模块代理 | 是 |
-| `keel-image/` | `keel-image` | 独立图像库：PNG / JPEG 解码、probe、尺寸上限、缩放 / 缩略图；codec 静态链进 klib，不依赖 keel-api | 是 |
+| `keel-image/` | `keel-image` | 独立图像库：PNG / JPEG / WebP / GIF 编解码、probe、EXIF、尺寸上限、缩放 / 缩略图；codec 静态链进 klib，注册表可扩展，不依赖 keel-api | 是 |
 | `keel-api/` | `keel-api` | 插件契约：生命周期、上下文、消息、调度（`moe.lolosia.keel.api`） | 是 |
 | `keel-database-api/` | `keel-database-api` | 数据库能力 ABI + 插件侧 Kotlin 门面（不含驱动、不含加载器） | 是 |
 | `keel-orm/` | `keel-orm` | ORM 运行时：`@Table` / `EntityMeta` / `SqlDialect` / 查询 DSL / CRUD / 分页 | 是 |
@@ -192,7 +192,7 @@ gradlew -p keel-thirdparty publishTpSqliteMingwX64PublicationToMavenLocal "-Pkee
 | `keel-host` | 主进程库（launcher 静态链接） |
 | `keel-launcher` | 单文件可执行产物 |
 | `keel-classpath` | 独立资源 Classpath 库 |
-| `keel-image` | 独立图像库（PNG / JPEG 解码、缩放、缩略图） |
+| `keel-image` | 独立图像库（四格式编解码、EXIF、缩放 / 缩略图，注册表可扩展） |
 | `keel-classpath-full` | Host 注册表 / `ClasspathRef` / 跨模块代理 |
 | `keel-abi` | C ABI 静态库 + 头文件工件 |
 | `keel-database-api` | 数据库能力包 ABI + 插件侧 Kotlin 门面（数据插件的唯一查库依赖，不含驱动） |
@@ -576,12 +576,17 @@ keel-classpath-full/src/commonMain/…/classpath/full/
   ClasspathTransport / RemoteClasspath / HostClasspathTransport / PluginClasspathEntry
 keel-classpath-full/src/nativeMain/…/classpath/full/DefaultClasspathRegistry.kt
 keel-image/src/commonMain/kotlin/moe/lolosia/keel/image/
-  ImageTypes.kt                       ImageData / ImageInfo / ExifInfo / DecodeLimits / 异常
-  ImageCodec.kt                       probe / decode / decodeScaled + 格式探测与上限校验
-  ImageOps.kt                         resize / thumbnail
+  ImageTypes.kt                       ImageFormat / ImageData / ImageInfo / ExifInfo / DecodeLimits / 异常
+  ImageCodec.kt                       probe / decode / decodeScaled / encode 门面（按注册表分派）+ 上限校验
+  ImageCodecProvider.kt               ImageCodecProvider 契约 + ImageCodecs 注册表（注册 / 替换 / 注销）
+  BuiltInCodecs.kt                    内置 png / jpeg / webp / gif provider 与魔数探测
+  ImageOps.kt                         resize / thumbnail / crop / rotate / flip / orientation
+  Exif.kt                             JPEG APP1 / PNG eXIf / WebP EXIF 最小解析
+  GifProbe.kt                         GIF 头部与动画标记扫描
+  GifDecoder.kt                       GIF 首帧解码（LZW / 透明色 / interlace）
   NativeImage.kt                      expect 声明（common 侧不引用 cinterop 类型）
 keel-image/src/nativeInteropMain/kotlin/moe/lolosia/keel/image/NativeImage.kt
-  PNG 简化接口 / TurboJPEG 绑定（actual，三个 native 目标共享）
+  PNG / TurboJPEG / libwebp 绑定（actual，三个 native 目标共享）
 keel-database-api/src/nativeMain/…/database/        KeelDatabase / Row / QueryResult / DbValue / currentDatabase()
 keel-database-api/src/nativeMain/…/database/ContextDatabase.kt   Context.database / transaction / execute / query(sql) / requireDatabase
 keel-orm/src/nativeMain/…/orm/

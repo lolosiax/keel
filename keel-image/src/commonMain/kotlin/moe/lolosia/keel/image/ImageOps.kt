@@ -65,4 +65,104 @@ object ImageOps {
         val height = maxOf(1, (image.height * ratio).roundToInt())
         return resize(image, width, height)
     }
+
+    /** 裁剪；越界直接拒绝，不做隐式填充。 */
+    fun crop(image: ImageData, x: Int, y: Int, width: Int, height: Int): ImageData {
+        require(width > 0 && height > 0) { "crop size must be positive: ${width}x$height" }
+        require(x >= 0 && y >= 0 && x + width <= image.width && y + height <= image.height) {
+            "crop rect ${width}x$height at ($x,$y) exceeds ${image.width}x${image.height}"
+        }
+        if (x == 0 && y == 0 && width == image.width && height == image.height) return image
+
+        val src = image.pixels
+        val dst = ByteArray(width * height * 4)
+        val rowBytes = width * 4
+        for (row in 0 until height) {
+            val srcOffset = ((y + row) * image.width + x) * 4
+            src.copyInto(dst, destinationOffset = row * rowBytes, startIndex = srcOffset, endIndex = srcOffset + rowBytes)
+        }
+        return ImageData(width, height, dst, image.format)
+    }
+
+    /** 顺时针旋转；[degrees] 只接受 90 的整数倍。 */
+    fun rotate(image: ImageData, degrees: Int): ImageData {
+        val normalized = ((degrees % 360) + 360) % 360
+        require(normalized % 90 == 0) { "rotation must be a multiple of 90: $degrees" }
+        if (normalized == 0) return image
+
+        val src = image.pixels
+        val srcW = image.width
+        val srcH = image.height
+        if (normalized == 180) {
+            val dst = ByteArray(src.size)
+            var out = 0
+            var i = src.size - 4
+            while (i >= 0) {
+                dst[out++] = src[i]
+                dst[out++] = src[i + 1]
+                dst[out++] = src[i + 2]
+                dst[out++] = src[i + 3]
+                i -= 4
+            }
+            return ImageData(srcW, srcH, dst, image.format)
+        }
+
+        val dstW = srcH
+        val dstH = srcW
+        val dst = ByteArray(src.size)
+        var out = 0
+        for (y in 0 until dstH) {
+            for (x in 0 until dstW) {
+                val sx: Int
+                val sy: Int
+                if (normalized == 90) {
+                    sx = y
+                    sy = srcH - 1 - x
+                } else {
+                    sx = srcW - 1 - y
+                    sy = x
+                }
+                val srcOffset = (sy * srcW + sx) * 4
+                dst[out++] = src[srcOffset]
+                dst[out++] = src[srcOffset + 1]
+                dst[out++] = src[srcOffset + 2]
+                dst[out++] = src[srcOffset + 3]
+            }
+        }
+        return ImageData(dstW, dstH, dst, image.format)
+    }
+
+    /** 水平 / 垂直镜像。 */
+    fun flip(image: ImageData, horizontal: Boolean, vertical: Boolean): ImageData {
+        if (!horizontal && !vertical) return image
+        val src = image.pixels
+        val width = image.width
+        val height = image.height
+        val dst = ByteArray(src.size)
+        for (y in 0 until height) {
+            val srcY = if (vertical) height - 1 - y else y
+            for (x in 0 until width) {
+                val srcX = if (horizontal) width - 1 - x else x
+                val srcOffset = (srcY * width + srcX) * 4
+                val dstOffset = (y * width + x) * 4
+                dst[dstOffset] = src[srcOffset]
+                dst[dstOffset + 1] = src[srcOffset + 1]
+                dst[dstOffset + 2] = src[srcOffset + 2]
+                dst[dstOffset + 3] = src[srcOffset + 3]
+            }
+        }
+        return ImageData(width, height, dst, image.format)
+    }
+}
+
+/** EXIF orientation 1–8；像素按“显示方向”摆正。 */
+internal fun applyOrientation(image: ImageData, orientation: Int): ImageData = when (orientation) {
+    2 -> ImageOps.flip(image, horizontal = true, vertical = false)
+    3 -> ImageOps.rotate(image, 180)
+    4 -> ImageOps.flip(image, horizontal = false, vertical = true)
+    5 -> ImageOps.flip(ImageOps.rotate(image, 90), horizontal = true, vertical = false)
+    6 -> ImageOps.rotate(image, 90)
+    7 -> ImageOps.flip(ImageOps.rotate(image, 270), horizontal = true, vertical = false)
+    8 -> ImageOps.rotate(image, 270)
+    else -> image
 }

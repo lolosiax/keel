@@ -9,3 +9,10 @@ internal expect fun nativeDecode(bytes: ByteArray, format: ImageFormat): ImageDa
 
 /** 解码时按 DCT scaling 直接缩小，结果最长边可能仍大于 [maxEdge]。 */
 internal expect fun nativeDecodeJpegScaled(bytes: ByteArray, maxEdge: Int): ImageData
+
+internal expect fun nativeEncodePng(image: ImageData): ByteArray
+
+/** [rgb] 是已合成到白底的 RGB8。 */
+internal expect fun nativeEncodeJpeg(width: Int, height: Int, rgb: ByteArray, quality: Int): ByteArray
+
+internal expect fun nativeEncodeWebp(image: ImageData, quality: Int): ByteArray

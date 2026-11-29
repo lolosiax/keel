@@ -1,24 +1,20 @@
 package moe.lolosia.keel.image
 
-import kotlinx.cinterop.COpaquePointer
-import kotlinx.cinterop.addressOf
-import kotlinx.cinterop.alloc
-import kotlinx.cinterop.cValue
-import kotlinx.cinterop.convert
-import kotlinx.cinterop.memScoped
-import kotlinx.cinterop.ptr
-import kotlinx.cinterop.reinterpret
-import kotlinx.cinterop.toKString
-import kotlinx.cinterop.usePinned
+import kotlinx.cinterop.*
 import moe.lolosia.keel.thirdparty.jpeg.TJINIT
+import moe.lolosia.keel.thirdparty.jpeg.TJSAMP_420
 import moe.lolosia.keel.thirdparty.jpeg.TJPARAM
+import moe.lolosia.keel.thirdparty.jpeg.TJPF_RGB
 import moe.lolosia.keel.thirdparty.jpeg.TJPF_RGBA
+import moe.lolosia.keel.thirdparty.jpeg.tj3Compress8
 import moe.lolosia.keel.thirdparty.jpeg.tj3Decompress8
 import moe.lolosia.keel.thirdparty.jpeg.tj3DecompressHeader
 import moe.lolosia.keel.thirdparty.jpeg.tj3Destroy
+import moe.lolosia.keel.thirdparty.jpeg.tj3Free
 import moe.lolosia.keel.thirdparty.jpeg.tj3Get
 import moe.lolosia.keel.thirdparty.jpeg.tj3GetErrorStr
 import moe.lolosia.keel.thirdparty.jpeg.tj3Init
+import moe.lolosia.keel.thirdparty.jpeg.tj3Set
 import moe.lolosia.keel.thirdparty.jpeg.tj3SetScalingFactor
 import moe.lolosia.keel.thirdparty.jpeg.tjscalingfactor
 import moe.lolosia.keel.thirdparty.png.PNG_FORMAT_RGBA
@@ -27,16 +23,24 @@ import moe.lolosia.keel.thirdparty.png.png_image
 import moe.lolosia.keel.thirdparty.png.png_image_begin_read_from_memory
 import moe.lolosia.keel.thirdparty.png.png_image_finish_read
 import moe.lolosia.keel.thirdparty.png.png_image_free
+import moe.lolosia.keel.thirdparty.png.png_image_write_to_memory
+import moe.lolosia.keel.thirdparty.webp.WebPDecodeRGBAInto
+import moe.lolosia.keel.thirdparty.webp.WebPEncodeLosslessRGBA
+import moe.lolosia.keel.thirdparty.webp.WebPEncodeRGBA
+import moe.lolosia.keel.thirdparty.webp.WebPFree
+import moe.lolosia.keel.thirdparty.webp.WebPGetInfo
 
 internal actual fun nativeProbe(bytes: ByteArray, format: ImageFormat): ImageInfo = when (format) {
     ImageFormat.PNG -> pngProbe(bytes)
     ImageFormat.JPEG -> jpegProbe(bytes)
+    ImageFormat.WEBP -> webpProbe(bytes)
     else -> throw ImageException("$format is not supported yet")
 }
 
 internal actual fun nativeDecode(bytes: ByteArray, format: ImageFormat): ImageData = when (format) {
     ImageFormat.PNG -> pngDecode(bytes)
     ImageFormat.JPEG -> jpegDecodeScaled(bytes, maxEdge = Int.MAX_VALUE)
+    ImageFormat.WEBP -> webpDecode(bytes)
     else -> throw ImageException("$format is not supported yet")
 }
 
@@ -102,6 +106,53 @@ private fun pngDecode(bytes: ByteArray): ImageData = memScoped {
     }
 }
 
+internal actual fun nativeEncodePng(image: ImageData): ByteArray {
+    val pixels = image.pixels
+    return pixels.usePinned { pinned ->
+        val buffer = pinned.addressOf(0)
+        val size = memScoped {
+            val bytes = alloc<ULongVar>()
+            val ok = pngWrite(image.width, image.height, buffer, null, bytes.ptr)
+            if (ok == 0) throw ImageException("PNG encode failed")
+            bytes.value.toLong()
+        }
+        if (size <= 0 || size > Int.MAX_VALUE) throw ImageException("PNG encode produced invalid size $size")
+
+        val output = ByteArray(size.toInt())
+        val written = memScoped {
+            val bytes = alloc<ULongVar>()
+            bytes.value = size.convert()
+            val ok = output.usePinned { target ->
+                pngWrite(image.width, image.height, buffer, target.addressOf(0), bytes.ptr)
+            }
+            if (ok == 0) throw ImageException("PNG encode failed")
+            bytes.value.toLong()
+        }
+        if (written.toInt() == output.size) output else output.copyOf(written.toInt())
+    }
+}
+
+private fun pngWrite(
+    width: Int,
+    height: Int,
+    buffer: CValuesRef<*>?,
+    memory: CValuesRef<*>?,
+    size: CPointer<ULongVar>,
+): Int = memScoped {
+    val image = alloc<png_image>()
+    image.opaque = null
+    image.version = PNG_IMAGE_VERSION.convert()
+    image.width = width.convert()
+    image.height = height.convert()
+    image.format = PNG_FORMAT_RGBA
+    image.flags = 0u
+    image.colormap_entries = 0u
+    image.warning_or_error = 0u
+    val ok = png_image_write_to_memory(image.ptr, memory, size, 0, buffer, 0, null)
+    if (ok == 0) throw ImageException("PNG encode failed: ${image.message.toKString()}")
+    ok
+}
+
 // ---------------------------------------------------------------- JPEG
 
 private fun jpegProbe(bytes: ByteArray): ImageInfo {
@@ -160,14 +211,52 @@ private fun jpegDecodeScaled(bytes: ByteArray, maxEdge: Int): ImageData {
     }
 }
 
-private fun readJpegHeader(handle: COpaquePointer?, bytes: ByteArray) {
+internal actual fun nativeEncodeJpeg(width: Int, height: Int, rgb: ByteArray, quality: Int): ByteArray {
+    val handle = tj3Init(TJINIT.TJINIT_COMPRESS.value.toInt())
+        ?: throw ImageException("failed to initialize TurboJPEG")
+    try {
+        if (tj3Set(handle, TJPARAM.TJPARAM_SUBSAMP.value.toInt(), TJSAMP_420) != 0) {
+            throw ImageException("JPEG subsampling rejected: ${jpegError(handle)}")
+        }
+        if (tj3Set(handle, TJPARAM.TJPARAM_QUALITY.value.toInt(), quality) != 0) {
+            throw ImageException("JPEG quality rejected: ${jpegError(handle)}")
+        }
+        return memScoped {
+            val output = alloc<CPointerVar<UByteVar>>()
+            val size = alloc<ULongVar>()
+            val ok = rgb.usePinned { source ->
+                tj3Compress8(
+                    handle = handle,
+                    srcBuf = source.addressOf(0).reinterpret(),
+                    width = width,
+                    pitch = width * 3,
+                    height = height,
+                    pixelFormat = TJPF_RGB,
+                    jpegBuf = output.ptr,
+                    jpegSize = size.ptr,
+                )
+            }
+            if (ok != 0) throw ImageException("JPEG encode failed: ${jpegError(handle)}")
+            val pointer = output.value ?: throw ImageException("JPEG encode returned no data")
+            try {
+                pointer.reinterpret<kotlinx.cinterop.ByteVar>().readBytes(size.value.toInt())
+            } finally {
+                tj3Free(pointer)
+            }
+        }
+    } finally {
+        tj3Destroy(handle)
+    }
+}
+
+private fun readJpegHeader(handle: CPointer<out kotlinx.cinterop.CPointed>?, bytes: ByteArray) {
     val ok = bytes.usePinned { pinned ->
         tj3DecompressHeader(handle, pinned.addressOf(0).reinterpret(), bytes.size.convert())
     }
     if (ok != 0) throw ImageException("JPEG header error: ${jpegError(handle)}")
 }
 
-private fun jpegError(handle: COpaquePointer?): String =
+private fun jpegError(handle: CPointer<out kotlinx.cinterop.CPointed>?): String =
     tj3GetErrorStr(handle)?.toKString() ?: "unknown TurboJPEG error"
 
 /**
@@ -181,4 +270,80 @@ private fun jpegScaleDenominator(longestEdge: Int, maxEdge: Int): Int {
         if (scaled >= maxEdge) return denominator
     }
     return 8
+}
+
+// ---------------------------------------------------------------- WebP
+
+private fun webpProbe(bytes: ByteArray): ImageInfo = memScoped {
+    val width = alloc<IntVar>()
+    val height = alloc<IntVar>()
+    val ok = bytes.usePinned { pinned ->
+        WebPGetInfo(pinned.addressOf(0).reinterpret(), bytes.size.convert(), width.ptr, height.ptr)
+    }
+    if (ok == 0) throw ImageException("WebP header error")
+    if (width.value <= 0 || height.value <= 0) {
+        throw ImageException("invalid WebP size ${width.value}x${height.value}")
+    }
+    ImageInfo(width = width.value, height = height.value, format = ImageFormat.WEBP)
+}
+
+private fun webpDecode(bytes: ByteArray): ImageData = memScoped {
+    val width = alloc<IntVar>()
+    val height = alloc<IntVar>()
+    val header = bytes.usePinned { pinned ->
+        WebPGetInfo(pinned.addressOf(0).reinterpret(), bytes.size.convert(), width.ptr, height.ptr)
+    }
+    if (header == 0) throw ImageException("WebP header error")
+    val w = width.value
+    val h = height.value
+    if (w <= 0 || h <= 0) throw ImageException("invalid WebP size ${w}x$h")
+
+    val pixels = ByteArray(w * h * 4)
+    val decoded = bytes.usePinned { source ->
+        pixels.usePinned { target ->
+            WebPDecodeRGBAInto(
+                data = source.addressOf(0).reinterpret(),
+                data_size = bytes.size.convert(),
+                output_buffer = target.addressOf(0).reinterpret(),
+                output_buffer_size = pixels.size.convert(),
+                output_stride = w * 4,
+            )
+        }
+    } ?: throw ImageException("WebP decode failed")
+    ImageData(w, h, pixels, ImageFormat.WEBP)
+}
+
+internal actual fun nativeEncodeWebp(image: ImageData, quality: Int): ByteArray {
+    val pixels = image.pixels
+    return pixels.usePinned { source ->
+        memScoped {
+            val output = alloc<CPointerVar<UByteVar>>()
+            // quality = 100 走无损，方便调用方做真正无损的往返
+            val size = if (quality >= 100) {
+                WebPEncodeLosslessRGBA(
+                    rgba = source.addressOf(0).reinterpret(),
+                    width = image.width,
+                    height = image.height,
+                    stride = image.width * 4,
+                    output = output.ptr,
+                )
+            } else {
+                WebPEncodeRGBA(
+                    rgba = source.addressOf(0).reinterpret(),
+                    width = image.width,
+                    height = image.height,
+                    stride = image.width * 4,
+                    quality_factor = quality.toFloat(),
+                    output = output.ptr,
+                )
+            }
+            if (size == 0uL) throw ImageException("WebP encode failed")
+            val pointer = output.value ?: throw ImageException("WebP encode returned no data")
+            try {
+                pointer.reinterpret<kotlinx.cinterop.ByteVar>().readBytes(size.toInt())
+            } finally {
+                WebPFree(pointer)
+            }
+        }
+    }
 }
