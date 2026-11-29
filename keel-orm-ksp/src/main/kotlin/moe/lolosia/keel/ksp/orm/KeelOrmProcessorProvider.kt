@@ -9,6 +9,7 @@ import com.google.devtools.ksp.processing.SymbolProcessor
 import com.google.devtools.ksp.processing.SymbolProcessorEnvironment
 import com.google.devtools.ksp.processing.SymbolProcessorProvider
 import com.google.devtools.ksp.symbol.KSAnnotated
+import com.google.devtools.ksp.symbol.KSAnnotation
 import com.google.devtools.ksp.symbol.KSClassDeclaration
 import com.google.devtools.ksp.symbol.KSDeclaration
 import com.google.devtools.ksp.symbol.KSFile
@@ -27,6 +28,9 @@ private const val WHEN_CREATED_ANNOTATION = "moe.lolosia.keel.orm.annotation.Whe
 private const val WHEN_MODIFIED_ANNOTATION = "moe.lolosia.keel.orm.annotation.WhenModified"
 private const val VERSION_ANNOTATION = "moe.lolosia.keel.orm.annotation.Version"
 private const val SOFT_DELETE_ANNOTATION = "moe.lolosia.keel.orm.annotation.SoftDelete"
+private const val ONE_TO_MANY_ANNOTATION = "moe.lolosia.keel.orm.annotation.OneToMany"
+private const val MANY_TO_ONE_ANNOTATION = "moe.lolosia.keel.orm.annotation.ManyToOne"
+private const val ONE_TO_ONE_ANNOTATION = "moe.lolosia.keel.orm.annotation.OneToOne"
 
 /** 引导安装器的固定落点；`keel-plugin-ksp` 生成的 Worker 入口按这个 FQN 调用。 */
 private const val BOOTSTRAP_PACKAGE = "moe.lolosia.keel.orm.generated"
@@ -87,6 +91,7 @@ private class KeelOrmProcessor(
         if (pending.isNotEmpty()) return pending
 
         val entities = symbols.mapNotNull { parse(it) }
+        resolveAssociations(entities)
         entities.forEach { generateEntity(it) }
         generateBootstrap(entities, dialect)
         generated = true
@@ -125,6 +130,38 @@ private class KeelOrmProcessor(
         val simpleName: String,
         val table: String,
         val fields: List<FieldModel>,
+        val rawToMany: List<RawToMany>,
+        val rawToOne: List<RawToOne>,
+    ) {
+        val toMany = mutableListOf<ResolvedToMany>()
+        val toOne = mutableListOf<ResolvedToOne>()
+    }
+
+    private class RawToMany(
+        val property: String,
+        val target: KSClassDeclaration,
+        val mappedBy: String,
+        val cascade: Set<String>,
+        val orphanRemoval: Boolean,
+    )
+
+    private class RawToOne(
+        val property: String,
+        val target: KSClassDeclaration,
+        val fk: String,
+        val cascade: Set<String>,
+    )
+
+    private class ResolvedToMany(
+        val raw: RawToMany,
+        val target: EntityModel,
+        val mappedByField: FieldModel,
+    )
+
+    private class ResolvedToOne(
+        val raw: RawToOne,
+        val target: EntityModel,
+        val fkField: FieldModel,
     )
 
     private fun parse(declaration: KSClassDeclaration): EntityModel? {
@@ -143,6 +180,8 @@ private class KeelOrmProcessor(
         }
 
         val fields = mutableListOf<FieldModel>()
+        val rawToMany = mutableListOf<RawToMany>()
+        val rawToOne = mutableListOf<RawToOne>()
         var id: FieldModel? = null
 
         for (owner in hierarchy(declaration)) {
@@ -154,6 +193,35 @@ private class KeelOrmProcessor(
                 }
                 if (!property.isMutable) {
                     logger.error("实体列属性必须是 var：${property.simpleName.asString()}", property)
+                    continue
+                }
+
+                val oneToMany = property.annotation(ONE_TO_MANY_ANNOTATION)
+                val manyToOne = property.annotation(MANY_TO_ONE_ANNOTATION)
+                val oneToOne = property.annotation(ONE_TO_ONE_ANNOTATION)
+                if (oneToMany != null || manyToOne != null || oneToOne != null) {
+                    val target = associationTarget(property, oneToMany != null)
+                    if (target == null) {
+                        logger.error("关联属性类型不受支持：${property.simpleName.asString()}", property)
+                        continue
+                    }
+                    if (oneToMany != null) {
+                        rawToMany += RawToMany(
+                            property = property.simpleName.asString(),
+                            target = target,
+                            mappedBy = oneToMany.stringArg("mappedBy").orEmpty(),
+                            cascade = oneToMany.enumSetArg("cascade"),
+                            orphanRemoval = oneToMany.boolArg("orphanRemoval"),
+                        )
+                    } else {
+                        val annotation = manyToOne ?: oneToOne!!
+                        rawToOne += RawToOne(
+                            property = property.simpleName.asString(),
+                            target = target,
+                            fk = annotation.stringArg("fk").orEmpty(),
+                            cascade = annotation.enumSetArg("cascade"),
+                        )
+                    }
                     continue
                 }
 
@@ -233,7 +301,63 @@ private class KeelOrmProcessor(
             simpleName = declaration.simpleName.asString(),
             table = table,
             fields = fields,
+            rawToMany = rawToMany,
+            rawToOne = rawToOne,
         )
+    }
+
+    /** 关联属性类型：to-many 取 `MutableList<X>` 的 X，to-one 直接取属性类型。 */
+    private fun associationTarget(property: KSPropertyDeclaration, toMany: Boolean): KSClassDeclaration? {
+        val type = property.type.resolve()
+        val declaration = if (toMany) {
+            val argument = type.arguments.firstOrNull()?.type?.resolve() ?: return null
+            argument.declaration as? KSClassDeclaration
+        } else {
+            type.declaration as? KSClassDeclaration
+        }
+        if (declaration == null || declaration.classKind != ClassKind.CLASS) return null
+        return declaration
+    }
+
+    private fun resolveAssociations(entities: List<EntityModel>) {
+        val byQualified = entities.associateBy { it.declaration.qualifiedName?.asString() }
+        entities.forEach { entity ->
+            entity.rawToMany.forEach { raw ->
+                val target = byQualified[raw.target.qualifiedName?.asString()]
+                if (target == null) {
+                    logger.error(
+                        "@OneToMany 目标未在本次编译中声明 @Table：${raw.target.qualifiedName?.asString()}",
+                        entity.declaration,
+                    )
+                    return@forEach
+                }
+                val fk = target.fields.firstOrNull { it.property == raw.mappedBy }
+                if (fk == null) {
+                    logger.error(
+                        "@OneToMany(mappedBy=\"${raw.mappedBy}\") 在 ${target.simpleName} 里找不到对应列",
+                        entity.declaration,
+                    )
+                    return@forEach
+                }
+                entity.toMany += ResolvedToMany(raw, target, fk)
+            }
+            entity.rawToOne.forEach { raw ->
+                val target = byQualified[raw.target.qualifiedName?.asString()]
+                if (target == null) {
+                    logger.error(
+                        "关联目标未在本次编译中声明 @Table：${raw.target.qualifiedName?.asString()}",
+                        entity.declaration,
+                    )
+                    return@forEach
+                }
+                val fk = entity.fields.firstOrNull { it.property == raw.fk }
+                if (fk == null) {
+                    logger.error("关联 fk=\"${raw.fk}\" 不是已映射的列", entity.declaration)
+                    return@forEach
+                }
+                entity.toOne += ResolvedToOne(raw, target, fk)
+            }
+        }
     }
 
     /** 沿 superclass 链收集字段；基类在前，`Any` 停止。 */
@@ -392,12 +516,73 @@ private class KeelOrmProcessor(
                 line("    }")
                 line("")
             }
+
+            line("    override fun rawIdOf(value: ${entity.simpleName}): Any = value.${id.property}")
+            if (id.generated && (id.kotlinType == "Long" || id.kotlinType == "Int")) {
+                val zero = if (id.kotlinType == "Long") "0L" else "0"
+                line("    override fun isNew(value: ${entity.simpleName}): Boolean = value.${id.property} == $zero")
+                val assignment = if (id.kotlinType == "Long") "id" else "id.toInt()"
+                line("    override fun assignId(value: ${entity.simpleName}, id: Long) { value.${id.property} = $assignment }")
+            }
+            line("")
+
+            fun encodeOf(field: FieldModel, owner: String): String =
+                if (field.nullable) {
+                    "$owner.${field.property}?.let { ${field.ormType}.encode(it) } ?: DbValue.Null"
+                } else {
+                    "${field.ormType}.encode($owner.${field.property})"
+                }
+
+            fun idCast(field: FieldModel): String =
+                if (field.nullable) "id as? ${field.kotlinType}" else "id as ${field.kotlinType}"
+
+            if (entity.toOne.isNotEmpty() || entity.toMany.isNotEmpty()) {
+                line("    override val associations: List<AssociationMeta<${entity.simpleName}>> = listOf(")
+                entity.toOne.forEach { assoc ->
+                    val targetName = "${assoc.target.pkg}.${assoc.target.simpleName}"
+                    val fk = assoc.fkField
+                    line("        ToOneMeta(")
+                    line("            property = \"${assoc.raw.property}\",")
+                    line("            target = ${targetName}Meta,")
+                    line("            cascadeInsert = ${"INSERT" in assoc.raw.cascade},")
+                    line("            cascadeUpdate = ${"UPDATE" in assoc.raw.cascade},")
+                    line("            cascadeDelete = ${"DELETE" in assoc.raw.cascade},")
+                    line("            fkOf = { owner -> ${encodeOf(fk, "owner")} },")
+                    line("            accessor = { owner -> owner.${assoc.raw.property} },")
+                    line("            replace = { owner, ref -> owner.${assoc.raw.property} = ref as? $targetName },")
+                    line("            setFk = { owner, id -> owner.${fk.property} = ${idCast(fk)} },")
+                    line("        ),")
+                }
+                entity.toMany.forEach { assoc ->
+                    val targetName = "${assoc.target.pkg}.${assoc.target.simpleName}"
+                    val fk = assoc.mappedByField
+                    line("        ToManyMeta(")
+                    line("            property = \"${assoc.raw.property}\",")
+                    line("            target = ${targetName}Meta,")
+                    line("            mappedByColumn = \"${fk.column}\",")
+                    line("            orphanRemoval = ${assoc.raw.orphanRemoval},")
+                    line("            cascadeInsert = ${"INSERT" in assoc.raw.cascade},")
+                    line("            cascadeUpdate = ${"UPDATE" in assoc.raw.cascade},")
+                    line("            cascadeDelete = ${"DELETE" in assoc.raw.cascade},")
+                    line("            accessor = { owner -> owner.${assoc.raw.property} },")
+                    line("            replace = { owner, list -> owner.${assoc.raw.property} = owner.${assoc.raw.property}.loadChildren(list) },")
+                    line("            attach = { child, id -> (child as $targetName).${fk.property} = ${idCast(fk)} },")
+                    line("            fkOf = { child -> ${encodeOf(fk, "(child as $targetName)")} },")
+                    line("        ),")
+                }
+                line("    )")
+                line("")
+            }
         }
 
         val reads = entity.fields.mapIndexed { index, field ->
             val accessor = if (field.nullable) "decodeOrNull" else "decode"
             "        ${field.property} = ${field.ormType}.$accessor(row, $index)"
         }.joinToString("\n")
+
+        val assocReads = entity.toMany.joinToString("\n") { assoc ->
+            "        ${assoc.raw.property} = moe.lolosia.keel.orm.childrenOf<${assoc.target.pkg}.${assoc.target.simpleName}>()"
+        }
 
         fun writes(fields: List<FieldModel>): String = fields.joinToString(",\n") { field ->
             val expression = if (field.nullable) {
@@ -437,6 +622,7 @@ private class KeelOrmProcessor(
             |
             |    override fun read(row: Row): ${entity.simpleName} = ${entity.simpleName}().apply {
             |$reads
+            |$assocReads
             |    }
             |
             |    override fun writeInsert(value: ${entity.simpleName}): List<DbValue> = listOf(
@@ -501,6 +687,29 @@ private class KeelOrmProcessor(
 
     private fun KSAnnotated.hasAnnotation(fqn: String): Boolean =
         annotations.any { it.annotationType.resolve().declaration.qualifiedName?.asString() == fqn }
+
+    private fun KSAnnotated.annotation(fqn: String): KSAnnotation? =
+        annotations.firstOrNull {
+            it.annotationType.resolve().declaration.qualifiedName?.asString() == fqn
+        }
+
+    private fun KSAnnotation.stringArg(name: String): String? =
+        arguments.firstOrNull { it.name?.asString() == name }?.value as? String
+
+    private fun KSAnnotation.boolArg(name: String): Boolean =
+        arguments.firstOrNull { it.name?.asString() == name }?.value as? Boolean ?: false
+
+    /** 读取枚举数组参数；只保留 CascadeType 的三个名字。 */
+    private fun KSAnnotation.enumSetArg(name: String): Set<String> {
+        val values = arguments.firstOrNull { it.name?.asString() == name }?.value as? List<*> ?: return emptySet()
+        return values.mapNotNull { value ->
+            when (value) {
+                is KSType -> value.declaration.simpleName.asString()
+                is KSDeclaration -> value.simpleName.asString()
+                else -> value?.toString()?.substringAfterLast('.')?.trimEnd(')', ']')
+            }
+        }.filter { it == "INSERT" || it == "UPDATE" || it == "DELETE" }.toSet()
+    }
 
     private fun KSDeclaration.stringArgument(fqn: String): String? =
         annotations.firstOrNull {

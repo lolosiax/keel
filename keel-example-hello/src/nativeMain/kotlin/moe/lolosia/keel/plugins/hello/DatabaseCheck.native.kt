@@ -7,8 +7,10 @@ import moe.lolosia.keel.database.currentDatabase
 import moe.lolosia.keel.database.currentDialect
 import moe.lolosia.keel.orm.Decimal
 import moe.lolosia.keel.orm.delete
+import moe.lolosia.keel.orm.deleteGraph
 import moe.lolosia.keel.orm.insert
 import moe.lolosia.keel.orm.query
+import moe.lolosia.keel.orm.saveGraph
 import moe.lolosia.keel.orm.update
 import kotlin.time.Instant
 
@@ -199,12 +201,48 @@ private fun ormConformance(database: KeelDatabase) {
     }
     val afterRollback = database.query<HellUser> { }.findCount()
 
+    // 关联图：saveGraph 回填父主键 → withChildren / withRef 批量补全 → deleteGraph 级联清理
+    database.exec("drop table if exists hell_order_item")
+    database.exec("drop table if exists hell_order")
+    database.exec(
+        if (dialect == "mariadb") {
+            "create table hell_order(id bigint auto_increment primary key, user_id bigint, title varchar(255) not null)"
+        } else {
+            "create table hell_order(id integer primary key autoincrement, user_id integer, title text not null)"
+        }
+    )
+    database.exec(
+        if (dialect == "mariadb") {
+            "create table hell_order_item(id bigint auto_increment primary key, order_id bigint, name varchar(255) not null)"
+        } else {
+            "create table hell_order_item(id integer primary key autoincrement, order_id integer, name text not null)"
+        }
+    )
+
+    val order = HellOrder().apply {
+        title = "graph"
+        user = alice
+        items = mutableListOf(
+            HellOrderItem().apply { name = "a" },
+            HellOrderItem().apply { name = "b" },
+        )
+    }
+    database.saveGraph(order)
+    val loadedOrder = database.query<HellOrder> {
+        where { title eq "graph" }
+    }.withChildren(HellOrder::items).withRef(HellOrder::user).findFirst()
+    val graphItems = loadedOrder?.items?.size ?: 0
+    val graphRef = loadedOrder?.user?.userName
+    val itemRows = database.query<HellOrderItem> { }.findCount()
+    database.deleteGraph(order)
+    val itemsAfterGraphDelete = database.query<HellOrderItem> { }.findCount()
+
     Log.info(
         "orm: insert=${alice.id}/${bob.id}, first=${found?.userName}, " +
             "page=${page.items.map { it.userName }}/${page.total}, total=$total, " +
             "filtered=${filtered.size}, nullEmails=${nullEmails.size}, " +
             "updatedNull=$updatedNull, delete=$deleted->$afterDelete " +
             "(withDeleted=$withDeleted, soft=$softDeleted, version=${alice.version}), " +
-            "rollback=$afterRollback",
+            "rollback=$afterRollback, graph=$graphItems/$graphRef items=$itemRows->$itemsAfterGraphDelete",
     )
 }

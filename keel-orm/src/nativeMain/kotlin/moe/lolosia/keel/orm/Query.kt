@@ -9,14 +9,27 @@ import moe.lolosia.keel.database.KeelDatabase
  * 结果按 [EntityMeta.columns] 的位置映射成实体。ORM 保持同步，直接在插件 Worker 上调用。
  */
 class Query<T : Any> internal constructor(
-    private val database: KeelDatabase,
-    private val meta: EntityMeta<T>,
+    internal val database: KeelDatabase,
+    internal val meta: EntityMeta<T>,
     private val scope: QueryScope<T>,
 ) {
 
-    fun findList(): List<T> = fetch(scope.limitValue, scope.offsetValue)
+    private val includeChildren = mutableListOf<String>()
+    private val includeRefs = mutableListOf<String>()
 
-    fun findFirst(): T? = fetch(1, null).firstOrNull()
+    /** 批量补全一对多集合：`withChildren(ShopOrder::items)`。 */
+    fun withChildren(vararg properties: kotlin.reflect.KProperty1<T, *>): Query<T> = apply {
+        properties.forEach { includeChildren += it.name }
+    }
+
+    /** 批量补全多对一 / 一对一对象：`withRef(ShopOrder::category)`。 */
+    fun withRef(vararg properties: kotlin.reflect.KProperty1<T, *>): Query<T> = apply {
+        properties.forEach { includeRefs += it.name }
+    }
+
+    fun findList(): List<T> = fetch(scope.limitValue, scope.offsetValue).also { applyIncludes(it) }
+
+    fun findFirst(): T? = fetch(1, null).also { applyIncludes(it) }.firstOrNull()
 
     /** 符合 WHERE 的总行数，不受 LIMIT / OFFSET 影响。 */
     fun findCount(): Long {
@@ -55,6 +68,13 @@ class Query<T : Any> internal constructor(
             }
             list
         }
+    }
+
+    /** 按声明顺序补全关联；固定 1 + N 次查询，N 是关联数量。 */
+    private fun applyIncludes(values: List<T>) {
+        if (values.isEmpty()) return
+        includeRefs.forEach { GraphLoader.loadRefs(database, meta, values, it) }
+        includeChildren.forEach { GraphLoader.loadChildren(database, meta, values, it) }
     }
 
     private fun buildSelect(out: SqlRender, limit: Int?, offset: Int?): String = buildString {

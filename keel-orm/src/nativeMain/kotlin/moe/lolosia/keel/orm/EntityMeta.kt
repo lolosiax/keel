@@ -63,6 +63,23 @@ interface EntityMeta<T : Any> {
     /** `@SoftDelete` 列的物理名；没有注解时为 null。 */
     val softDeleteColumn: String? get() = null
 
+    /** 本实体的全部关联；没有关联时为空。 */
+    val associations: List<AssociationMeta<T>> get() = emptyList()
+
+    /** 按属性名找关联。 */
+    fun association(property: String): AssociationMeta<T>? =
+        associations.firstOrNull { it.property == property }
+
+    /** 主键的原始 Kotlin 值（不是 [DbValue]），用于回填 FK。 */
+    fun rawIdOf(value: T): Any =
+        error("实体 ${type.simpleName} 的 meta 未生成 rawIdOf；请重新编译插件")
+
+    /** 主键是否还没赋值（仅对数据库生成主键有意义）。 */
+    fun isNew(value: T): Boolean = false
+
+    /** 回填数据库生成的主键；没有生成主键时是空操作。 */
+    fun assignId(value: T, id: Long) {}
+
     /** 写入创建时间；没有 `@WhenCreated` 列时返回 false。 */
     fun stampCreated(value: T, now: Instant): Boolean = false
 
