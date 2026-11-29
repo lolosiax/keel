@@ -219,7 +219,8 @@ class ChatRequestSpec internal constructor(
 
     /** 发一次流式 POST，把响应体切成字节块。 */
     private fun postStream(body: JsonObject): Flow<ByteArray> = flow {
-        val url = settings.baseUrl.trimEnd('/') + CHAT_COMPLETIONS_PATH
+        val path = settings.completionsPath.ifBlank { CHAT_COMPLETIONS_PATH }
+        val url = settings.baseUrl.trimEnd('/') + "/" + path.trimStart('/')
         val response = llmHttpClient.preparePost(url) {
             header(HttpHeaders.Authorization, "Bearer ${settings.apiKey}")
             header(HttpHeaders.Accept, ContentType.Text.EventStream.toString())

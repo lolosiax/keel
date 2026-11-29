@@ -5,7 +5,8 @@ import kotlinx.serialization.Serializable
 /**
  * 大模型接入配置（OpenAI 兼容协议）。
  *
- * @property baseUrl 服务根地址（不含 `/chat/completions`）
+ * @property baseUrl 服务根地址（不含 completions 路径）
+ * @property completionsPath 对话补全路径，默认 `/chat/completions`
  * @property apiKey 访问密钥；留空则从环境变量取
  * @property apiKeyEnv 提供密钥的环境变量名
  * @property model 模型名
@@ -23,6 +24,7 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class LlmSettings(
     val baseUrl: String = "https://api.deepseek.com",
+    val completionsPath: String = "/chat/completions",
     val apiKey: String = "",
     val apiKeyEnv: String = "KEEL_AI_API_KEY",
     val model: String = "deepseek-flash",
