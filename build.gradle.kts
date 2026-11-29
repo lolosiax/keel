@@ -32,6 +32,7 @@ val publishableBuilds = listOf(
     "keel-database-gradle-plugin",
     "keel-router-ksp",
     "keel-plugin-ksp",
+    "keel-ai-ksp",
     "keel-orm-ksp",
     "keel-classpath",
     "keel-image",
@@ -57,6 +58,7 @@ val publishableSubprojects = listOf(
     "keel-plugin-basic-biz" to ":keel-plugin-basic-biz-api",
     "keel-plugin-basic-rbac" to ":keel-plugin-rbac-api",
     "keel-plugin-image" to ":keel-plugin-image-api",
+    "keel-plugin-ai" to ":keel-plugin-ai-api",
 )
 
 private fun publishTasks(action: String): List<Any> =

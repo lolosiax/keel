@@ -7,13 +7,24 @@ internal object ChatProtocol {
 
     /** 构建流式请求体。 */
     fun buildRequest(
-        settings: LlmSettings,
+        options: ChatOptions,
         messages: List<ChatMessage>,
         tools: List<ChatTool>,
         toolChoice: ToolChoice,
     ): JsonObject = buildJsonObject {
-        put("model", settings.model)
-        settings.temperature?.let { put("temperature", it) }
+        options.model?.let { put("model", it) }
+        options.temperature?.let { put("temperature", it) }
+        options.maxTokens?.let { put("max_tokens", it) }
+        options.topP?.let { put("top_p", it) }
+        if (options.stop.isNotEmpty()) {
+            put("stop", buildJsonArray { options.stop.forEach { add(it) } })
+        }
+        options.presencePenalty?.let { put("presence_penalty", it) }
+        options.frequencyPenalty?.let { put("frequency_penalty", it) }
+        options.seed?.let { put("seed", it) }
+        options.responseFormat?.let {
+            put("response_format", buildJsonObject { put("type", it) })
+        }
         put("stream", true)
         // 让末尾帧带回 usage（成本台账的权威口径）
         put("stream_options", buildJsonObject { put("include_usage", true) })

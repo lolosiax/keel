@@ -23,6 +23,8 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             implementation(libs.kotlinx.datetime)
+            // 本地文件多模态输入（FileSystemMediaResource）
+            implementation(libs.okio)
             // 出站 HTTP：只有 client-core 进 common，引擎按目标各取一份
             implementation(libs.ktor.client.core)
         }

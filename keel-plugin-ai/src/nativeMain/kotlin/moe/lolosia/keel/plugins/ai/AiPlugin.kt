@@ -16,7 +16,8 @@ class AiPlugin : Plugin {
 
     override fun onLoad(context: PluginContext) {
         Schema.apply()
-        Log.info("loaded ai", tag = "AI")
+        AiTools.registerAll(generatedTools())
+        Log.info("loaded ai（工具 ${AiTools.all().size} 个）", tag = "AI")
     }
 
     override fun onEnable() {

@@ -1,26 +1,18 @@
 package moe.lolosia.keel.plugins.ai
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
+import kotlinx.serialization.json.*
 import moe.lolosia.keel.api.Log
 import moe.lolosia.keel.api.PluginContext
 import moe.lolosia.keel.api.onWorker
 import moe.lolosia.keel.api.web.ApiException
-import moe.lolosia.keel.plugins.ai.api.dto.AiChatReply
-import moe.lolosia.keel.plugins.ai.api.dto.AiChatRequest
-import moe.lolosia.keel.plugins.ai.api.dto.AiStreamAccepted
-import moe.lolosia.keel.plugins.ai.api.dto.AiStreamRequest
-import moe.lolosia.keel.plugins.ai.api.dto.AiUsage
+import moe.lolosia.keel.plugins.ai.api.dto.*
 import moe.lolosia.keel.plugins.ai.db.TokenUsageRepository
-import moe.lolosia.keel.plugins.ai.llm.ChatClient
-import moe.lolosia.keel.plugins.ai.llm.ChatMessage
-import moe.lolosia.keel.plugins.ai.llm.ChatRequestSpec
-import moe.lolosia.keel.plugins.ai.llm.ChatTool
-import moe.lolosia.keel.plugins.ai.llm.ChatUsage
-import moe.lolosia.keel.plugins.ai.llm.LlmSettings
-import moe.lolosia.keel.plugins.ai.llm.ToolInspector
+import moe.lolosia.keel.plugins.ai.llm.*
 import kotlin.uuid.Uuid
 
 /**
@@ -32,6 +24,9 @@ internal object AiChatService {
     const val EVENT_DELTA: String = "ai.delta"
     const val EVENT_DONE: String = "ai.done"
     const val EVENT_ERROR: String = "ai.error"
+
+    /** 插件内会话记忆：进程内 + 滑动窗口，避免长会话无限增长。 */
+    private val memory: ChatMemory = WindowChatMemory(InMemoryChatMemory(), maxMessages = 40)
 
     /** 按配置构造一次请求；[tools] / [inspect] 留给插件内部的工具场景。 */
     suspend fun prepare(
@@ -48,35 +43,37 @@ internal object AiChatService {
                 "未配置大模型密钥：请在 config/plugins/ai.yaml 填写 llm.apiKey，或设置环境变量 ${settings.apiKeyEnv}",
             )
         }
-        val history = req.messages.mapNotNull { message ->
-            when (message.role.lowercase()) {
-                "system" -> ChatMessage.System(message.content)
-                "assistant" -> ChatMessage.Assistant(message.content)
-                "user" -> ChatMessage.User(message.content)
-                else -> null
-            }
-        }.toMutableList()
+        val history = req.messages.mapNotNull { message -> message.toChatMessage() }.toMutableList()
         req.system?.takeIf { it.isNotBlank() }?.let { history.add(0, ChatMessage.System(it)) }
-        if (history.isEmpty()) throw ApiException(400, "对话请求没有消息")
 
-        val runtime = settings.withOverrides(req)
-        val spec = ChatClient(runtime).prompt().messages(history)
-        if (tools.isNotEmpty()) spec.tools(*tools.toTypedArray())
+        val requested = if (req.tools.isEmpty()) emptyList() else AiTools.select(req.tools)
+        val allTools = (tools + requested).distinctBy { it.name }
+
+        val spec = ChatClient(settings).prompt()
+            .options(req.toOptions())
+            .messages(history)
+        if (allTools.isNotEmpty()) spec.tools(*allTools.toTypedArray())
         inspect?.let { spec.inspect(it) }
+        req.conversationId?.takeIf { it.isNotBlank() }?.let { spec.memory(memory, it) }
         return spec
     }
 
-    /** 一次性对话：跑完整条流后返回文本与用量。 */
+    /** 一次性对话：跑完整条流后返回文本、用量与结束原因。 */
     suspend fun chat(context: PluginContext, req: AiChatRequest): AiChatReply {
         val spec = prepare(context, req)
-        var usage: ChatUsage? = null
-        val text = spec.onUsage { usage = it }.text()
-        recordUsage(usage)
-        return AiChatReply(content = text, usage = usage?.toDto())
+        var total: ChatUsage? = null
+        spec.onUsage { total = total?.plus(it) ?: it }
+        val response = spec.call()
+        recordUsage(total)
+        return AiChatReply(
+            content = response.content,
+            usage = total?.toDto(),
+            finishReason = response.finishReason,
+        )
     }
 
     /**
-     * 启动流式对话：立即返回 [AiStreamAccepted]，增量经 SSE 推给发起用户。
+     * 启动流式对话：立即返回 [AiStreamAccepted]，增量经 Host SSE 推给发起用户。
      *
      * 只推给调用者本人（`userId`），不会广播给其它登录用户。
      */
@@ -90,51 +87,60 @@ internal object AiChatService {
         return AiStreamAccepted(requestId)
     }
 
+    /**
+     * 流式事件：HTTP SSE 与跨插件 [moe.lolosia.keel.plugins.ai.api.service.AiChat.stream] 共用。
+     */
+    suspend fun events(
+        context: PluginContext,
+        req: AiChatRequest,
+        requestId: String? = null,
+    ): Flow<AiChatEvent> {
+        val id = requestId?.takeIf { it.isNotBlank() } ?: Uuid.random().toString()
+        return events(prepare(context, req), id)
+    }
+
+    /**
+     * 真正的 HTTP SSE：由 Host 把返回的 `Flow` 逐块写回同一个响应。
+     *
+     * 与 [stream] 的区别是增量不经过广播队列，天然带背压，也不会因为队列满而丢帧。
+     */
+    suspend fun sseFrames(
+        context: PluginContext,
+        req: AiChatRequest,
+        requestId: String? = null,
+    ): Flow<ByteArray> {
+        val id = requestId?.takeIf { it.isNotBlank() } ?: Uuid.random().toString()
+        return events(prepare(context, req), id).map { it.toFrame() }
+    }
+
+    private fun events(spec: ChatRequestSpec, requestId: String): Flow<AiChatEvent> = flow {
+        var total: ChatUsage? = null
+        spec.onUsage { total = total?.plus(it) ?: it }
+        val content = StringBuilder()
+        try {
+            spec.stream().collect { delta ->
+                content.append(delta)
+                emit(AiChatEvent.delta(requestId, delta))
+            }
+            recordUsage(total)
+            emit(AiChatEvent.done(requestId, content.toString(), total?.toDto()))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.warn("流式对话失败（$requestId）：${e.message}", tag = "AI")
+            emit(AiChatEvent.error(requestId, e.message ?: "对话失败"))
+        }
+    }
+
+    /** 广播路径复用同一份事件流，保持两条 SSE 通道语义一致。 */
     private suspend fun runStream(
         context: PluginContext,
         userId: String?,
         requestId: String,
         spec: ChatRequestSpec,
     ) {
-        var usage: ChatUsage? = null
-        val content = StringBuilder()
-        try {
-            spec.onUsage { usage = it }.stream().collect { delta ->
-                content.append(delta)
-                publish(
-                    context,
-                    userId,
-                    EVENT_DELTA,
-                    buildJsonObject {
-                        put("requestId", requestId)
-                        put("delta", delta)
-                    }.toString(),
-                )
-            }
-            recordUsage(usage)
-            publish(
-                context,
-                userId,
-                EVENT_DONE,
-                buildJsonObject {
-                    put("requestId", requestId)
-                    put("content", content.toString())
-                    usage?.let { put("usage", it.toJson()) }
-                }.toString(),
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            Log.warn("流式对话失败（$requestId）：${e.message}", tag = "AI")
-            publish(
-                context,
-                userId,
-                EVENT_ERROR,
-                buildJsonObject {
-                    put("requestId", requestId)
-                    put("message", e.message ?: "对话失败")
-                }.toString(),
-            )
+        events(spec, requestId).collect { event ->
+            publish(context, userId, event.eventName(), event.dataJson().toString())
         }
     }
 
@@ -143,15 +149,54 @@ internal object AiChatService {
             .onFailure { Log.warn("SSE 推送失败：${it.message}", tag = "AI") }
     }
 
+    private fun AiChatEvent.toFrame(): ByteArray = sseFrame(eventName(), dataJson())
+
+    private fun AiChatEvent.eventName(): String = when (type) {
+        AiChatEvent.TYPE_DELTA -> EVENT_DELTA
+        AiChatEvent.TYPE_DONE -> EVENT_DONE
+        else -> EVENT_ERROR
+    }
+
+    private fun AiChatEvent.dataJson(): JsonObject = buildJsonObject {
+        put("requestId", requestId)
+        when (type) {
+            AiChatEvent.TYPE_DELTA -> put("delta", delta.orEmpty())
+            AiChatEvent.TYPE_DONE -> {
+                put("content", content.orEmpty())
+                usage?.let { put("usage", it.toJson()) }
+            }
+
+            else -> put("message", message ?: "对话失败")
+        }
+    }
+
+    private fun sseFrame(event: String, data: JsonObject): ByteArray =
+        "event: $event\ndata: $data\n\n".encodeToByteArray()
+
     /** 记一次调用：按当前北京时间小时桶累加落库。 */
     private fun recordUsage(usage: ChatUsage?) {
         runCatching { TokenUsageRepository.record(usage) }
             .onFailure { Log.warn("token 用量落库失败：${it.message}", tag = "AI") }
     }
 
-    private fun LlmSettings.withOverrides(req: AiChatRequest): LlmSettings = copy(
-        model = req.model?.takeIf { it.isNotBlank() } ?: model,
-        temperature = req.temperature ?: temperature,
+    private fun AiMessage.toChatMessage(): ChatMessage? = when (role.lowercase()) {
+        "system" -> ChatMessage.System(content)
+        "assistant" -> ChatMessage.Assistant(content.takeIf { it.isNotBlank() })
+        "user" -> buildList {
+            if (content.isNotBlank()) add(ContentPart.Text(content))
+            images.forEach { add(ContentPart.Image(it)) }
+        }.takeIf { it.isNotEmpty() }?.let { ChatMessage.User(it) }
+
+        "tool" -> toolCallId?.let { ChatMessage.ToolResult(it, name.orEmpty(), content) }
+        else -> null
+    }
+
+    private fun AiChatRequest.toOptions(): ChatOptions = ChatOptions(
+        model = model?.takeIf { it.isNotBlank() },
+        temperature = temperature,
+        maxTokens = maxTokens,
+        topP = topP,
+        stop = stop,
     )
 
     private fun ChatUsage.toDto(): AiUsage = AiUsage(
@@ -161,7 +206,7 @@ internal object AiChatService {
         cacheHitTokens = cacheHitTokens.toLong(),
     )
 
-    private fun ChatUsage.toJson() = buildJsonObject {
+    private fun AiUsage.toJson() = buildJsonObject {
         put("promptTokens", promptTokens)
         put("completionTokens", completionTokens)
         put("totalTokens", totalTokens)

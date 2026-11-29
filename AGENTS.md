@@ -37,6 +37,7 @@
 | `keel-publish-gradle-plugin/` | `keel-publish-gradle-plugin` | 发布插件 `moe.lolosia.keel.publish` | 是 |
 | `keel-router-ksp/` | `keel-router-ksp` | Web 路由 KSP 处理器（构建期，不是 Gradle 插件） | 是 |
 | `keel-plugin-ksp/` | `keel-plugin-ksp` | Worker 入口 KSP 处理器：`@KeelPluginMain` → 生成 `keel_plugin_worker_main` | 是 |
+| `keel-ai-ksp/` | `keel-ai-ksp` | AI 工具 KSP 处理器：`@Tool` → 各目标 `generatedTools()` | 是 |
 | `keel-abi-gradle-plugin/` | `keel-abi-gradle-plugin` | ABI 注入插件 `moe.lolosia.keel.abi`（解出静态库并挂 linkerOpts） | 是 |
 | `keel-logger-gradle-plugin/` | `keel-logger-gradle-plugin` | 日志改写插件 `moe.lolosia.keel.logger`（把编译器插件挂到 KMP native） | 是 |
 | `keel-logger-compiler-plugin/` | `keel-logger-compiler-plugin` | 日志调用 IR 改写：`Log.x(...)` → `Log.of(来源...).x(...)` | 是 |
@@ -45,6 +46,7 @@
 | `keel-classpath-full/` | `keel-classpath-full` | Host 注册表、`ClasspathRef`、generation 失效、跨模块代理 | 是 |
 | `keel-image/` | `keel-image` | 独立图像库：PNG / JPEG / WebP / GIF 编解码、probe、EXIF、尺寸上限、缩放 / 缩略图；codec 静态链进 klib，注册表可扩展，不依赖 keel-api | 是 |
 | `keel-plugin-image/` | `keel-plugin-image` | 图片服务插件：内容寻址存储、解码 LRU、缩略图、`ImageSource` / `Flow<ByteArray>` 流式接口与第三方 codec 注册表 | 是 |
+| `keel-plugin-ai/` | `keel-plugin-ai` + `api/`（坐标 `keel-plugin-ai-api`） | AI 对话插件：OpenAI 兼容流式对话、工具调用、会话记忆、多模态输入、token 台账；契约 `AiChat` / `TokenUsageReader` 由 KSP 生成 | 是 |
 | `keel-api/` | `keel-api` | 插件契约：生命周期、上下文、消息、调度（`moe.lolosia.keel.api`） | 是 |
 | `keel-database-api/` | `keel-database-api` | 数据库能力 ABI + 插件侧 Kotlin 门面（不含驱动、不含加载器） | 是 |
 | `keel-orm/` | `keel-orm` | ORM 运行时：`@Table` / `EntityMeta` / `SqlDialect` / 查询 DSL / CRUD / 分页 | 是 |
@@ -168,6 +170,9 @@ gradlew -p keel-thirdparty publishTpSqliteMingwX64PublicationToMavenLocal "-Pkee
   - 两个处理器是**成对**的：`keel-router-ksp` 生成与 `@KeelPluginMain` 同包的 `KeelPluginRoutes`
     （实现 `GeneratedRoutes`），`keel-plugin-ksp` 生成的 Worker 入口把它交给 `PluginWorker`；
     `moe.lolosia.keel.plugin` 会同时挂上两者，单独配 KSP 时必须两个都加。
+  - `keel-ai-ksp` 也由 `moe.lolosia.keel.plugin` 挂到每个 `ksp<target>`；没有 `@Tool` 时不生成任何代码。
+    使用 `@Tool` 的插件必须在 `nativeMain` 声明 `internal expect fun generatedTools(): List<ChatTool>`，
+    处理器会在各目标生成 `actual`；`@Tool` 方法必须放在 `object` 里，且所在源集对三个目标都可见。
   - 汇总多个源文件的输出，`Dependencies` 必须写 `Dependencies(aggregating = true, *sourceFiles)`；
     只写 `aggregating = true` 会漏扫未改动文件，症状是「编译通过但接口全 404」。
   - 会创建文件的处理器不要在首轮 `deferred`：KSP 会重跑同一轮，重复 `createNewFile` 直接抛 `FileAlreadyExistsException`。
@@ -211,7 +216,7 @@ gradlew -p keel-thirdparty publishTpSqliteMingwX64PublicationToMavenLocal "-Pkee
 | `keel-gradle-common` | `keel { }` 根容器；section 类型随各自插件分发 |
 | `keel-classpath-gradle-plugin` / `keel-plugin-gradle-plugin` / `keel-publish-gradle-plugin` / `keel-abi-gradle-plugin` / `keel-logger-gradle-plugin` / `keel-thirdparty-gradle-plugin` | 构建期 Gradle 插件 |
 | `keel-logger-compiler-plugin` | Kotlin 编译器插件（由 `moe.lolosia.keel.logger` 挂载，不单独 apply） |
-| `keel-router-ksp` / `keel-plugin-ksp` | 构建期 KSP 处理器 |
+| `keel-router-ksp` / `keel-plugin-ksp` / `keel-ai-ksp` | 构建期 KSP 处理器 |
 
 - `keel-idea-plugin` 是 IntelliJ IDEA 插件（IntelliJ Platform Gradle Plugin 2.x，目标社区版），
   只消费运行目录，不发布 Maven 工件；根 `buildAll` 显式跳过它。
@@ -493,10 +498,10 @@ keel.username=<user>
 keel.password=<password>
 ```
 
-- 自建 Maven 通常是内网 HTTP 或自签 HTTPS，仓库配置需 `isAllowInsecureProtocol = true`（各 `keel-*-gradle-plugin` / `keel-router-ksp` / `keel-plugin-ksp` 的 `build.gradle.kts` 与各构建的 `settings.gradle.kts` 已处理）。
+- 自建 Maven 通常是内网 HTTP 或自签 HTTPS，仓库配置需 `isAllowInsecureProtocol = true`（各 `keel-*-gradle-plugin` / `keel-router-ksp` / `keel-plugin-ksp` / `keel-ai-ksp` 的 `build.gradle.kts` 与各构建的 `settings.gradle.kts` 已处理）。
 - **凭据、内网地址、口令一律不入库**，包括本文档与 `doc/`；用占位符。
 - 构建期工具各自在自己的 `build.gradle.kts` 里配置发布仓库，没有统一入口；功能插件用 `moe.lolosia.keel.publish` 插件，不要在业务构建里手写 `publishing {}`。
-- 发布顺序：`keel-gradle-common` → `keel-*-gradle-plugin` / `keel-router-ksp` / `keel-plugin-ksp` / `keel-orm-ksp` → `keel-abi` → `keel-classpath` / `keel-image` → `keel-api` → `keel-database-api` → `keel-orm` → `keel-classpath-full` → `keel-host` → `keel-plugin-*` → `keel-launcher`；`keel-thirdparty`（sqlite 等原生库）必须先于 `keel-database-*` 驱动发布。改了 `keel-api` 必须确认消费方重新编译。
+- 发布顺序：`keel-gradle-common` → `keel-*-gradle-plugin` / `keel-router-ksp` / `keel-plugin-ksp` / `keel-ai-ksp` / `keel-orm-ksp` → `keel-abi` → `keel-classpath` / `keel-image` → `keel-api` → `keel-database-api` → `keel-orm` → `keel-classpath-full` → `keel-host` → `keel-plugin-*` → `keel-launcher`；`keel-thirdparty`（sqlite 等原生库）必须先于 `keel-database-*` 驱动发布。改了 `keel-api` 必须确认消费方重新编译。
 
 ## 8. Monorepo 与 Sparse Checkout
 
@@ -705,6 +710,9 @@ keel-abi/src/nativeCpp/
   keel_queue.c / keel_event.c / keel_plugin.c / keel_console.c
 keel-router-ksp/src/main/…/gradle/router/KeelRouterProcessorProvider.kt   路由处理器（@Controller / @GET → KeelPluginRoutes）
 keel-plugin-ksp/src/main/…/ksp/plugin/KeelPluginWorkerProcessor.kt        @KeelPluginMain → Worker 入口；@PublicApi / @Singleton → api 工件 + 分发器
+keel-ai-ksp/src/main/…/ksp/ai/KeelAiToolProcessorProvider.kt              @Tool → 各目标 generatedTools()
+keel-plugin-ai/src/commonMain/…/plugins/ai/llm/                          ChatClient / ChatOptions / ChatResponse / ChatMemory / MediaResource / @Tool
+keel-plugin-ai/src/nativeMain/…/plugins/ai/                              AiPlugin / AiController（/chat、/chat/sse）/ AiChatService / AiTools / TokenUsageRepository
 keel-gradle-common/src/main/kotlin/moe/lolosia/keel/gradle/common/
   KeelExtension.kt                     keel { } 根容器（register / find / get），不依赖任何 section 类型
 keel-<plugin>-gradle-plugin/src/main/kotlin/moe/lolosia/keel/gradle/

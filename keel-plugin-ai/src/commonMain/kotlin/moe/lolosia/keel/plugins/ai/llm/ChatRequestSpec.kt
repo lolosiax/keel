@@ -14,8 +14,8 @@ import kotlin.time.Duration.Companion.seconds
 /**
  * 一次对话请求的链式构建器（对标 Spring AI 的 `ChatClientRequestSpec`）。
  *
- * 通过 [ChatClient.prompt] 获取；配置系统 / 用户提示词、工具与拦截器后，
- * 由 [stream] 触发（冷流，收集才开始发请求）。
+ * 通过 [ChatClient.prompt] 获取；配置系统 / 用户提示词、图片、工具、记忆与拦截器后，
+ * 由 [stream] 或 [call] 触发（冷流，收集才开始发请求）。
  */
 class ChatRequestSpec internal constructor(
     private val settings: LlmSettings,
@@ -23,9 +23,13 @@ class ChatRequestSpec internal constructor(
 
     private var systemPrompt: String? = null
     private val userParts = mutableListOf<ContentPart>()
+    private val mediaResources = mutableListOf<MediaResource>()
     private val extraMessages = mutableListOf<ChatMessage>()
     private val tools = mutableListOf<ChatTool>()
     private var toolChoice: ToolChoice = ToolChoice.Auto
+    private var chatOptions: ChatOptions = ChatOptions()
+    private var memory: ChatMemory? = null
+    private var conversationId: String = ""
     private var inspector: ToolInspector? = null
     private var usageHandler: (suspend (ChatUsage) -> Unit)? = null
 
@@ -43,7 +47,10 @@ class ChatRequestSpec internal constructor(
     fun imageUrl(url: String, detail: String? = null): ChatRequestSpec =
         apply { userParts += ContentPart.Image(url, detail) }
 
-    /** 追加显式历史消息。 */
+    /** 追加一个多模态输入源（延迟解析），见 [MediaResource]。 */
+    fun media(resource: MediaResource): ChatRequestSpec = apply { mediaResources += resource }
+
+    /** 追加显式历史消息（记忆接口之外的逃生口）。 */
     fun messages(list: List<ChatMessage>): ChatRequestSpec = apply { extraMessages += list }
 
     /** 注册可被模型调用的工具。 */
@@ -51,6 +58,15 @@ class ChatRequestSpec internal constructor(
 
     /** 设置工具选择策略。 */
     fun toolChoice(choice: ToolChoice): ChatRequestSpec = apply { toolChoice = choice }
+
+    /** 覆盖请求选项；多次调用按非空字段合并。 */
+    fun options(options: ChatOptions): ChatRequestSpec = apply { chatOptions = chatOptions.merge(options) }
+
+    /** 绑定会话记忆；对话结束或报错中断时由本请求回写。 */
+    fun memory(memory: ChatMemory, conversationId: String): ChatRequestSpec = apply {
+        this.memory = memory
+        this.conversationId = conversationId
+    }
 
     /** 注册工具调用拦截器。 */
     fun inspect(block: ToolInspector.() -> Unit): ChatRequestSpec = apply {
@@ -60,6 +76,8 @@ class ChatRequestSpec internal constructor(
 
     /**
      * 注册 token 用量回调：请求开 `stream_options.include_usage`，末尾帧带回 `usage` 时触发。
+     *
+     * 每个工具轮次各触发一次。
      */
     fun onUsage(block: suspend (ChatUsage) -> Unit): ChatRequestSpec = apply { usageHandler = block }
 
@@ -69,15 +87,7 @@ class ChatRequestSpec internal constructor(
      * 冷流、单收集者语义；取消收集即取消底层请求。工具调用轮次不会以文本产出，
      * 只通过 [inspect] 注册的处理器暴露。
      */
-    fun stream(): Flow<String> = flow {
-        val history = buildList {
-            addAll(extraMessages)
-            systemPrompt?.let { add(ChatMessage.System(it)) }
-            if (userParts.isNotEmpty()) add(ChatMessage.User(userParts))
-        }.toMutableList()
-        if (history.isEmpty()) throw ChatException(400, "对话请求没有消息")
-        converse(history, this)
-    }
+    fun stream(): Flow<String> = flow { converseAll(this) }
 
     /** 阻塞语义的便捷入口：收集整条流并拼接。 */
     suspend fun text(): String {
@@ -86,38 +96,97 @@ class ChatRequestSpec internal constructor(
         return builder.toString()
     }
 
+    /**
+     * 阻塞语义的完整结果：跑完工具轮次后返回最终文本、结束原因与用量。
+     *
+     * 不向调用方逐段产出增量；需要增量时用 [stream]。
+     */
+    suspend fun call(): ChatResponse = converseAll(object : FlowCollector<String> {
+        override suspend fun emit(value: String) = Unit
+    })
+
+    /** 组装历史、执行对话、按记忆契约回写。 */
+    private suspend fun converseAll(collector: FlowCollector<String>): ChatResponse {
+        val parts = if (mediaResources.isEmpty()) {
+            userParts.toList()
+        } else {
+            userParts + mediaResources.map { it.resolve() }
+        }
+        val userMessage = parts.takeIf { it.isNotEmpty() }?.let { ChatMessage.User(it) }
+        val memory = this.memory
+        val history = buildList {
+            memory?.let { addAll(it.load(conversationId)) }
+            systemPrompt?.let { add(ChatMessage.System(it)) }
+            addAll(extraMessages)
+            userMessage?.let { add(it) }
+        }.toMutableList()
+        if (history.isEmpty()) throw ChatException(400, "对话请求没有消息")
+
+        val recorded = mutableListOf<ChatMessage>()
+        userMessage?.let { recorded += it }
+        val response = try {
+            converse(history, recorded, collector)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            persist(memory, recorded)
+            throw e
+        }
+        persist(memory, recorded)
+        return response
+    }
+
+    /** 记忆回写失败不打断已完成的对话。 */
+    private suspend fun persist(memory: ChatMemory?, recorded: List<ChatMessage>) {
+        if (memory == null || recorded.isEmpty()) return
+        runCatching { memory.append(conversationId, recorded) }
+            .onFailure { Log.warn("记忆回写失败：$conversationId（${it.message}）", tag = "Chat") }
+    }
+
     /** agent 循环：流式请求一轮，有工具调用就执行并续跑。 */
     private suspend fun converse(
         history: MutableList<ChatMessage>,
+        recorded: MutableList<ChatMessage>,
         collector: FlowCollector<String>,
-    ) {
+    ): ChatResponse {
         var round = 0
         while (true) {
-            val (content, toolCalls) = streamOnce(history, collector)
-            if (toolCalls.isEmpty()) {
-                history += ChatMessage.Assistant(content.takeIf { it.isNotEmpty() })
-                return
+            val response = streamOnce(history, collector)
+            if (response.toolCalls.isEmpty()) {
+                response.content.takeIf { it.isNotEmpty() }?.let {
+                    val assistant = ChatMessage.Assistant(it)
+                    history += assistant
+                    recorded += assistant
+                }
+                return response
             }
-            history += ChatMessage.Assistant(content.takeIf { it.isNotEmpty() }, toolCalls)
-            for (call in toolCalls) {
-                history += ChatMessage.ToolResult(call.id, call.name, invokeTool(call))
+            val assistant = ChatMessage.Assistant(response.content.takeIf { it.isNotEmpty() }, response.toolCalls)
+            history += assistant
+            recorded += assistant
+            for (call in response.toolCalls) {
+                val result = invokeTool(call)
+                val toolResult = ChatMessage.ToolResult(call.id, call.name, result)
+                history += toolResult
+                recorded += toolResult
             }
             if (++round >= settings.maxToolRounds) {
                 Log.warn("工具调用轮次达到上限 ${settings.maxToolRounds}，停止续跑", tag = "Chat")
-                return
+                return response
             }
         }
     }
 
-    /** 发一轮流式请求，产出文本增量并返回本轮完整内容 + 工具调用。 */
+    /** 发一轮流式请求，产出文本增量并返回本轮内容、工具调用与结束原因。 */
     private suspend fun streamOnce(
         history: List<ChatMessage>,
         collector: FlowCollector<String>,
-    ): Pair<String, List<ToolCall>> {
-        val body = ChatProtocol.buildRequest(settings, history, tools, toolChoice)
+    ): ChatResponse {
+        val options = settings.toOptions().merge(chatOptions)
+        val body = ChatProtocol.buildRequest(options, history, tools, toolChoice)
         val content = StringBuilder()
         val toolCalls = ToolCallAccumulator()
         var usage: ChatUsage? = null
+        var finishReason: String? = null
         try {
             withTimeout(settings.timeoutSeconds.seconds) {
                 postStream(body)
@@ -127,7 +196,9 @@ class ChatRequestSpec internal constructor(
                     .collect { data ->
                         val chunk = chatJson.decodeFromString<ChatCompletionChunk>(data)
                         chunk.usage?.let { usage = it }
-                        val delta = chunk.choices.firstOrNull()?.delta ?: return@collect
+                        val choice = chunk.choices.firstOrNull() ?: return@collect
+                        choice.finishReason?.let { finishReason = it }
+                        val delta = choice.delta
                         delta.content?.takeIf { it.isNotEmpty() }?.let {
                             content.append(it)
                             collector.emit(it)
@@ -143,7 +214,7 @@ class ChatRequestSpec internal constructor(
             throw ChatException(502, "调用大模型失败：${e.message}")
         }
         usage?.let { usageHandler?.invoke(it) }
-        return content.toString() to toolCalls.build()
+        return ChatResponse(content.toString(), toolCalls.build(), finishReason, usage)
     }
 
     /** 发一次流式 POST，把响应体切成字节块。 */

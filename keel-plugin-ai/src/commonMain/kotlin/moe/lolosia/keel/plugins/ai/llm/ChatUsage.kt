@@ -18,4 +18,14 @@ data class ChatUsage(
     @SerialName("prompt_cache_hit_tokens") val cacheHitTokens: Int = 0,
     /** 未命中缓存的输入 token；缺省 0。 */
     @SerialName("prompt_cache_miss_tokens") val cacheMissTokens: Int = 0,
-)
+) {
+
+    /** 累加多轮工具调用的用量。 */
+    fun plus(other: ChatUsage): ChatUsage = ChatUsage(
+        promptTokens = promptTokens + other.promptTokens,
+        completionTokens = completionTokens + other.completionTokens,
+        totalTokens = totalTokens + other.totalTokens,
+        cacheHitTokens = cacheHitTokens + other.cacheHitTokens,
+        cacheMissTokens = cacheMissTokens + other.cacheMissTokens,
+    )
+}

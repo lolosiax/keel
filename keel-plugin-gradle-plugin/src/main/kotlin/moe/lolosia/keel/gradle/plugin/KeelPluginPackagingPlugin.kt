@@ -197,6 +197,12 @@ class KeelPluginPackagingPlugin : Plugin<Project> {
                         project.dependencies.create("moe.lolosia.keel.toolchain:keel-router-ksp:$it")
                     }
                 )
+                // AI 工具：扫描 @Tool 方法 → 各目标 generatedTools()（没有 @Tool 时不生成任何代码）
+                configuration.dependencies.addLater(
+                    processorVersion.map {
+                        project.dependencies.create("moe.lolosia.keel.toolchain:keel-ai-ksp:$it")
+                    }
+                )
             }
 
             project.afterEvaluate {
