@@ -520,10 +520,18 @@ private class KeelOrmProcessor(
             line("    override fun rawIdOf(value: ${entity.simpleName}): Any = value.${id.property}")
             if (id.generated && (id.kotlinType == "Long" || id.kotlinType == "Int")) {
                 val zero = if (id.kotlinType == "Long") "0L" else "0"
-                line("    override fun isNew(value: ${entity.simpleName}): Boolean = value.${id.property} == $zero")
                 val assignment = if (id.kotlinType == "Long") "id" else "id.toInt()"
+                line("    override fun isNew(value: ${entity.simpleName}): Boolean = value.${id.property} == $zero")
                 line("    override fun assignId(value: ${entity.simpleName}, id: Long) { value.${id.property} = $assignment }")
+                line("    override fun hasId(value: ${entity.simpleName}): Boolean = value.${id.property} != $zero")
             }
+            line("")
+            line("    override fun column(property: String): ColumnInfo? = when (property) {")
+            entity.fields.forEach { field ->
+                line("        \"${field.property}\" -> ColumnInfo(\"${field.column}\", ${field.ormType})")
+            }
+            line("        else -> null")
+            line("    }")
             line("")
 
             fun encodeOf(field: FieldModel, owner: String): String =
@@ -636,6 +644,9 @@ private class KeelOrmProcessor(
             |    override fun idOf(value: ${entity.simpleName}): DbValue =
             |        ${id.ormType}.encode(value.${id.property})
             |}
+            |
+            |/** 主键是否已赋值；生成主键为默认值时返回 false。 */
+            |fun ${entity.simpleName}.hasId(): Boolean = ${entity.simpleName}Meta.hasId(this)
             |
         """.trimMargin()
 

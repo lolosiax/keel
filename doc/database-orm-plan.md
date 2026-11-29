@@ -280,8 +280,9 @@ Host 与不依赖 database 的插件必须正常启动。`basic-biz` 继续在 M
 ### D2 及以后：高级能力
 
 关联 / join fetch、`withChildren` / `withRef`、`saveGraph` / `deleteGraph`、
-实体序列化、视图 / 子查询 / raw SQL、乐观锁 `@Version`、软删除、审计字段、
-批量插入、流式结果、PgSQL 方言、版本化迁移。**不要**一开始就做懒加载和脏检查。
+乐观锁 `@Version`、软删除、审计字段、批量插入、流式结果、子查询、
+`has*` 访问器已完成（2026-11-29）；实体序列化、视图 / raw SQL、
+PgSQL 方言、版本化迁移仍后置。**不要**一开始就做懒加载和脏检查。
 
 ---
 
@@ -780,7 +781,7 @@ keel 没有懒加载，对应能力全部显式化：
    `WHERE order_id IN (...)`，固定 1 + 1 次查询；超过 `batchSize`（默认 500）自动分块。
 3. **手写两段式**（A 筛 10 个 id，再 B `in` 这 10 个 id）：
    ```kotlin
-   val ids = db.query<ShopOrder> {
+   val ids: List<Long> = db.query<ShopOrder> {
        where { status eq OrderStatus.Paid }
        orderBy(paidAt.desc())
        limit(10)
@@ -815,6 +816,9 @@ keel 没有懒加载，对应能力全部显式化：
 
    db.rawExec("UPDATE shop_order SET status = ? WHERE id = ?", bind(status), bind(id))
    ```
+7. **批量与流式**：`db.insertAll(list)` 按 500 行分块、所有行共用一次审计时间，
+   不自动回填数据库生成的主键；`Query.findSequence()` / `findEach { }` 逐行处理，
+   `findList()` 仍是默认入口（关联补全只支持列表查询）。
 
 注入边界（DSL 与 raw 都适用）：
 
@@ -1048,11 +1052,12 @@ keel 统一 `MutableList` + 默认空列表；排序用显式 order 列 + `order
 
 ---
 
-## 8. 剩余缺口（2026-11-21 更新）
+## 8. 剩余缺口（2026-11-29 更新）
 
 已完成：SQLite 驱动与 `keel-thirdparty` native 消费、`Context` 数据库扩展、
 router KSP 的 `DbContext` 清理、ORM 三件套（`keel-orm` / `keel-orm-ksp` /
-`moe.lolosia.keel.database`）、D1 类型映射与垂直切片。
+`moe.lolosia.keel.database`）、D1 类型映射与垂直切片、D2 的关联 / 图写入 /
+软删除 / 审计 / 乐观锁、批量插入、流式结果、单列与子查询、`has*` 访问器。
 
 按依赖顺序剩余：
 
@@ -1076,16 +1081,20 @@ router KSP 的 `DbContext` 清理、ORM 三件套（`keel-orm` / `keel-orm-ksp` 
 4. **配置切到 `application.yaml`**
    - `DatabaseSettings` 从 Host 配置读取，环境变量保留为覆盖；日志不打印含密码的 URL。
    - `options` 的配置入口（WAL / charset / sslmode）也在这里接。
-5. **D2：关联与图写入**
+5. **D2：关联与图写入（已完成）**
    - `Children<T>`（`MutableList` + `loaded`）、`withChildren` / `withRef`（1+N 批量）；
-   - `saveGraph` / `deleteGraph`、软删除、审计字段（`@WhenCreated` / `@WhenModified`）；
-   - 子查询 / raw SQL / 视图、乐观锁 `@Version`、批量插入、流式结果。
-6. **`has*` 访问器**
-   - IR 编译器插件给实体注入 `hasId`（`::id.isInitialized`）；不可行时回退可空主键 / 显式 diff。
-7. **实体序列化**
-   - `keel-orm-ksp` 生成 `KSerializer`；只用于缓存 / 快照 / 调试，HTTP 入口继续用 DTO。
+   - `saveGraph` / `deleteGraph`、软删除、审计字段、乐观锁 `@Version`；
+   - 批量插入 `insertAll`（500 行分块、审计时间共用一次；生成主键不回填）；
+   - 流式结果 `findSequence()` / `findEach {}`；单列 `select(...)` + `findIds()`
+     与子查询 `subQuery<...> { ... }`；
+   - 仍未做：raw SQL / 视图，见 §3.7 第 5、6 条的口子。
+6. **`has*` 访问器（已完成，无需 IR 插件）**
+   - `EntityMeta.hasId(value)` 处理生成主键；KSP 在实体包生成 `实体.hasId()` 扩展；
+   - 非生成主键恒为 true，业务保存前的判断仍以 `isNew` / 显式 diff 为准。
+7. **实体序列化（仍后置）**
+   - 设计保留在 §3.5；当前 HTTP 入口继续用 DTO，不做 `KSerializer` 生成。
 8. **basic-biz / rbac 迁移 ORM**
-   - 手写 SQL 仓库替换为 `db.query<T>` / `insert` / `update`；
+   - 手写 SQL 仓库替换为 `db.query<T>` / `insert` / `update` / `insertAll`；
    - `Schema.kt` 的 MariaDB 写法拆成版本化迁移（`resources/sql/<dialect>/V*.sql`），
      DDL / upsert / 自增回填交给方言或迁移脚本。
 9. **PgSQL 方言与多数据源**

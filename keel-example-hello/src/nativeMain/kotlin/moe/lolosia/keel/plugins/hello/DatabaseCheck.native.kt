@@ -9,8 +9,10 @@ import moe.lolosia.keel.orm.Decimal
 import moe.lolosia.keel.orm.delete
 import moe.lolosia.keel.orm.deleteGraph
 import moe.lolosia.keel.orm.insert
+import moe.lolosia.keel.orm.insertAll
 import moe.lolosia.keel.orm.query
 import moe.lolosia.keel.orm.saveGraph
+import moe.lolosia.keel.orm.subQuery
 import moe.lolosia.keel.orm.update
 import kotlin.time.Instant
 
@@ -237,12 +239,45 @@ private fun ormConformance(database: KeelDatabase) {
     database.deleteGraph(order)
     val itemsAfterGraphDelete = database.query<HellOrderItem> { }.findCount()
 
+    // 批量插入 / 单列查询 / 子查询 / 流式读取 / hasId
+    val hasIdBefore = HellUser().hasId()
+    val batch = listOf(
+        HellUser().apply { userName = "batch-1" },
+        HellUser().apply { userName = "batch-2" },
+    )
+    val batchRows = database.insertAll(batch)
+    val batchIds: List<Long> = database.query<HellUser> {
+        where { userName.startsWith("batch-") }
+        orderBy(userName.asc())
+        select(HellUser::id)
+    }.findIds()
+    val byIds = database.query<HellUser> {
+        where { id isIn batchIds }
+    }.findCount()
+    val bySubQuery = database.query<HellUser> {
+        where {
+            id isIn subQuery<HellUser> {
+                where { userName.startsWith("batch-") }
+                select(HellUser::id)
+            }
+        }
+    }.findCount()
+    val streamed = mutableListOf<String>()
+    database.query<HellUser> {
+        where { userName.startsWith("batch-") }
+        orderBy(userName.asc())
+    }.findSequence().forEach { streamed += it.userName }
+    var eachRows = 0
+    database.query<HellUser> { }.findEach { eachRows++ }
+
     Log.info(
         "orm: insert=${alice.id}/${bob.id}, first=${found?.userName}, " +
             "page=${page.items.map { it.userName }}/${page.total}, total=$total, " +
             "filtered=${filtered.size}, nullEmails=${nullEmails.size}, " +
             "updatedNull=$updatedNull, delete=$deleted->$afterDelete " +
             "(withDeleted=$withDeleted, soft=$softDeleted, version=${alice.version}), " +
-            "rollback=$afterRollback, graph=$graphItems/$graphRef items=$itemRows->$itemsAfterGraphDelete",
+            "rollback=$afterRollback, graph=$graphItems/$graphRef items=$itemRows->$itemsAfterGraphDelete, " +
+            "batch=$batchRows/$byIds/$bySubQuery stream=${streamed.size}/${streamed.firstOrNull()} " +
+            "each=$eachRows hasId=$hasIdBefore->${alice.hasId()}",
     )
 }

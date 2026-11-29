@@ -1,5 +1,7 @@
 package moe.lolosia.keel.orm
 
+import kotlin.reflect.KProperty1
+
 /**
  * 一次查询的构建作用域。
  *
@@ -25,11 +27,43 @@ class QueryScope<T : Any> internal constructor(
     /** 是否把软删除的行也查出来；默认只看未删除的。 */
     internal var includeDeleted: Boolean = false
 
+    /** 单列查询 / 子查询选中的列；由 [select] 设置。 */
+    internal var selected: ColumnInfo? = null
+        private set
+
     private val current: MutableList<Expr> get() = groups.lastOrNull() ?: filters
 
     /** 包含软删除的行；实体没有 `@SoftDelete` 列时无效果。 */
     fun withDeleted() {
         includeDeleted = true
+    }
+
+    /**
+     * 只取一列：配合 `Query.findIds()` 做两段式查询，或作为子查询的投影。
+     *
+     * 只接受普通列，关联属性不能投影。
+     */
+    fun select(property: KProperty1<T, *>) {
+        selected = meta.column(property.name)
+            ?: error("实体 ${meta.type.simpleName} 没有列：${property.name}")
+    }
+
+    /**
+     * 子查询：`orderId isIn subQuery<ShopOrder> { select(ShopOrder::id); where { ... } }`。
+     *
+     * 子查询只渲染「单列 + 表 + WHERE」，不继承外层排序 / 分页；软删除过滤照常生效。
+     */
+    fun <S : Any> subQuery(meta: EntityMeta<S>, block: QueryScope<S>.() -> Unit): SubQuery {
+        val sub = QueryScope(meta, dialect).apply(block)
+        val column = sub.selected ?: error("子查询必须先用 select(...) 指定一列")
+        return SubQuery { out ->
+            buildString {
+                append("select ").append(out.quote(column.name))
+                append(" from ").append(out.quote(meta.table))
+                val where = sub.renderWhere(out)
+                if (where.isNotEmpty()) append(" where ").append(where)
+            }
+        }
     }
 
     /** 顶层条件，多个条件之间是 AND。 */
@@ -70,9 +104,14 @@ class QueryScope<T : Any> internal constructor(
 
     fun <V> Col<V>.isNotNull() = add(NullCheckExpr(this, false))
 
-    fun <V> Col<V>.isIn(values: Iterable<V>) = add(InExpr(this, values.toList(), false))
+    infix fun <V> Col<V>.isIn(values: Iterable<V>) = add(InExpr(this, values.toList(), false))
 
-    fun <V> Col<V>.isNotIn(values: Iterable<V>) = add(InExpr(this, values.toList(), true))
+    infix fun <V> Col<V>.isNotIn(values: Iterable<V>) = add(InExpr(this, values.toList(), true))
+
+    /** `in (select ...)`；子查询由 [subQuery] 构造。 */
+    infix fun <V> Col<V>.isIn(subQuery: SubQuery) = add(SubQueryExpr(this, subQuery, false))
+
+    infix fun <V> Col<V>.isNotIn(subQuery: SubQuery) = add(SubQueryExpr(this, subQuery, true))
 
     infix fun <V : Comparable<V>> Col<V>.between(range: ClosedRange<V>) =
         add(BetweenExpr(this, range.start, range.endInclusive))
@@ -123,3 +162,8 @@ class QueryScope<T : Any> internal constructor(
         .replace("%", "\\%")
         .replace("_", "\\_")
 }
+
+/** 泛型入口：`subQuery<ShopOrder> { select(ShopOrder::id); where { ... } }`。 */
+inline fun <reified S : Any> QueryScope<*>.subQuery(
+    noinline block: QueryScope<S>.() -> Unit,
+): SubQuery = subQuery(metaOf<S>(), block)

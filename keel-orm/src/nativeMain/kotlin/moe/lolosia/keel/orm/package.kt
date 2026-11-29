@@ -55,6 +55,44 @@ fun <T : Any> KeelDatabase.insert(meta: EntityMeta<T>, value: T): Long {
     )
 }
 
+/** 单条 INSERT 承载的最大行数；给参数上限留余量（SQLite 999 / MariaDB 65535）。 */
+private const val INSERT_BATCH = 500
+
+/**
+ * 批量插入；返回受影响行数。
+ *
+ * 所有行共用同一次审计时间，SQL 按 [INSERT_BATCH] 行分块渲染。
+ * 数据库生成的主键**不会回填**：需要主键时请逐条 [insert]，或插入后按业务唯一键回查。
+ */
+inline fun <reified T : Any> KeelDatabase.insertAll(values: Iterable<T>): Long =
+    insertAll(metaOf<T>(), values)
+
+fun <T : Any> KeelDatabase.insertAll(meta: EntityMeta<T>, values: Iterable<T>): Long {
+    val rows = values.toList()
+    if (rows.isEmpty()) return 0L
+    if (meta.insertColumns.isEmpty()) {
+        error("实体 ${meta.type.simpleName} 没有可插入的列")
+    }
+    val now = Clock.System.now()
+    rows.forEach {
+        meta.stampCreated(it, now)
+        meta.stampModified(it, now)
+    }
+    var affected = 0L
+    rows.chunked(INSERT_BATCH).forEach { chunk ->
+        val out = SqlRender(OrmRuntime.dialectOrThrow())
+        val columns = meta.insertColumns.joinToString(", ") { out.quote(it) }
+        val tuples = chunk.joinToString(", ") { row ->
+            meta.writeInsert(row).joinToString(", ") { out.bind(it) }
+        }
+        affected += exec(
+            "insert into ${out.quote(meta.table)} ($columns) values $tuples",
+            out.params,
+        )
+    }
+    return affected
+}
+
 /**
  * 按主键更新一行；只写本表列，不级联。
  *
@@ -133,6 +171,8 @@ fun <T : Any> Context.query(
 ): Query<T> = database.query(meta, block)
 
 inline fun <reified T : Any> Context.insert(value: T): Long = database.insert(value)
+
+inline fun <reified T : Any> Context.insertAll(values: Iterable<T>): Long = database.insertAll(values)
 
 inline fun <reified T : Any> Context.update(value: T): Long = database.update(value)
 

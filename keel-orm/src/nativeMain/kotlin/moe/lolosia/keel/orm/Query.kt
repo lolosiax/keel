@@ -31,6 +31,63 @@ class Query<T : Any> internal constructor(
 
     fun findFirst(): T? = fetch(1, null).also { applyIncludes(it) }.firstOrNull()
 
+    /**
+     * 只取 [QueryScope.select] 指定的那一列，适合两段式查询（先取 id，再按 id 查明细）。
+     *
+     * 列类型由调用方决定：`val ids: List<Long> = ...findIds()`。
+     * 集合关联（`withChildren` / `withRef`）在单列查询下不可用。
+     */
+    @Suppress("UNCHECKED_CAST")
+    fun <V> findIds(): List<V> {
+        val column = scope.selected ?: error("findIds 需要先在查询里 select(...) 指定一列")
+        val type = column.type as OrmType<V>
+        val out = SqlRender(scope.dialect)
+        val sql = buildSelect(out, scope.limitValue, scope.offsetValue)
+        return database.query(sql, out.params).use { result ->
+            val list = ArrayList<V>()
+            while (result.next()) {
+                val row = result.row ?: continue
+                list += type.decode(row, 0)
+            }
+            list
+        }
+    }
+
+    /**
+     * 惰性逐行读取，遍历结束或异常时自动关闭结果集。
+     *
+     * 提前 `break` 不会关闭结果集；中途放弃请改用 [findEach]。
+     * 关联补全需要整页数据，因此 `withChildren` / `withRef` 不参与流式读取。
+     * 能力包通常已在内部物化结果集，这里减少的是插件侧的列表分配。
+     */
+    fun findSequence(): Sequence<T> = sequence {
+        check(scope.selected == null) { "已 select 单列，请改用 findIds()" }
+        val out = SqlRender(scope.dialect)
+        val sql = buildSelect(out, scope.limitValue, scope.offsetValue)
+        val result = database.query(sql, out.params)
+        try {
+            while (result.next()) {
+                val row = result.row ?: continue
+                yield(meta.read(row))
+            }
+        } finally {
+            result.close()
+        }
+    }
+
+    /** 逐行回调；无论正常结束还是抛异常都会关闭结果集，适合边读边处理。 */
+    fun findEach(action: (T) -> Unit) {
+        check(scope.selected == null) { "已 select 单列，请改用 findIds()" }
+        val out = SqlRender(scope.dialect)
+        val sql = buildSelect(out, scope.limitValue, scope.offsetValue)
+        database.query(sql, out.params).use { result ->
+            while (result.next()) {
+                val row = result.row ?: continue
+                action(meta.read(row))
+            }
+        }
+    }
+
     /** 符合 WHERE 的总行数，不受 LIMIT / OFFSET 影响。 */
     fun findCount(): Long {
         val out = SqlRender(scope.dialect)
@@ -58,6 +115,7 @@ class Query<T : Any> internal constructor(
     }
 
     private fun fetch(limit: Int?, offset: Int?): List<T> {
+        check(scope.selected == null) { "已 select 单列，请改用 findIds() 或 findSequence()" }
         val out = SqlRender(scope.dialect)
         val sql = buildSelect(out, limit, offset)
         return database.query(sql, out.params).use { result ->
@@ -79,7 +137,12 @@ class Query<T : Any> internal constructor(
 
     private fun buildSelect(out: SqlRender, limit: Int?, offset: Int?): String = buildString {
         append("select ")
-        append(meta.columns.joinToString(", ") { out.quote(it) })
+        val column = scope.selected
+        if (column != null) {
+            append(out.quote(column.name))
+        } else {
+            append(meta.columns.joinToString(", ") { out.quote(it) })
+        }
         append(" from ").append(out.quote(meta.table))
 
         val where = scope.renderWhere(out)

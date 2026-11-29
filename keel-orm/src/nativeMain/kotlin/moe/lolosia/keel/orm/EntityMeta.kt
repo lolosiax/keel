@@ -6,6 +6,14 @@ import kotlin.reflect.KClass
 import kotlin.time.Instant
 
 /**
+ * 一个可查询列的描述：物理列名与 ORM 类型。
+ *
+ * 由生成的 meta 通过 [EntityMeta.column] 返回，供单列查询与子查询使用；
+ * 业务代码不要自己构造。
+ */
+class ColumnInfo(val name: String, val type: OrmType<*>)
+
+/**
  * 一个实体的运行时元数据，由 `keel-orm-ksp` 为每个 `@Table` 类生成。
  *
  * 列顺序是结果集按位置映射的唯一依据：`columns` 与 `read(row)` 的下标一一对应，
@@ -76,6 +84,16 @@ interface EntityMeta<T : Any> {
 
     /** 主键是否还没赋值（仅对数据库生成主键有意义）。 */
     fun isNew(value: T): Boolean = false
+
+    /**
+     * 主键是否已赋值；非生成主键恒为 true。
+     *
+     * 生成的扩展 `实体.hasId()` 只是它的语法糖，便于业务在保存前判断。
+     */
+    fun hasId(value: T): Boolean = true
+
+    /** 按属性名查列；单列查询 / 子查询用，属性不是普通列时返回 null。 */
+    fun column(property: String): ColumnInfo? = null
 
     /** 回填数据库生成的主键；没有生成主键时是空操作。 */
     fun assignId(value: T, id: Long) {}
