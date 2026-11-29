@@ -23,6 +23,9 @@ internal class KeelPublicApiGenerator(
 
     private enum class Kind { CLASS, INTERFACE, PLUGIN, VALUE }
 
+    /** 本轮生成的代理是否需要 `PublicApiDirectory`；由 [apiDirectoryNeeds] 回填。 */
+    private var directoryNeeds: Map<String, Boolean> = emptyMap()
+
     private sealed interface Wire {
         object Unit : Wire
 
@@ -94,7 +97,10 @@ internal class KeelPublicApiGenerator(
         var providedSingleton: Boolean = false
 
         val singleton: Boolean get() = annotatedSingleton || providedSingleton
-        val dispatcherNeedsDirectory: Boolean get() = methods.any { it.result is Wire.Shared }
+        val dispatcherNeedsDirectory: Boolean
+            get() = methods.any { method ->
+                method.result is Wire.Shared || method.params.any { it.wire is Wire.Shared }
+            }
         val proxyFqn: String get() = "$packageName.${simpleName}Proxy"
         val shadowFqn: String get() = "$packageName.${simpleName}Shadow"
         val dispatcherFqn: String get() = "$packageName.${simpleName}Dispatcher"
@@ -267,6 +273,7 @@ internal class KeelPublicApiGenerator(
 
         val unionProviders = unionProviders(resolver, allModels, mainFqn)
 
+        directoryNeeds = apiDirectoryNeeds(allModels)
         models.filter { !it.manual && it.supported }.forEach { model ->
             writeGlue(model)
         }
@@ -458,7 +465,9 @@ internal class KeelPublicApiGenerator(
     private fun renderProviderRegistrar(provider: UnionProvider): String = buildString {
         val primary = provider.contracts.first()
         val extras = provider.contracts.drop(1)
-        val needsDirectory = provider.contracts.flatMap { it.methods }.any { it.result is Wire.Shared }
+        val needsDirectory = provider.contracts.flatMap { it.methods }.any { method ->
+            method.result is Wire.Shared || method.params.any { it.wire is Wire.Shared }
+        }
 
         appendLine(API_HEADER)
         appendLine("package ${provider.implFqn.substringBeforeLast('.')}")
@@ -696,7 +705,9 @@ internal class KeelPublicApiGenerator(
             method.params.any { it.wire is Wire.Shared } || method.result is Wire.Shared
         }
         val usesArgs = methods.any { it.params.size > 1 }
-        val needsDirectory = methods.any { it.result is Wire.Shared }
+        val needsDirectory = methods.any { method ->
+            method.result is Wire.Shared || method.params.any { it.wire is Wire.Shared }
+        }
 
         appendLine("// 由 keel-plugin-ksp 生成，不要手改。")
         appendLine("package ${provider.implFqn.substringBeforeLast('.')}")
@@ -1533,6 +1544,7 @@ internal class KeelPublicApiGenerator(
     }
 
     private fun renderProxy(model: TypeModel): String = buildString {
+        val needsDirectory = directoryNeeds[model.fqn] == true
         appendLine("// 由 keel-plugin-ksp 生成，不要手改。")
         appendLine("package ${model.packageName}")
         appendLine()
@@ -1555,6 +1567,7 @@ internal class KeelPublicApiGenerator(
         }
         appendLine("import moe.lolosia.keel.api.service.ServiceWire")
         appendLine("import moe.lolosia.keel.api.share.PublicApiBridge")
+        if (needsDirectory) appendLine("import moe.lolosia.keel.api.share.PublicApiDirectory")
         if (usesShared) appendLine("import moe.lolosia.keel.api.share.SharedRef")
         if (flow) appendLine("import moe.lolosia.keel.api.share.SharedStreamRef")
         appendLine()
@@ -1564,7 +1577,8 @@ internal class KeelPublicApiGenerator(
         }
         appendLine("/** `${model.fqn}` 的本地代理。 */")
         val superType = if (model.kind == Kind.INTERFACE) model.fqn else "${model.fqn}()"
-        appendLine("internal class ${model.simpleName}Proxy(private val proxyHandle: Long) : $superType {")
+        val directory = if (needsDirectory) ", private val directory: PublicApiDirectory" else ""
+        appendLine("internal class ${model.simpleName}Proxy(private val proxyHandle: Long$directory) : $superType {")
         if (model.kind == Kind.INTERFACE) {
             model.localProperties.forEach { property ->
                 appendLine()
@@ -1587,7 +1601,10 @@ internal class KeelPublicApiGenerator(
         val call = if (method.suspend) bridgeCallAsync(model, method) else bridgeCall(model, method)
         when (val result = method.result) {
             Wire.Unit -> appendLine("$indent$call")
-            is Wire.Shared -> append(decodeSharedResult(result, call, "$indent ", ""))
+            is Wire.Shared -> {
+                val extra = if (directoryNeeds[result.fqn] == true) ", directory" else ""
+                append(decodeSharedResult(result, call, "$indent ", extra))
+            }
             is Wire.Flow -> append(flowProxyBody(model, method, result, "proxyHandle", indent))
             else -> appendLine("$indent return ServiceWire.decode(${serializer(result)}, $call)")
         }
@@ -1959,7 +1976,7 @@ internal class KeelPublicApiGenerator(
             val packageName = provider.implFqn.substringBeforeLast('.')
             val needsDirectory = provider.contracts
                 .flatMap { it.methods }
-                .any { it.result is Wire.Shared }
+                .any { method -> method.result is Wire.Shared || method.params.any { it.wire is Wire.Shared } }
             val args = if (needsDirectory) "$instance, context.publicApi" else instance
             appendLine("        context.publicApi.register(")
             appendLine("            instance = $instance,")
@@ -2154,22 +2171,23 @@ internal class KeelPublicApiGenerator(
         name: String,
         indent: String,
     ): String = buildString {
+        val extra = if (directoryNeeds[wire.fqn] == true) ", directory" else ""
         when {
             wire.list -> appendLine(
                 "${indent}val $name = ServiceWire.decode(" +
                     "ListSerializer(SharedRef.serializer()), payload)" +
-                    ".map { ${wire.proxy}(it.handle) }"
+                    ".map { ${wire.proxy}(it.handle$extra) }"
             )
             wire.nullable -> {
                 appendLine("${indent}val ${name}Ref = ServiceWire.decode(SharedRef.serializer(), payload)")
                 appendLine(
                     "${indent}val $name = if (${name}Ref.handle == 0L) null else " +
-                        "${wire.proxy}(${name}Ref.handle)"
+                        "${wire.proxy}(${name}Ref.handle$extra)"
                 )
             }
             else -> appendLine(
                 "${indent}val $name = ${wire.proxy}(" +
-                    "ServiceWire.decode(SharedRef.serializer(), payload).handle)"
+                    "ServiceWire.decode(SharedRef.serializer(), payload).handle$extra)"
             )
         }
     }

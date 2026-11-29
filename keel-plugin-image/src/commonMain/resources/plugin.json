@@ -1,0 +1,16 @@
+{
+  "id": "image",
+  "name": "Image Service",
+  "logTag": "Image",
+  "color": "#36B37E",
+  "version": "0.1.0",
+  "abiVersion": 1,
+  "entry": "keel_plugin_worker_main",
+  "provides": [],
+  "lib": {
+    "mingwX64": "lib/mingwX64/keel_plugin_image.dll"
+  },
+  "requires": [],
+  "authors": ["lolosia"],
+  "description": "图片编解码、内容寻址存储、缩略图与可扩展解析注册表"
+}

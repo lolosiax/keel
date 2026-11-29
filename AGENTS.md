@@ -44,6 +44,7 @@
 | `keel-classpath/` | `keel-classpath` | 独立资源 Classpath 库（zip / 目录 / 前缀视图），不依赖 keel-api | 是 |
 | `keel-classpath-full/` | `keel-classpath-full` | Host 注册表、`ClasspathRef`、generation 失效、跨模块代理 | 是 |
 | `keel-image/` | `keel-image` | 独立图像库：PNG / JPEG / WebP / GIF 编解码、probe、EXIF、尺寸上限、缩放 / 缩略图；codec 静态链进 klib，注册表可扩展，不依赖 keel-api | 是 |
+| `keel-plugin-image/` | `keel-plugin-image` | 图片服务插件：内容寻址存储、解码 LRU、缩略图、`ImageSource` / `Flow<ByteArray>` 流式接口与第三方 codec 注册表 | 是 |
 | `keel-api/` | `keel-api` | 插件契约：生命周期、上下文、消息、调度（`moe.lolosia.keel.api`） | 是 |
 | `keel-database-api/` | `keel-database-api` | 数据库能力 ABI + 插件侧 Kotlin 门面（不含驱动、不含加载器） | 是 |
 | `keel-orm/` | `keel-orm` | ORM 运行时：`@Table` / `EntityMeta` / `SqlDialect` / 查询 DSL / CRUD / 分页 | 是 |
@@ -201,6 +202,7 @@ gradlew -p keel-thirdparty publishTpSqliteMingwX64PublicationToMavenLocal "-Pkee
 | `keel-database-gradle-plugin` | 数据库 / ORM 接线插件 `moe.lolosia.keel.database` |
 | `keel-plugin-rbac-api` | rbac 契约库（`keel-plugin-basic-rbac/api/` 生成；默认实现与第三方实现都实现它） |
 | `keel-plugin-basic-biz-api` | basic-biz 的 api 工件（`keel-plugin-basic-biz/api/`，全生成：镜像 / 代理 / Key / 访问器 / DTO） |
+| `keel-plugin-image-api` | image 的 api 工件（`keel-plugin-image/api/`，`ImageService` / `ImageSource` / `ImageCodec` 契约） |
 | `keel-plugin-basic-rbac` | rbac 默认实现（`plugin.json` 的 `id = "rbac"`，`provides: ["authz"]`），可被第三方 `.keel` 原位替换 |
 | `keel-plugin-<id>` | 功能插件，`<id>` 与 `plugin.json` 的 `id` 一致 |
 | `keel-database-<driver>` | `kind: capability` 的数据库驱动包（`keel-database-mariadb` / `-pgsql` …），丢进 `plugins/` |
@@ -587,6 +589,20 @@ keel-image/src/commonMain/kotlin/moe/lolosia/keel/image/
   NativeImage.kt                      expect 声明（common 侧不引用 cinterop 类型）
 keel-image/src/nativeInteropMain/kotlin/moe/lolosia/keel/image/NativeImage.kt
   PNG / TurboJPEG / libwebp 绑定（actual，三个 native 目标共享）
+keel-plugin-image/src/commonMain/…/plugins/image/api/
+  dto/                                ImageId / ImageMeta / ImageCacheStats / ImageCodecInfo / 请求 DTO
+  service/ImageSource.kt              分块输入源（size / open → Flow<ByteArray>）
+  service/ImageCodec.kt               第三方解析器契约（info / probe / decode）
+  service/ImageService.kt             图片服务入口（ingest / meta / encode / thumbnail / openPixels / codec 注册）
+keel-plugin-image/src/nativeMain/…/plugins/image/
+  ImagePlugin.kt                      @KeelPluginMain 生命周期
+  ImageController.kt                  /api/image 上传 / 元信息 / 原图流
+  ImageServiceImpl.kt                 内容寻址、解码 LRU、缩略图、codec 分派
+  ImageStore.kt                       <dataDir>/images 原图 / .meta / thumbs
+  DecodedCache.kt                     字节限额 LRU
+  ByteSource.kt                       传给第三方 codec 的 ImageSource + 手写分发器
+  Sha256.kt                           增量 SHA-256（内容地址）
+  ImageFs.kt / ImageConfig.kt         posix 文件工具与插件配置
 keel-database-api/src/nativeMain/…/database/        KeelDatabase / Row / QueryResult / DbValue / currentDatabase()
 keel-database-api/src/nativeMain/…/database/ContextDatabase.kt   Context.database / transaction / execute / query(sql) / requireDatabase
 keel-orm/src/nativeMain/…/orm/

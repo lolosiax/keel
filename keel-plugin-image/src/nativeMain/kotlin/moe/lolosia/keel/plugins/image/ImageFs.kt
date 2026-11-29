@@ -1,0 +1,127 @@
+package moe.lolosia.keel.plugins.image
+
+import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.pointed
+import kotlinx.cinterop.toKString
+import kotlinx.cinterop.usePinned
+import platform.posix.closedir
+import platform.posix.fclose
+import platform.posix.fopen
+import platform.posix.fread
+import platform.posix.fwrite
+import platform.posix.opendir
+import platform.posix.readdir
+import platform.posix.remove
+import platform.posix.rename
+import platform.posix.rmdir
+
+/**
+ * 图片服务的最小文件工具。
+ *
+ * 只覆盖内容寻址需要的动作；不引通用 IO 抽象，也不碰 Host 的工作目录。
+ */
+@OptIn(ExperimentalForeignApi::class)
+internal object ImageFs {
+
+    fun exists(path: String): Boolean {
+        val file = fopen(path, "rb")
+        if (file != null) {
+            fclose(file)
+            return true
+        }
+        // 目录在 Windows 上打不开文件句柄，用 opendir 再确认一次
+        val directory = opendir(path) ?: return false
+        closedir(directory)
+        return true
+    }
+
+    fun readBytes(path: String): ByteArray? {
+        val file = fopen(path, "rb") ?: return null
+        try {
+            val chunks = mutableListOf<ByteArray>()
+            var total = 0
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = buffer.usePinned { pinned ->
+                    fread(pinned.addressOf(0), 1uL, buffer.size.toULong(), file).toInt()
+                }
+                if (read <= 0) break
+                chunks += buffer.copyOf(read)
+                total += read
+            }
+            val result = ByteArray(total)
+            var offset = 0
+            for (chunk in chunks) {
+                chunk.copyInto(result, offset)
+                offset += chunk.size
+            }
+            return result
+        } finally {
+            fclose(file)
+        }
+    }
+
+    fun writeBytes(path: String, bytes: ByteArray) {
+        val file = fopen(path, "wb") ?: throw IllegalStateException("cannot write $path")
+        try {
+            if (bytes.isEmpty()) return
+            val written = bytes.usePinned { pinned ->
+                fwrite(pinned.addressOf(0), 1uL, bytes.size.toULong(), file)
+            }
+            check(written.toInt() == bytes.size) { "short write: $path" }
+        } finally {
+            fclose(file)
+        }
+    }
+
+    /** 先写临时文件再替换，避免读到半个文件。 */
+    fun writeAtomic(path: String, bytes: ByteArray) {
+        val tmp = "$path.tmp"
+        writeBytes(tmp, bytes)
+        remove(path)
+        if (rename(tmp, path) != 0) {
+            writeBytes(path, bytes)
+            remove(tmp)
+        }
+    }
+
+    fun delete(path: String): Boolean = remove(path) == 0
+
+    fun deleteTree(path: String) {
+        if (!exists(path)) return
+        listNames(path).orEmpty().forEach { deleteTree("$path/$it") }
+        rmdir(path)
+    }
+
+    fun fileSize(path: String): Long {
+        val bytes = readBytes(path) ?: return 0L
+        return bytes.size.toLong()
+    }
+
+    fun listNames(dir: String): List<String>? {
+        val handle = opendir(dir) ?: return null
+        val result = mutableListOf<String>()
+        try {
+            while (true) {
+                val entry = readdir(handle) ?: break
+                val name = entry.pointed.d_name.toKString()
+                if (name == "." || name == "..") continue
+                result += name
+            }
+        } finally {
+            closedir(handle)
+        }
+        return result
+    }
+
+    fun mkdirs(path: String) {
+        if (path.isEmpty()) return
+        val parent = path.substringBeforeLast('/', "")
+        if (parent.isNotEmpty()) mkdirs(parent)
+        makeDirectory(path)
+    }
+}
+
+/** `mkdir` 在 mingw 与 linux 的参数不同，按目标实现。 */
+internal expect fun makeDirectory(path: String): Boolean

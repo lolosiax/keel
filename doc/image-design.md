@@ -329,20 +329,15 @@ keel {
 
 ```kotlin
 @PublicApi
-data class ImageKey(val hash: String, val format: ImageFormat)
+data class ImageId(val hash: String, val format: String)
 
 @PublicApi
 data class ImageMeta(
     val width: Int,
     val height: Int,
-    val format: ImageFormat,
+    val format: String,
     val animated: Boolean,
     val frameCount: Int,
-    val exif: ExifInfo?,
-)
-
-@PublicApi
-data class ExifInfo(
     val orientation: Int,
     val make: String?,
     val model: String?,
@@ -360,104 +355,117 @@ data class ImageCacheStats(
     val hits: Long,
     val misses: Long,
 )
-```
 
-```kotlin
+@PublicApi
+data class ImageCodecInfo(
+    val id: String,
+    val formats: List<String>,      // MIME
+    val canEncode: Boolean,
+)
+
+@PublicApi
+data class ImageReadRequest(val offset: Long, val length: Long)   // length < 0 = 读到结尾
+
+@PublicApi
+data class ImageEncodeRequest(val id: ImageId, val format: String, val quality: Int)
+
+@PublicApi
+data class ImageThumbnailRequest(
+    val id: ImageId,
+    val maxEdge: Int,
+    val format: String,
+    val quality: Int,
+)
+
+@PublicApi
+data class ImagePixelReadRequest(val id: ImageId, val offset: Long, val length: Long)
+
+/** 分块输入源：输入流不能作为 Flow 参数，所以用共享对象承载。 */
+@PublicApi
+interface ImageSource {
+    suspend fun size(): Long
+    suspend fun open(request: ImageReadRequest): Flow<ByteArray>
+}
+
+/** 第三方解析器：只负责 probe / decode；编码仍由内置 codec 完成。 */
+@PublicApi
+interface ImageCodec {
+    suspend fun info(): ImageCodecInfo
+    suspend fun probe(source: ImageSource): ImageMeta?
+    suspend fun decode(source: ImageSource): Flow<ByteArray>   // RGBA8
+}
+
 @PublicApi
 interface ImageService {
-    /** 存入原图并返回代理；已存在同 hash 时直接命中。 */
-    suspend fun ingest(bytes: ByteArray): Image
-
-    /** 按 key 打开；不存在返回 null。 */
-    suspend fun open(key: ImageKey): Image?
-
-    suspend fun has(key: ImageKey): Boolean
-
-    /** 删除原图、缩略图与内存解码结果。 */
-    suspend fun evict(key: ImageKey)
-
+    suspend fun ingest(bytes: ByteArray): ImageId
+    suspend fun ingestFrom(source: ImageSource): ImageId
+    suspend fun meta(id: ImageId): ImageMeta?
+    suspend fun has(id: ImageId): Boolean
+    suspend fun evict(id: ImageId)
     suspend fun stats(): ImageCacheStats
-}
 
-@PublicApi
-interface Image {
-    suspend fun key(): ImageKey
-    suspend fun meta(): ImageMeta
+    suspend fun encode(request: ImageEncodeRequest): ByteArray
+    suspend fun thumbnail(request: ImageThumbnailRequest): ByteArray
 
-    /** 编码成目标格式；quality 对 PNG/GIF 无效。 */
-    suspend fun encode(format: ImageFormat, quality: Int): ByteArray
+    suspend fun openOriginal(id: ImageId): Flow<ByteArray>
+    suspend fun openPixels(id: ImageId): Flow<ByteArray>
+    suspend fun pixelBytes(id: ImageId): Long
+    suspend fun readPixels(request: ImagePixelReadRequest): Flow<ByteArray>
 
-    /** 精确尺寸；可能拉伸。 */
-    suspend fun resize(width: Int, height: Int): Image
-
-    /** 等比缩放到最长边不超过 maxEdge；不放大。 */
-    suspend fun thumbnail(maxEdge: Int): Image
-
-    /** 原始 RGBA8 像素，按块流出。 */
-    suspend fun openPixels(): Flow<ByteArray>
-
-    /** 可按 offset / length 重复读取的像素资源；不挂 URL。 */
-    suspend fun resource(): ImageResource
-}
-
-@PublicApi
-interface ImageResource {
-    /** 字节数 = width * height * 4。 */
-    suspend fun size(): Long
-
-    /** [offset] / [length] 都是字节；`length = null` 读到结尾。 */
-    suspend fun open(offset: Long, length: Long?): Flow<ByteArray>
+    suspend fun codecs(): List<ImageCodecInfo>
+    suspend fun registerCodec(codec: ImageCodec): Boolean
+    suspend fun unregisterCodec(id: String): Boolean
 }
 ```
 
 约束（由 `@PublicApi` 生成器保证）：
 
-- 全部 `suspend fun`；接口不能有属性；不能有默认参数；
+- 全部 `suspend fun`；接口不能有属性；
 - `Flow` 只能作返回值；元素类型为 `ByteArray` 时走原始字节；
-- `Image` / `ImageResource` 是共享对象，返回值是代理；
-- `ImageKey` / `ImageMeta` / `ExifInfo` / `ImageCacheStats` 是值类型。
+- **共享对象参数不能和值参数混用**，所以 `ImageCodec` 只有 `info()` / `probe(source)` /
+  `decode(source)` 三个方法；解码参数走服务内部配置，目标格式编码暂不在远程契约里；
+- `ImageId` / `ImageMeta` / `ImageCacheStats` / `ImageCodecInfo` / 请求 DTO 是值类型。
 
 实现侧：
 
-- 服务是 `@Singleton class ImageServiceProvider(ctx: PluginContext) : ImageService`；
-- `ImageHandle` / `ImageResourceHandle` 实现 `SharedExport`（或由服务显式
-  `register`），因为生成的分发器对共享返回值只做 `handleOf`；
+- 服务是 `@Singleton class ImageServiceImpl(ctx: PluginContext) : ImageService`；
+- v1 用 `ImageId` + 服务方法表达派生结果，**不提供 `Image` / `ImageResource` 代理**
+  （代理形态保留到需要“把图片对象直接传给另一个插件”时再加）；
 - `ingest` 只做 hash + probe，像素在第一次需要时解码，避免上传路径同步解大图；
-- 服务 v1 只暴露 `resize` / `thumbnail`；`crop` / `rotate` / `flip` 先在
-  `keel-image` 库内提供，有业务需求再扩契约；
-- 对超过 full-decode 上限的原图（例如 108MP）：`meta()` 可用；
-  `thumbnail()` / `resize()` 走 `decodeScaled`；`openPixels()` / `resource()` / `encode()`
-  作用在原图上时抛 `ImageTooLargeException`，提示先缩放。
+- 内置四格式在服务进程内直接走 `keel-image`；其他 MIME 走
+  `registerCodec` 注册的 `ImageCodec` 代理；
+- 注册冲突（id 重复、MIME 与内置格式重复）返回 `false`；内置 codec 不可注销；
+- 第三方 codec 的输入是 `ImageSource`（分块拉取），输出是 RGBA8 `Flow<ByteArray>`；
+  缩放与编码仍在服务内完成，远程编码暂未接入；
+- 跨插件参数需要 Worker 上的 `handleOf`，服务用 `ctx.onWorker` 包住远程 decoder 的调用；
+- 对超过 full-decode 上限的原图：`meta()` 可用；`thumbnail()` 走 `decodeScaled`
+  （JPEG 用 DCT scaling，其他格式回退完整解码 + `thumbnail`）；
+  `openPixels()` / `openOriginal()` / `encode()` 作用在原图上时抛 `ImageTooLargeException`。
 
 ### 4.3 内容寻址与缓存
 
 ```text
-ImageKey.hash = SHA-256(原始编码字节)
-<dataDir>/images/<hash>.<ext>                 原图
-<dataDir>/images/<hash>.meta                  可选：probe 结果缓存
-<cacheDir>/thumbs/<hash>/<maxEdge>.webp        缩略图（服务内部统一编码）
-内存 decoded: LRU，key = hash，value = ImageData（按字节数限额）
+ImageId.hash = SHA-256(原始编码字节)
+<dataDir>/images/<hash>.bin                   原图
+<dataDir>/images/<hash>.meta                  probe 结果（CBOR）
+<dataDir>/images/thumbs/<hash>/<edge>_<q>.<ext>  缩略图（按请求格式）
+内存 decoded: LRU，key = hash，value = ImageData（按像素字节数限额）
 ```
 
 - **原图**按内容寻址：同字节只存一份；`ingest` 先算 hash，命中则直接返回；
-- `ImageKey.format` 只是调用方的提示；`open` 以 hash 为准，真实格式由 probe 决定；
-- **缩略图** key = `(hash, maxEdge)`，服务内部统一用 WebP 落盘，重启后可复用；
-  `encode` 的 `format` / `quality` 只影响调用方拿到的那份字节，不影响缩略图缓存；
+- `ImageId.format` 只是调用方的提示；真实格式以 probe 结果为准；
+- **缩略图** key = `(hash, maxEdge, quality, format)`，落盘后可跨重启复用；
+  `encode` 的 `format` / `quality` 不影响缩略图缓存；
 - **解码结果**只在内存 LRU（默认 64 MiB），不落盘；冷启动按需重新解码；
-- **派生图**（resize / thumbnail）有独立的派生 key（例如
-  `derive/<parentHash>/resize/<w>x<h>`），只存在于内存，不持久化；
-- `evict` 删除原图与所有派生缓存；已有代理继续持有内存对象，直到被 LRU 淘汰，
-  但后续 `open(key)` 会返回 null。
+- `evict` 删除原图、元数据与缩略图目录；后续 `meta` / `has` 返回 `null` / `false`。
 
-> 缓存粒度是上一轮遗留的开放项。这里给的是推荐默认：
-> 原图落 `dataDir`、解码结果只在内存、缩略图落 `cacheDir`。
-> 若希望冷启动更快，可把解码结果也落盘，代价是磁盘占用与失效管理。
+> v1 的缩略图目录没有单独的字节额度淘汰；需要时可再加 LRU 或按目录限额清理。
 
 ### 4.4 原始像素与流式
 
 - `openPixels()` 返回 `Flow<ByteArray>`：每块默认 256 KiB 的 RGBA8 字节，
   顺序为行优先、无填充；最后一块可能更小。
-- `ImageResource.open(offset, length)` 复用一个 Resource 型共享对象：
+- `readPixels(offset, length)` 与 `openOriginal()` 复用同一套分块语义：
   适合按 Range 读取、按需分块；不注册成 HTTP URL。
 - 两者底层都走 `@PublicApi` 的 `Flow<T>`（`SharedStreams` + `SHARED_STREAM_PULL/CLOSE`），
   不额外发明传输通道。
@@ -493,16 +501,12 @@ ImageKey.hash = SHA-256(原始编码字节)
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
-| `image.maxInputBytes` | 64 MiB | `ingest` 上限；108MP PNG 可能接近，按部署调 |
-| `image.maxPixels` | 32 MP | **full decode** 上限；108MP 走 `decodeScaled` |
+| `image.maxInputBytes` | 64 MiB | `ingest` / `ingestFrom` 上限 |
+| `image.maxPixels` | 32 MP | **full decode** 上限；大图走 `thumbnail` 的 `decodeScaled` |
 | `image.maxDimension` | 16384 | 单边硬上限 |
-| `image.cache.decodedBytes` | 64 MiB | 内存 LRU |
-| `image.cache.thumbnailBytes` | 128 MiB | 缩略图落盘额度 |
-| `image.thumbnail.defaultEdge` | 256 | 未显式指定时的默认边长 |
-| `image.thumbnail.supersample` | 2 | 先按 `maxEdge * 2` 解码再缩，0 = 关闭 |
-| `image.decode.concurrency` | 2 | 同时解码数 |
-| `image.encode.jpegQuality` | 90 | 默认 JPEG 质量 |
-| `image.encode.webpQuality` | 90 | 默认 WebP 质量 |
+| `image.decodedCacheBytes` | 64 MiB | 内存 LRU |
+| `image.pixelsChunkBytes` | 256 KiB | `openPixels` / `readPixels` / `openOriginal` 的块大小 |
+| `image.decodeConcurrency` | 2 | 同时解码数 |
 
 配置通过 `ctx.config` 读取，缺省值落在 `plugin.json` / 配置模板里；
 不在代码里散落常量。
@@ -521,21 +525,26 @@ ImageKey.hash = SHA-256(原始编码字节)
 ### 5.1 上传并生成头像
 
 ```kotlin
-val image = ctx.imageService.ingest(bytes)          // 内容寻址、去重
-val key = image.key()                               // 持久化这个 key
-val avatar = image.thumbnail(256)                   // 派生图，服务 own
-val png = avatar.encode(ImageFormat.PNG, 0)         // 小字节，可直接落 storage
+val id = ctx.imageService.ingest(bytes)             // 内容寻址、去重
+val meta = ctx.imageService.meta(id)                // 持久化 id + meta
+val avatar = ctx.imageService.thumbnail(            // 解码时直接缩到 256
+    ImageThumbnailRequest(id, maxEdge = 256, format = "image/webp", quality = 90),
+)
+val png = ctx.imageService.encode(ImageEncodeRequest(id, "image/png"))  // 小字节，可直接落 storage
 ```
 
 ### 5.2 另一个插件复用
 
 ```kotlin
-val image = ctx.imageService.open(key) ?: return    // key 来自持久化记录
-val thumb = image.thumbnail(128)
-val bytes = thumb.encode(ImageFormat.WEBP, 80)
+val meta = ctx.imageService.meta(id) ?: return      // id 来自持久化记录
+val thumb = ctx.imageService.thumbnail(
+    ImageThumbnailRequest(id, maxEdge = 128, format = "image/webp", quality = 80),
+)
 ```
 
-### 5.3 直接传 `Image` 代理（无 key）
+### 5.3 直接传 `Image` 代理（后续形态）
+
+> v1 还没有 `Image` / `ImageResource` 代理；下面是需要“把图片对象直接传给另一个插件”时的目标形态。
 
 可以。`@PublicApi` 支持共享对象作为参数，传的是 `SharedRef(handle)`，不传像素，也不需要 key：
 
@@ -555,8 +564,8 @@ interface ProcessorService {
 
 - **B 的契约要认识 `Image` 类型**：`ProcessorService` 所在的 api 工件依赖
   `keel-plugin-image-api`，这样生成的分发器才能把 `SharedRef` 解码成 `Image` 代理；
-  如果 B 完全不想依赖图片领域，就不该用这个签名，改用 `ByteArray` / `ImageKey` /
-  `ImageResource`。
+  如果 B 完全不想依赖图片领域，就不该用这个签名，改用 `ByteArray` / `ImageId` /
+  `ImageSource`。
 - **没有 key 也能用**：key 的职责是持久化、跨重启和跨记录查找；A 手里已经有代理时，
   直接把句柄递给 B 就够了。
 - **owner 仍是图片服务**：B 调 `image.encode(...)` / `image.openPixels()` 时，
@@ -656,6 +665,20 @@ resource.open(offset = 0, length = 256L * 1024).collect { chunk ->
 4. **P4 业务接入**：basic-biz 头像改用 `ctx.imageService`；可选 `/res/` 直出；
 5. **P5 后续**：动画帧、ICC、更多格式、capability 形态（仅在确有共享 codec 需求时）。
 
+> **P3 实现状态（2026-11-29）**
+>
+> - 新增 `keel-plugin-image`（`id = "image"`，`provides = []`）与 `keel-plugin-image-api`；
+> - 契约用 MIME `String`，不依赖 `keel-image`，消费方不会把 codec 链进自己的 dylib；
+> - `ImageService`：内容寻址 `ingest` / `ingestFrom`、`meta` / `has` / `evict` / `stats`、
+>   `encode` / `thumbnail`、`openOriginal` / `openPixels` / `readPixels` 与 codec 注册表；
+> - 内置四格式在服务进程内解码；第三方 codec 注册后按 MIME 分派，
+>   输入 `ImageSource`、输出 RGBA8 `Flow<ByteArray>`；
+> - SHA-256 内容地址、元数据 CBOR 侧车、解码 LRU、缩略图落盘、`/api/image` 入口；
+> - `keel-plugin-ksp` 修复共享参数场景：提供者侧代理与分发器补上 `PublicApiDirectory`；
+> - 已在 mingwX64 编译、链接、打包，并在 Host 里跑通 ingest → meta → pixels →
+>   thumbnail → WebP 往返 → stats → evict；
+> - 远程编码、`Image` / `ImageResource` 代理、缩略图额度淘汰留到后续。
+
 > **P2.5 开放注册表（2026-11-29）**
 >
 > - `ImageFormat` 从 enum 改为 MIME `data class`，内置 PNG / JPEG / WebP / GIF 常量；
@@ -717,6 +740,13 @@ resource.open(offset = 0, length = 256L * 1024).collect { chunk ->
     是否需要 `.keel` 插件形式的自动注册，或由 `keel-plugin-image` 统一收集。
 12. `ImageFormat` 目前只有 MIME：是否需要扩展名、探测优先级等元数据；
     多个 provider 声明同一 MIME 时按注册顺序取第一个。
+13. 远程 codec 的编码：契约里 `canEncode` 已预留，但 v1 只做内置编码；
+    如果要让插件输出 AVIF 等格式，需要在不混用共享参数的前提下补请求对象。
+14. `Image` / `ImageResource` 代理：当前用 `ImageId` + 服务方法替代；
+    只有在“把图片对象直接传给另一个插件”成为真实需求时再引入每实例共享对象。
+15. codec 生命周期：第三方插件停用后，服务里的代理会失效；是否需要在
+    Host 层面通知图片服务自动注销，以及注销后已缓存解码结果的处理。
+16. 缩略图磁盘额度：v1 没有按目录淘汰，长期运行需要补 LRU 或容量上限。
 
 ---
 
