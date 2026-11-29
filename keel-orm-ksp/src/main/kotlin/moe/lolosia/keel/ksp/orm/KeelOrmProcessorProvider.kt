@@ -23,6 +23,10 @@ private const val ID_ANNOTATION = "moe.lolosia.keel.orm.annotation.Id"
 private const val GENERATED_ANNOTATION = "moe.lolosia.keel.orm.annotation.Generated"
 private const val COLUMN_ANNOTATION = "moe.lolosia.keel.orm.annotation.Column"
 private const val TRANSIENT_ANNOTATION = "moe.lolosia.keel.orm.annotation.Transient"
+private const val WHEN_CREATED_ANNOTATION = "moe.lolosia.keel.orm.annotation.WhenCreated"
+private const val WHEN_MODIFIED_ANNOTATION = "moe.lolosia.keel.orm.annotation.WhenModified"
+private const val VERSION_ANNOTATION = "moe.lolosia.keel.orm.annotation.Version"
+private const val SOFT_DELETE_ANNOTATION = "moe.lolosia.keel.orm.annotation.SoftDelete"
 
 /** 引导安装器的固定落点；`keel-plugin-ksp` 生成的 Worker 入口按这个 FQN 调用。 */
 private const val BOOTSTRAP_PACKAGE = "moe.lolosia.keel.orm.generated"
@@ -109,6 +113,10 @@ private class KeelOrmProcessor(
         val nullable: Boolean,
         val id: Boolean,
         val generated: Boolean,
+        val created: Boolean,
+        val modified: Boolean,
+        val version: Boolean,
+        val softDelete: Boolean,
     )
 
     private class EntityModel(
@@ -161,6 +169,27 @@ private class KeelOrmProcessor(
                 }
 
                 val isId = property.hasAnnotation(ID_ANNOTATION)
+                val created = property.hasAnnotation(WHEN_CREATED_ANNOTATION)
+                val modified = property.hasAnnotation(WHEN_MODIFIED_ANNOTATION)
+                val version = property.hasAnnotation(VERSION_ANNOTATION)
+                val softDelete = property.hasAnnotation(SOFT_DELETE_ANNOTATION)
+                val qualified = resolved.declaration.qualifiedName?.asString()
+                if ((created || modified || softDelete) && qualified != "kotlin.time.Instant") {
+                    logger.error(
+                        "@WhenCreated / @WhenModified / @SoftDelete 只能标在 Instant 属性上：" +
+                            property.simpleName.asString(),
+                        property,
+                    )
+                    continue
+                }
+                if (version && qualified != "kotlin.Long" && qualified != "kotlin.Int") {
+                    logger.error("@Version 只能标在 Long / Int 属性上：${property.simpleName.asString()}", property)
+                    continue
+                }
+                if (softDelete && !resolved.isMarkedNullable) {
+                    logger.error("@SoftDelete 属性必须可空（Instant?）", property)
+                    continue
+                }
                 val field = FieldModel(
                     property = property.simpleName.asString(),
                     column = property.columnName() ?: snakeCase(property.simpleName.asString()),
@@ -169,6 +198,10 @@ private class KeelOrmProcessor(
                     nullable = resolved.isMarkedNullable,
                     id = isId,
                     generated = isId && property.hasAnnotation(GENERATED_ANNOTATION),
+                    created = created,
+                    modified = modified,
+                    version = version,
+                    softDelete = softDelete,
                 )
                 if (isId) {
                     if (id != null) {
@@ -315,6 +348,52 @@ private class KeelOrmProcessor(
         val insert = entity.fields.filterNot { it.id && it.generated }
         val update = entity.fields.filterNot { it.id }
 
+        val created = entity.fields.firstOrNull { it.created }
+        val modified = entity.fields.firstOrNull { it.modified }
+        val version = entity.fields.firstOrNull { it.version }
+        val softDelete = entity.fields.firstOrNull { it.softDelete }
+
+        val extras = buildString {
+            fun line(text: String) = append(text).append('\n')
+
+            created?.let { line("    override val createdColumn: String? = \"${it.column}\"") }
+            modified?.let { line("    override val modifiedColumn: String? = \"${it.column}\"") }
+            version?.let { line("    override val versionColumn: String? = \"${it.column}\"") }
+            softDelete?.let { line("    override val softDeleteColumn: String? = \"${it.column}\"") }
+            if (created != null || modified != null || version != null || softDelete != null) line("")
+            created?.let {
+                line("    override fun stampCreated(value: ${entity.simpleName}, now: kotlin.time.Instant): Boolean {")
+                line("        value.${it.property} = now")
+                line("        return true")
+                line("    }")
+                line("")
+            }
+            modified?.let {
+                line("    override fun stampModified(value: ${entity.simpleName}, now: kotlin.time.Instant): Boolean {")
+                line("        value.${it.property} = now")
+                line("        return true")
+                line("    }")
+                line("")
+            }
+            version?.let {
+                val type = if (it.kotlinType == "Int") "OrmTypes.INT32" else "OrmTypes.INT"
+                line("    override fun versionOf(value: ${entity.simpleName}): DbValue? = $type.encode(value.${it.property})")
+                line("")
+                line("    override fun bumpVersion(value: ${entity.simpleName}): Boolean {")
+                line("        value.${it.property} = value.${it.property}.inc()")
+                line("        return true")
+                line("    }")
+                line("")
+            }
+            softDelete?.let {
+                line("    override fun markDeleted(value: ${entity.simpleName}, now: kotlin.time.Instant): Boolean {")
+                line("        value.${it.property} = now")
+                line("        return true")
+                line("    }")
+                line("")
+            }
+        }
+
         val reads = entity.fields.mapIndexed { index, field ->
             val accessor = if (field.nullable) "decodeOrNull" else "decode"
             "        ${field.property} = ${field.ormType}.$accessor(row, $index)"
@@ -333,7 +412,7 @@ private class KeelOrmProcessor(
         fun columns(fields: List<FieldModel>): String =
             fields.joinToString(", ") { "\"${it.column}\"" }
 
-        return """
+        val head = """
             |// 由 keel-orm-ksp 生成，不要手改。
             |package ${entity.pkg}
             |
@@ -351,6 +430,9 @@ private class KeelOrmProcessor(
             |    override val idColumn: String = "${id.column}"
             |    override val generatedId: Boolean = ${id.generated}
             |
+        """.trimMargin()
+
+        val tail = """
             |    override fun new(): ${entity.simpleName} = ${entity.simpleName}()
             |
             |    override fun read(row: Row): ${entity.simpleName} = ${entity.simpleName}().apply {
@@ -370,6 +452,8 @@ private class KeelOrmProcessor(
             |}
             |
         """.trimMargin()
+
+        return head + extras + tail
     }
 
     private fun columnsText(entity: EntityModel): String {

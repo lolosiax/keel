@@ -22,7 +22,15 @@ class QueryScope<T : Any> internal constructor(
     internal var limitValue: Int? = null
     internal var offsetValue: Int? = null
 
+    /** 是否把软删除的行也查出来；默认只看未删除的。 */
+    internal var includeDeleted: Boolean = false
+
     private val current: MutableList<Expr> get() = groups.lastOrNull() ?: filters
+
+    /** 包含软删除的行；实体没有 `@SoftDelete` 列时无效果。 */
+    fun withDeleted() {
+        includeDeleted = true
+    }
 
     /** 顶层条件，多个条件之间是 AND。 */
     fun where(block: QueryScope<T>.() -> Unit) {
@@ -100,8 +108,15 @@ class QueryScope<T : Any> internal constructor(
         add(GroupExpr(conjunction, bucket))
     }
 
-    internal fun renderWhere(out: SqlRender): String =
-        if (filters.isEmpty()) "" else filters.joinToString(" AND ") { it.render(out) }
+    internal fun renderWhere(out: SqlRender): String {
+        val parts = mutableListOf<String>()
+        val softColumn = meta.softDeleteColumn
+        if (!includeDeleted && softColumn != null) {
+            parts += "${out.quote(softColumn)} is null"
+        }
+        parts += filters.map { it.render(out) }
+        return parts.joinToString(" AND ")
+    }
 
     private fun escapeLike(text: String): String = text
         .replace("\\", "\\\\")

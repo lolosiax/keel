@@ -3,12 +3,16 @@ package moe.lolosia.keel.orm
 import moe.lolosia.keel.database.DbValue
 import moe.lolosia.keel.database.Row
 import kotlin.reflect.KClass
+import kotlin.time.Instant
 
 /**
  * 一个实体的运行时元数据，由 `keel-orm-ksp` 为每个 `@Table` 类生成。
  *
  * 列顺序是结果集按位置映射的唯一依据：`columns` 与 `read(row)` 的下标一一对应，
  * 生成的 SQL 永远显式列清单，不使用 `SELECT *`。
+ *
+ * 审计 / 版本 / 软删除是可选能力：没有对应注解时下面的默认实现返回 null / false，
+ * 运行时据此跳过相关 SQL 片段。
  */
 interface EntityMeta<T : Any> {
 
@@ -46,4 +50,39 @@ interface EntityMeta<T : Any> {
 
     /** 主键值，用于 `update` / `delete` 的 WHERE。 */
     fun idOf(value: T): DbValue
+
+    /** `@WhenCreated` 列的物理名；没有注解时为 null。 */
+    val createdColumn: String? get() = null
+
+    /** `@WhenModified` 列的物理名；没有注解时为 null。 */
+    val modifiedColumn: String? get() = null
+
+    /** `@Version` 列的物理名；没有注解时为 null。 */
+    val versionColumn: String? get() = null
+
+    /** `@SoftDelete` 列的物理名；没有注解时为 null。 */
+    val softDeleteColumn: String? get() = null
+
+    /** 写入创建时间；没有 `@WhenCreated` 列时返回 false。 */
+    fun stampCreated(value: T, now: Instant): Boolean = false
+
+    /** 写入修改时间；没有 `@WhenModified` 列时返回 false。 */
+    fun stampModified(value: T, now: Instant): Boolean = false
+
+    /** 当前版本值；没有 `@Version` 列时返回 null。 */
+    fun versionOf(value: T): DbValue? = null
+
+    /** 版本加一；没有 `@Version` 列时返回 false。 */
+    fun bumpVersion(value: T): Boolean = false
+
+    /** 写入软删除时间；没有 `@SoftDelete` 列时返回 false。 */
+    fun markDeleted(value: T, now: Instant): Boolean = false
 }
+
+/** 乐观锁冲突：`update` 的版本条件没有命中任何行。 */
+class OptimisticLockException(
+    val table: String,
+    val id: DbValue,
+    val version: DbValue,
+) : RuntimeException("更新 $table 时版本冲突：id=$id version=$version")
+

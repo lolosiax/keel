@@ -124,11 +124,13 @@ private fun ormConformance(database: KeelDatabase) {
         if (dialect == "mariadb") {
             "create table hell_user(" +
                 "id bigint auto_increment primary key, user_name varchar(255) not null, email text, " +
-                "is_use tinyint not null default 1, score text, created_at bigint)"
+                "is_use tinyint not null default 1, score text, created_at bigint, " +
+                "updated_at bigint, version bigint not null default 0, deleted_at bigint)"
         } else {
             "create table hell_user(" +
                 "id integer primary key autoincrement, user_name text not null, email text, " +
-                "is_use integer not null default 1, score text, created_at integer)"
+                "is_use integer not null default 1, score text, created_at integer, " +
+                "updated_at integer, version integer not null default 0, deleted_at integer)"
         }
     )
 
@@ -183,6 +185,11 @@ private fun ormConformance(database: KeelDatabase) {
 
     val deleted = database.delete(bob)
     val afterDelete = database.query<HellUser> { }.findCount()
+    val withDeleted = database.query<HellUser> { withDeleted() }.findCount()
+    val softDeleted = database.query<HellUser> {
+        withDeleted()
+        where { deletedAt.isNotNull() }
+    }.findCount()
 
     runCatching {
         database.transaction { tx ->
@@ -196,7 +203,8 @@ private fun ormConformance(database: KeelDatabase) {
         "orm: insert=${alice.id}/${bob.id}, first=${found?.userName}, " +
             "page=${page.items.map { it.userName }}/${page.total}, total=$total, " +
             "filtered=${filtered.size}, nullEmails=${nullEmails.size}, " +
-            "updatedNull=$updatedNull, delete=$deleted->$afterDelete, " +
+            "updatedNull=$updatedNull, delete=$deleted->$afterDelete " +
+            "(withDeleted=$withDeleted, soft=$softDeleted, version=${alice.version}), " +
             "rollback=$afterRollback",
     )
 }
