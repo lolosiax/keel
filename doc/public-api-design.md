@@ -553,18 +553,18 @@ interface ImageResource {
 
 ### 8.5 心跳、RST 与长时间调用（已实施）
 
-当前实现有两道硬上限：
+改造前有两道硬上限（现已由下面的心跳 / RST 替换；3s 只用于无心跳的控制面调用）：
 
 | 层 | 常量 | 值 |
 | --- | --- | --- |
-| 插件侧 `callHostAsync` 默认 | `HOST_TIMEOUT` | **3s** |
-| Host 转发 `SHARED_CALL` | `SERVICE_TIMEOUT_MS` | **5s** |
+| 插件侧 `callHostAsync` 默认（无心跳） | `HOST_TIMEOUT` | 3s |
+| Host 转发旧式 `SHARED_CALL`（无心跳） | `SERVICE_TIMEOUT_MS` | 5s |
 | `Flow` 单次 pull | `SharedStreams.PULL_WAIT` | 2s（owner 回 `pending`） |
 
-见 [WorkerCalls.kt](../keel-api/src/nativeMain/kotlin/moe/lolosia/keel/api/worker/WorkerCalls.kt#L20) 与
-[HostPump.kt](../keel-host/src/nativeMain/kotlin/moe/lolosia/keel/host/plugin/HostPump.kt#L42)。
+见 [WorkerCalls.kt](../keel-api/src/nativeMain/kotlin/moe/lolosia/keel/api/worker/WorkerCalls.kt#L34) 与
+[HostPump.kt](../keel-host/src/nativeMain/kotlin/moe/lolosia/keel/host/plugin/HostPump.kt#L45)。
 
-后果：
+旧实现的问题：
 
 - A → B → C … 的链上，A 只等 B 3s；B 等 C 的时间虽然计入 B，但 **A 不会因为 C 慢而延长**。
   末端一个 30s 的 AI 调用，A 在 3s 就失败了，即使 B / C 还在跑；

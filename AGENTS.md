@@ -319,9 +319,13 @@ gradlew -p keel-thirdparty publishTpSqliteMingwX64PublicationToMavenLocal "-Pkee
   Host 用 `SHARED_STREAM_PULL` / `SHARED_STREAM_CLOSE` 在 `(handle, stream)` 上转发。
   `Flow<ByteArray>` 走原始字节，泛型按批 CBOR；`Flow` 只能作返回值，不能作参数或嵌套。
   见 [public-api-design.md](doc/public-api-design.md) §8.4。
-- **超时**：当前插件侧 `callHostAsync` 默认 3s、Host 转发 `SHARED_CALL` 默认 5s；
-  目标改为链路心跳 + RST（不设框架级总超时），业务时长用自己的 `withTimeout` 决定。
-  长任务 / AI 用 Job + Progress Flow，见 [public-api-design.md](doc/public-api-design.md) §8.5。
+- **超时**：已改为链路心跳 + RST，不设框架级总超时。插件侧每 2s 发 `CALL_PING`，
+  连续 3 个周期（静默 6s）收不到 `CALL_PONG` 就判失联并发 `CALL_RST`，等待方抛
+  `CallAbortedException`；提供方长时间收不到 PING 会取消本地 Job，避免孤儿任务。
+  带心跳的 `SHARED_CALL` 在 Host 侧不再套 5s 转发超时，改用 5 分钟 orphan TTL
+  （每次 PING / PONG 续租）；没有心跳的旧式控制调用仍按 3s 单次等待。
+  业务时长用自己的 `withTimeout` 决定。长任务 / AI 用 Job + Progress Flow，
+  见 [public-api-design.md](doc/public-api-design.md) §8.5。
 - 热路径载荷用 Protobuf / CBOR；结构体只在共享头文件里定义，通过指针传，Kotlin 侧不手写布局。
 - 新增 API 时先问三个问题：
   1. 是否需要在两个运行时之间传？需要 → 只留 blittable 面，或改成「句柄 + 事件」。
@@ -375,7 +379,10 @@ keel-plugin-<id>/
   `@PublicApi` 注册表与 api 工件；targets / 依赖 / opt-in / api 子工程的发布配置
   都由 Gradle 插件代劳，脚本里只留 `keel { plugin { ... } }` 与真正的额外依赖。
 - 消费方使用生成的 `ctx.<契约>` / `ctx.<契约>OrNull`；可替换能力按 `OrNull` 缺席降级。
-  目前还没有 `keel { plugin { requires(...) } }` 的自动接线。
+- `plugin.json` 的 `requires` 已自动接线：`keelRun` 按能力 id 映射到同名 `.keel`
+  （`database` / `image` / `basic-biz` / `rbac` / `ai`，见 `CAPABILITY_ARTIFACTS`），
+  版本与本插件一致；`requires: ["database"]` 还会给 `nativeMain` 补 `keel-database-api`。
+  未登记的能力 id 只告警，需要用 `keel { plugin { runPlugin(...) } }` 显式提供。
 - 新增插件 = 在顶层新建 `keel-plugin-<id>/` + 在根 `settings.gradle.kts` 加一行 `includeBuild`；不要塞进某个聚合目录。
 
 - **运行任务分层**：`keelPrepareHost` 只解出 Host，`keelPrepareRun` 只打包 / 拷贝 `.keel` 与配置，

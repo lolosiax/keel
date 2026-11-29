@@ -364,8 +364,10 @@ Ktor 协程读 body chunk（不占泵线程）
 > 当前落地（2026-11-28）：`STREAM_OPEN` 由 `HttpRouteResponse.streamId` 表达；
 > Host 用 `KEEL_SUBJECT_HTTP_STREAM_PULL` 逐块拉取，客户端断开 / 写完时发
 > `KEEL_SUBJECT_HTTP_STREAM_CLOSE`；分块载荷是「1 字节标志 + 原始字节」。
-> 信用窗口暂未使用，每次拉取一块（默认 1 MiB）。请求体方面，Host 先完整收下
-> （超过 64 KiB 落盘），插件再用 `ctx.bodyStream()` 拉取，尚未做到边收边处理。
+> 信用窗口暂未使用，每次拉取一块（默认 1 MiB）。请求体方面，Host 对 ≤64 KiB 的小体
+> 一次读完随事件下发；更大的请求体与分块传输在 Monitoring 阶段就交出在途句柄，
+> 由接收协程边收边投进有界队列（8 块 × 64 KiB，满了形成背压），插件用
+> `ctx.bodyStream()` 边收边处理，见 [web-design.md](web-design.md) §8。
 >
 > 站点出口（2026-11-28）：`/` 只做 302，目标由 `server.root-redirect` 或插件
 > `rootRedirect` 决定。声明式 `plugin.json.mounts`（`kind: files | web`，classpath /
