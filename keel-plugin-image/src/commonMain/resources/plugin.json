@@ -8,7 +8,9 @@
   "entry": "keel_plugin_worker_main",
   "provides": [],
   "lib": {
-    "mingwX64": "lib/mingwX64/keel_plugin_image.dll"
+    "mingwX64": "lib/mingwX64/keel_plugin_image.dll",
+    "linuxX64": "lib/linuxX64/libkeel_plugin_image.so",
+    "linuxArm64": "lib/linuxArm64/libkeel_plugin_image.so"
   },
   "requires": [],
   "authors": ["lolosia"],

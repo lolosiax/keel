@@ -382,6 +382,11 @@ class CodecCompiler(
             "-DCMAKE_BUILD_TYPE=Release",
             "-DBUILD_SHARED_LIBS=OFF",
         )
+        // 这些静态库会被链进插件 .so；Linux 目标必须按 PIC 编译，否则
+        // ld 会报 "requires dynamic R_X86_64_PC32 reloc ... recompile with -fPIC"。
+        if (target.name != "mingwX64") {
+            configure += "-DCMAKE_POSITION_INDEPENDENT_CODE=ON"
+        }
         configure += options
         run(configure)
 

@@ -24,6 +24,7 @@ import moe.lolosia.keel.image.ImageInfo
 import moe.lolosia.keel.image.ImageOps
 import moe.lolosia.keel.plugins.image.api.dto.ImageCacheStats
 import moe.lolosia.keel.plugins.image.api.dto.ImageCodecInfo
+import moe.lolosia.keel.plugins.image.api.dto.ImageCrop
 import moe.lolosia.keel.plugins.image.api.dto.ImageEncodeRequest
 import moe.lolosia.keel.plugins.image.api.dto.ImageId
 import moe.lolosia.keel.plugins.image.api.dto.ImageMeta
@@ -56,6 +57,7 @@ class ImageServiceImpl(private val context: PluginContext) : ImageService {
 
     private val hits = AtomicLong(0)
     private val misses = AtomicLong(0)
+    private val ingestSeq = AtomicLong(0)
 
     private val builtinFormats: Set<String> =
         ImageCodecs.providers().flatMap { provider -> provider.formats }.map { it.mime }.toSet()
@@ -90,7 +92,7 @@ class ImageServiceImpl(private val context: PluginContext) : ImageService {
         return withContext(context.dispatchers.io) {
             if (!store.exists(hash)) store.writeOriginal(hash, bytes)
             val meta = store.readMeta(hash) ?: run {
-                val info = KeelImageCodec.probe(bytes)
+                val info = KeelImageCodec.probe(bytes, config.defaultTimezoneOffsetMinutes)
                 val meta = info.toMeta()
                 store.writeMeta(hash, meta)
                 meta
@@ -104,19 +106,44 @@ class ImageServiceImpl(private val context: PluginContext) : ImageService {
         require(size in 1..config.maxInputBytes) {
             "source is $size bytes, maxInputBytes=${config.maxInputBytes}"
         }
-        val bytes = ByteArray(size.toInt())
-        var offset = 0
-        withContext(context.dispatchers.io) {
-            source.open(ImageReadRequest(offset = 0, length = size)).collect { chunk ->
-                require(offset + chunk.size <= bytes.size) {
-                    "source returned more than $size bytes"
+        val digest = Sha256()
+        var total = 0L
+        val temp = store.tempPath("ingest-${ingestSeq.addAndFetch(1)}-${size}")
+        try {
+            withContext(context.dispatchers.io) {
+                ImageFs.delete(temp)
+                source.open(ImageReadRequest(offset = 0, length = size)).collect { chunk ->
+                    if (chunk.isEmpty()) return@collect
+                    total += chunk.size
+                    require(total <= config.maxInputBytes) {
+                        "source returned more than ${config.maxInputBytes} bytes"
+                    }
+                    digest.update(chunk)
+                    ImageFs.appendBytes(temp, chunk)
                 }
-                chunk.copyInto(bytes, offset)
-                offset += chunk.size
             }
+            require(total > 0) { "source is empty" }
+            val hash = digest.digestHex()
+            return withContext(context.dispatchers.io) {
+                if (store.exists(hash)) {
+                    ImageFs.delete(temp)
+                } else {
+                    store.commitTemp(hash, temp)
+                }
+                val meta = store.readMeta(hash) ?: run {
+                    val bytes = store.readOriginal(hash)
+                        ?: throw ImageException("image not found: $hash")
+                    val info = KeelImageCodec.probe(bytes, config.defaultTimezoneOffsetMinutes)
+                    val meta = info.toMeta()
+                    store.writeMeta(hash, meta)
+                    meta
+                }
+                ImageId(hash = hash, format = meta.format)
+            }
+        } catch (e: Throwable) {
+            withContext(context.dispatchers.io) { ImageFs.delete(temp) }
+            throw e
         }
-        require(offset == bytes.size) { "source ended early: $offset/$size" }
-        return ingest(bytes)
     }
 
     override suspend fun meta(id: ImageId): ImageMeta? {
@@ -158,18 +185,75 @@ class ImageServiceImpl(private val context: PluginContext) : ImageService {
 
     override suspend fun thumbnail(request: ImageThumbnailRequest): ByteArray {
         require(request.maxEdge > 0) { "maxEdge must be positive: ${request.maxEdge}" }
+        require(request.fit == "contain" || request.fit == "cover") {
+            "fit must be contain or cover: ${request.fit}"
+        }
+        val crop = normalizeCrop(request.crop)
         val quality = request.quality.coerceIn(1, 100)
+        val pipeline = pipelineKey(crop, request.fit)
         val cached = withContext(context.dispatchers.io) {
-            store.readThumbnail(request.id.hash, request.maxEdge, quality, request.format)
+            store.readThumbnail(request.id.hash, request.maxEdge, quality, request.format, pipeline)
         }
         if (cached != null) return cached
 
-        val data = decodeScaled(request.id, request.maxEdge)
+        val data = thumbnailData(request, crop)
         val bytes = encodeData(data, request.format, quality)
         withContext(context.dispatchers.io) {
-            store.writeThumbnail(request.id.hash, request.maxEdge, quality, request.format, bytes)
+            store.writeThumbnail(request.id.hash, request.maxEdge, quality, request.format, bytes, pipeline)
         }
         return bytes
+    }
+
+    private suspend fun thumbnailData(request: ImageThumbnailRequest, crop: ImageCrop?): ImageData {
+        // 裁剪后只保留一小块，解码目标要按裁剪占比放大，否则缩略图会糊。
+        val decodeEdge = if (crop == null) {
+            request.maxEdge
+        } else {
+            val side = minOf(crop.width, crop.height).coerceAtLeast(0.01)
+            (request.maxEdge / side).toInt().coerceIn(request.maxEdge, config.maxDimension)
+        }
+        val decoded = decodeScaled(request.id, decodeEdge)
+        val cropped = if (crop == null) {
+            decoded
+        } else {
+            val x = (crop.x * decoded.width).toInt().coerceIn(0, decoded.width - 1)
+            val y = (crop.y * decoded.height).toInt().coerceIn(0, decoded.height - 1)
+            val width = (crop.width * decoded.width).toInt().coerceIn(1, decoded.width - x)
+            val height = (crop.height * decoded.height).toInt().coerceIn(1, decoded.height - y)
+            ImageOps.crop(decoded, x, y, width, height)
+        }
+        return if (request.fit == "cover") coverSquare(cropped, request.maxEdge)
+        else ImageOps.thumbnail(cropped, request.maxEdge)
+    }
+
+    /** 先等比放大到短边等于 [size]，再中心裁成正方形。 */
+    private fun coverSquare(image: ImageData, size: Int): ImageData {
+        val shortEdge = minOf(image.width, image.height)
+        if (shortEdge <= 0) return image
+        val scale = size.toDouble() / shortEdge
+        val width = maxOf(size, (image.width * scale).toInt())
+        val height = maxOf(size, (image.height * scale).toInt())
+        val scaled = if (width == image.width && height == image.height) image
+        else ImageOps.resize(image, width, height)
+        val x = (scaled.width - size) / 2
+        val y = (scaled.height - size) / 2
+        return ImageOps.crop(scaled, x, y, size, size)
+    }
+
+    private fun normalizeCrop(crop: ImageCrop?): ImageCrop? {
+        if (crop == null) return null
+        require(crop.x >= 0.0 && crop.y >= 0.0) { "crop origin must be non-negative" }
+        require(crop.width > 0.0 && crop.height > 0.0) { "crop size must be positive" }
+        require(crop.x + crop.width <= 1.0001 && crop.y + crop.height <= 1.0001) {
+            "crop rect exceeds image: $crop"
+        }
+        return crop
+    }
+
+    private fun pipelineKey(crop: ImageCrop?, fit: String): String {
+        if (crop == null && fit == "contain") return ""
+        val text = "${crop?.x},${crop?.y},${crop?.width},${crop?.height}|$fit"
+        return Sha256().apply { update(text.encodeToByteArray()) }.digestHex().take(16)
     }
 
     override suspend fun pixelBytes(id: ImageId): Long {
@@ -178,15 +262,17 @@ class ImageServiceImpl(private val context: PluginContext) : ImageService {
     }
 
     override suspend fun openOriginal(id: ImageId): Flow<ByteArray> = flow {
-        val bytes = withContext(context.dispatchers.io) {
-            store.readOriginal(id.hash) ?: throw ImageException("image not found: ${id.hash}")
-        }
+        val total = withContext(context.dispatchers.io) { store.originalSize(id.hash) }
+        if (total <= 0L) throw ImageException("image not found: ${id.hash}")
         val chunk = config.pixelsChunkBytes
-        var offset = 0
-        while (offset < bytes.size) {
-            val next = minOf(offset + chunk, bytes.size)
-            emit(bytes.copyOfRange(offset, next))
-            offset = next
+        var offset = 0L
+        while (offset < total) {
+            val length = minOf(chunk.toLong(), total - offset)
+            val bytes = withContext(context.dispatchers.io) {
+                store.readOriginalRange(id.hash, offset, length)
+            } ?: throw ImageException("image not found: ${id.hash}")
+            emit(bytes)
+            offset += bytes.size
         }
     }
 
@@ -318,7 +404,7 @@ class ImageServiceImpl(private val context: PluginContext) : ImageService {
     private suspend fun loadMeta(hash: String): ImageMeta? = withContext(context.dispatchers.io) {
         store.readMeta(hash) ?: run {
             val bytes = store.readOriginal(hash) ?: return@withContext null
-            val meta = KeelImageCodec.probe(bytes).toMeta()
+            val meta = KeelImageCodec.probe(bytes, config.defaultTimezoneOffsetMinutes).toMeta()
             store.writeMeta(hash, meta)
             meta
         }
@@ -337,7 +423,37 @@ class ImageServiceImpl(private val context: PluginContext) : ImageService {
         make = exif?.make,
         model = exif?.model,
         dateTime = exif?.dateTime,
+        lens = exif?.lens,
+        aperture = exif?.aperture,
+        exposureTime = exif?.exposureTime,
+        iso = exif?.iso,
+        focalLengthMm = exif?.focalLengthMm,
+        takenAtLocal = exif?.takenAtLocal,
+        takenAtEpochMillis = exif?.takenAtEpochMillis,
+        takenAtOffsetMinutes = exif?.takenAtOffsetMinutes,
+        pixelWidth = exif?.pixelWidth,
+        pixelHeight = exif?.pixelHeight,
+        gpsLatitude = exif?.gpsLatitude,
+        gpsLongitude = exif?.gpsLongitude,
+        gpsAltitudeMeters = exif?.gpsAltitudeMeters,
     )
+
+    // ---------------------------------------------------------------- HTTP 入口辅助
+
+    internal fun maxInputBytes(): Int =
+        config.maxInputBytes.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+
+    internal fun maxThumbEdge(): Int = config.maxThumbEdge
+
+    internal fun supportsEncode(format: String): Boolean =
+        builtinInfos.any { it.canEncode && format in it.formats }
+
+    internal suspend fun originalSize(id: ImageId): Long? = withContext(context.dispatchers.io) {
+        if (!store.exists(id.hash)) null else store.originalSize(id.hash)
+    }
+
+    internal suspend fun readOriginalRange(id: ImageId, offset: Long, length: Long): ByteArray? =
+        withContext(context.dispatchers.io) { store.readOriginalRange(id.hash, offset, length) }
 
     private suspend fun collectBytes(
         flow: Flow<ByteArray>,

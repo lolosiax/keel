@@ -11,8 +11,13 @@ package moe.lolosia.keel.image
  */
 object ImageCodec {
 
-    /** 只读头部，不分配像素。 */
-    fun probe(bytes: ByteArray): ImageInfo = inspect(bytes).info
+    /**
+     * 只读头部，不分配像素。
+     *
+     * [defaultOffsetMinutes] 用于 EXIF 没写时区时的拍摄时间折算；null 表示不折算。
+     */
+    fun probe(bytes: ByteArray, defaultOffsetMinutes: Int? = null): ImageInfo =
+        inspect(bytes, defaultOffsetMinutes).info
 
     /**
      * 全尺寸解码；源像素超过 [DecodeLimits.maxPixels] 时抛 [ImageTooLargeException]。
@@ -72,11 +77,11 @@ object ImageCodec {
 
     private data class Resolved(val provider: ImageCodecProvider, val info: ImageInfo)
 
-    private fun inspect(bytes: ByteArray): Resolved {
+    private fun inspect(bytes: ByteArray, defaultOffsetMinutes: Int? = null): Resolved {
         if (bytes.isEmpty()) throw ImageException("empty image data")
         for (provider in ImageCodecs.providers()) {
             val info = call(provider, "probe") { provider.probe(bytes) } ?: continue
-            val exif = info.exif ?: parseExif(bytes, info.format)
+            val exif = info.exif ?: parseExif(bytes, info.format, defaultOffsetMinutes)
             return Resolved(
                 provider = provider,
                 info = info.copy(

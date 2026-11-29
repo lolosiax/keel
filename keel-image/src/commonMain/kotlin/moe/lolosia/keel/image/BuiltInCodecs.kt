@@ -52,6 +52,9 @@ internal object WebpCodec : ImageCodecProvider {
     override fun decode(bytes: ByteArray, limits: DecodeLimits): ImageData =
         nativeDecode(bytes, ImageFormat.WEBP)
 
+    override fun decodeScaled(bytes: ByteArray, maxEdge: Int, limits: DecodeLimits): ImageData =
+        nativeDecodeWebpScaled(bytes, maxEdge)
+
     override fun encode(image: ImageData, format: ImageFormat, quality: Int): ByteArray =
         nativeEncodeWebp(image, quality)
 }
@@ -63,6 +66,9 @@ internal object GifCodec : ImageCodecProvider {
     override fun probe(bytes: ByteArray): ImageInfo? = probeGif(bytes)
 
     override fun decode(bytes: ByteArray, limits: DecodeLimits): ImageData = decodeGif(bytes)
+
+    override fun decodeScaled(bytes: ByteArray, maxEdge: Int, limits: DecodeLimits): ImageData =
+        decodeGif(bytes, maxEdge)
 }
 
 /** 内置格式的魔数探测；不是内置格式返回 null。 */

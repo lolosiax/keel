@@ -1,6 +1,7 @@
 # 图像能力：`keel-image` 与 `keel-plugin-image` 设计
 
-> 状态：设计稿（2026-11-29）。
+> 状态：设计稿；P1–P3 已在 mingwX64 落地，HTTP / EXIF / Linux 打包已补齐（2026-11-29）。
+> 下游业务需求与当前缺口的核对见 §10。
 > 前置能力：`keel-thirdparty` 的 png / jpeg / webp / gif 静态库已可构建；
 > `@PublicApi` 的跨运行时 `Flow<T>` 已落地（[public-api-design.md](public-api-design.md) §8.4）。
 >
@@ -151,8 +152,10 @@ object ImageCodec {
     /**
      * 解码时直接缩放到最长边不超过 [maxEdge]。
      *
-     * 大图（例如 108MP）走这条路径：JPEG 用 DCT scaling、WebP 用 decoder scaling、
-     * PNG / GIF 逐行降采样；内存与输出尺寸成正比，不分配整张原图。
+     * 大图（例如 108MP）走这条路径。当前只有 JPEG 实现了 DCT scaling；
+     * PNG / WebP / GIF 会回退到完整解码 + thumbnail，源像素超过 `maxPixels` 时抛
+     * [ImageTooLargeException]。WebP decoder scaling 与 PNG 逐行降采样尚未实现，
+     * 见 §10.3。
      */
     fun decodeScaled(
         bytes: ByteArray,
@@ -425,6 +428,8 @@ interface ImageService {
 - **共享对象参数不能和值参数混用**，所以 `ImageCodec` 只有 `info()` / `probe(source)` /
   `decode(source)` 三个方法；解码参数走服务内部配置，目标格式编码暂不在远程契约里；
 - `ImageId` / `ImageMeta` / `ImageCacheStats` / `ImageCodecInfo` / 请求 DTO 是值类型。
+- `ImageMeta` 在 v1 基础上补充了镜头 / 曝光 / ISO / 焦距、归一化拍摄时间、EXIF 像素尺寸
+  与 GPS 经纬度 / 海拔；字段清单见 §10.2。
 
 实现侧：
 
@@ -507,6 +512,8 @@ ImageId.hash = SHA-256(原始编码字节)
 | `image.decodedCacheBytes` | 64 MiB | 内存 LRU |
 | `image.pixelsChunkBytes` | 256 KiB | `openPixels` / `readPixels` / `openOriginal` 的块大小 |
 | `image.decodeConcurrency` | 2 | 同时解码数 |
+| `image.maxThumbEdge` | 4096 | HTTP 缩略图允许的最大长边 |
+| `image.defaultTimezoneOffsetMinutes` | null | EXIF 没写时区时的兜底偏移（分钟） |
 
 配置通过 `ctx.config` 读取，缺省值落在 `plugin.json` / 配置模板里；
 不在代码里散落常量。
@@ -750,7 +757,96 @@ resource.open(offset = 0, length = 256L * 1024).collect { chunk ->
 
 ---
 
-## 10. 与现有文档的关系
+## 10. 下游需求与当前缺口核对（2026-11-29）
+
+### 10.1 需求描述
+
+下游业务大致需要这些能力：
+
+- 图片上传后按内容去重、持久化，并能按 hash 反复取用；
+- 任意尺寸缩略图，以及浏览器 / CDN 可直接消费的直出地址；
+- 拍摄元数据（时间、设备、镜头、GPS）用于检索、时间线与地图散点；
+- 大图、连拍原图不因解码上限被拒；
+- 视频的时长、分辨率、封面与进度播放；
+- 上传大文件时不整包进内存，最好能续传；
+- 对外分享时的临时授权链接；
+- 缓存命中率与容量统计。
+
+### 10.2 图片服务已补齐（2026-11-29，我们做）
+
+**交付**
+
+- `mingwX64` / `linuxX64` / `linuxArm64` 三目标均能打包，`keelPackageRelease`
+  生成含三份库的 `.keel`；
+- 插件构建加 `maven-publish`，发布 `keel-plugin-image`（`.keel`）与
+  `keel-plugin-image-api`；
+- Linux `.so` 需要 PIC：`keel-thirdparty` 的 CMake 配置已对非 mingw 目标加
+  `CMAKE_POSITION_INDEPENDENT_CODE=ON`，重建并重发 png / jpeg / webp 静态库后，
+  两个 Linux 目标都能链接。
+
+**元数据**
+
+- `ExifInfo` / `ImageMeta` 已扩：`lens`、`aperture`、`exposureTime`、`iso`、
+  `focalLengthMm`、`takenAtLocal`、`takenAtEpochMillis`、`takenAtOffsetMinutes`、
+  `pixelWidth` / `pixelHeight`、`gpsLatitude` / `gpsLongitude` / `gpsAltitudeMeters`；
+- 解析覆盖 IFD0 / EXIF IFD / GPS IFD，字段口径与后端 media 一致；
+  新增 `image.defaultTimezoneOffsetMinutes` 作为 EXIF 缺时区时的兜底；
+- 实测 JPEG（GPS 31.2417, 121.47 / 海拔 35m / +08:00）解析正确。
+
+**HTTP 直出**
+
+- `POST /api/image/ingest` 改用 `ctx.bodyBytes(...)`，>64 KiB 上传不再失败；
+- 新增 `GET /api/image/{hash}/thumb?edge=&format=&quality=`；
+- 原图与缩略图都带 `ETag` / `Cache-Control` / `If-None-Match` → 304；
+  原图支持单段 `Range` → 206；
+- 实测上传、meta、thumb、304、Range 均通过。
+
+### 10.2.1 本轮补充（2026-11-29）
+
+**缩略图语义**
+
+- `ImageThumbnailRequest` 增加归一化 `crop` 与 `fit`（contain / cover）；
+- 缩略图缓存 key 带 pipeline 指纹，裁剪 / cover 结果可跨重启复用；
+- HTTP thumb 支持 `crop=x,y,w,h&fit=cover`；实测 64x64 cover 裁剪正确。
+
+**缩放解码**
+
+- WebP 走 `WebPDecoderConfig` 的 decoder scaling，不再整幅解码；
+- GIF 在纯 Kotlin 解码时按目标尺寸采样，只分配目标画布；
+- 实测 2000x1500 的 WebP / GIF 出 64x48 缩略图正常。
+
+**流式**
+
+- `openOriginal` 改为按块读文件，不再整包读入；
+- `ingestFrom` 边收边写临时文件 + 增量 SHA-256，完成后原子 rename；
+- HTTP ingest 仍用 `bodyBytes`（图片上限 64 MiB），跨插件 `ingestFrom` 已流式落盘。
+
+### 10.2.2 仍未做
+
+- PNG 逐行降采样：可以用自写 C shim 把 libpng 低层 API 与 setjmp/longjmp 都关在 C 内，
+  只暴露一个“解码并按目标尺寸输出 RGBA”的函数给 K/N；下一步实现。
+- 缩略图磁盘额度 / LRU：需要文件 mtime 或访问记录，暂未做。
+- 远程 codec encode 与停用自动注销：需要新的共享对象与 Host 生命周期钩子。
+- `readPixels` 超过 2 GiB：`ImageData` 是单个 `ByteArray`，暂不支持。
+
+### 10.3 明确不做（下游自行实现）
+
+- **视频 / 音频**：时长、分辨率、封面帧、转码、播放进度都不进图片服务；
+  需要时另做独立的媒体探测 / 转码能力。
+- **签名直链**：`exp + sig` 的生成、校验、权限策略由下游路由或网关负责；
+  图片服务只提供字节流。
+- **分片 / 断点续传**：属于上传通道与 Host 请求体能力，不在图片服务内。
+- **对象存储、CDN 边缘缓存、回源**：独立服务，图片服务只做内容寻址与编解码。
+- **业务数据**：媒体索引、标签、评级、AI 打标、时间线 / 空间聚类、分享门户等，
+  全部由下游维护。
+- **统计报表**：图片服务只暴露 `stats()`；访问量、缓存命中趋势等聚合由下游自己算。
+- **智能裁剪 / 水印排版**：主体识别、水印样式属于下游；
+  图片服务最多提供基础裁剪与比例填充。
+- **平台层**：ORM join / migration、日志指标接 SSE 不属于图片服务，另行推进。
+
+---
+
+## 11. 与现有文档的关系
 
 - [public-api-design.md](public-api-design.md) §8.4：`Flow<T>` 的线协议与会话生命周期；
 - [thirdparty-licensing.md](thirdparty-licensing.md)：codec 工件、静态链接与许可；

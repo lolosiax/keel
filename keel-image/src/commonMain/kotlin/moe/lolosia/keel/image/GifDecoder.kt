@@ -6,7 +6,7 @@ package moe.lolosia.keel.image
  * 只支持 v1 语义：解第一帧、记录透明色与 interlace、合成到逻辑屏幕；
  * 后续帧、处置模式与循环次数不处理。
  */
-internal fun decodeGif(bytes: ByteArray): ImageData {
+internal fun decodeGif(bytes: ByteArray, maxEdge: Int = Int.MAX_VALUE): ImageData {
     val cursor = GifCursor(bytes)
     val magic = cursor.string(6)
     if (magic != "GIF87a" && magic != "GIF89a") throw ImageException("invalid GIF header")
@@ -20,8 +20,12 @@ internal fun decodeGif(bytes: ByteArray): ImageData {
     val background = cursor.u8()
     cursor.u8() // aspect ratio
 
+    val longest = maxOf(screenWidth, screenHeight)
+    val scale = if (maxEdge >= longest) 1.0 else maxEdge.toDouble() / longest
+    val targetWidth = maxOf(1, (screenWidth * scale).toInt())
+    val targetHeight = maxOf(1, (screenHeight * scale).toInt())
+    val canvas = ByteArray(targetWidth * targetHeight * 4)
     val globalTable = if (packed and 0x80 != 0) readColorTable(cursor, packed and 0x07) else null
-    val canvas = ByteArray(screenWidth * screenHeight * 4)
     var transparentIndex = -1
 
     while (true) {
@@ -67,8 +71,9 @@ internal fun decodeGif(bytes: ByteArray): ImageData {
                 }
                 composeFrame(
                     canvas = canvas,
-                    screenWidth = screenWidth,
-                    screenHeight = screenHeight,
+                    screenWidth = targetWidth,
+                    screenHeight = targetHeight,
+                    scale = scale,
                     left = left,
                     top = top,
                     width = width,
@@ -78,7 +83,7 @@ internal fun decodeGif(bytes: ByteArray): ImageData {
                     indices = indices,
                     transparentIndex = transparentIndex,
                 )
-                return ImageData(screenWidth, screenHeight, canvas, ImageFormat.GIF)
+                return ImageData(targetWidth, targetHeight, canvas, ImageFormat.GIF)
             }
 
             else -> throw ImageException("unexpected GIF block 0x${block.toString(16)}")
@@ -166,6 +171,7 @@ private fun composeFrame(
     canvas: ByteArray,
     screenWidth: Int,
     screenHeight: Int,
+    scale: Double,
     left: Int,
     top: Int,
     width: Int,
@@ -178,15 +184,17 @@ private fun composeFrame(
     val rowOrder = if (interlaced) interlaceOrder(height) else null
     for (row in 0 until height) {
         val canvasY = top + (rowOrder?.get(row) ?: row)
-        if (canvasY !in 0 until screenHeight) continue
+        val targetY = (canvasY * scale).toInt()
+        if (targetY !in 0 until screenHeight) continue
         val rowOffset = row * width
         for (x in 0 until width) {
             val canvasX = left + x
-            if (canvasX !in 0 until screenWidth) continue
+            val targetX = (canvasX * scale).toInt()
+            if (targetX !in 0 until screenWidth) continue
             val paletteIndex = indices[rowOffset + x].toInt() and 0xFF
             if (paletteIndex == transparentIndex || paletteIndex >= palette.size) continue
             val rgb = palette[paletteIndex]
-            val offset = (canvasY * screenWidth + canvasX) * 4
+            val offset = (targetY * screenWidth + targetX) * 4
             canvas[offset] = ((rgb shr 16) and 0xFF).toByte()
             canvas[offset + 1] = ((rgb shr 8) and 0xFF).toByte()
             canvas[offset + 2] = (rgb and 0xFF).toByte()

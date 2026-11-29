@@ -24,11 +24,17 @@ import moe.lolosia.keel.thirdparty.png.png_image_begin_read_from_memory
 import moe.lolosia.keel.thirdparty.png.png_image_finish_read
 import moe.lolosia.keel.thirdparty.png.png_image_free
 import moe.lolosia.keel.thirdparty.png.png_image_write_to_memory
+import moe.lolosia.keel.thirdparty.webp.MODE_RGBA
+import moe.lolosia.keel.thirdparty.webp.VP8_STATUS_OK
+import moe.lolosia.keel.thirdparty.webp.WebPDecode
 import moe.lolosia.keel.thirdparty.webp.WebPDecodeRGBAInto
+import moe.lolosia.keel.thirdparty.webp.WebPDecoderConfig
 import moe.lolosia.keel.thirdparty.webp.WebPEncodeLosslessRGBA
 import moe.lolosia.keel.thirdparty.webp.WebPEncodeRGBA
 import moe.lolosia.keel.thirdparty.webp.WebPFree
+import moe.lolosia.keel.thirdparty.webp.WebPFreeDecBuffer
 import moe.lolosia.keel.thirdparty.webp.WebPGetInfo
+import moe.lolosia.keel.thirdparty.webp.WebPInitDecoderConfig
 
 internal actual fun nativeProbe(bytes: ByteArray, format: ImageFormat): ImageInfo = when (format) {
     ImageFormat.PNG -> pngProbe(bytes)
@@ -46,6 +52,54 @@ internal actual fun nativeDecode(bytes: ByteArray, format: ImageFormat): ImageDa
 
 internal actual fun nativeDecodeJpegScaled(bytes: ByteArray, maxEdge: Int): ImageData =
     jpegDecodeScaled(bytes, maxEdge)
+
+internal actual fun nativeDecodeWebpScaled(bytes: ByteArray, maxEdge: Int): ImageData = memScoped {
+    val width = alloc<IntVar>()
+    val height = alloc<IntVar>()
+    val header = bytes.usePinned { pinned ->
+        WebPGetInfo(pinned.addressOf(0).reinterpret(), bytes.size.convert(), width.ptr, height.ptr)
+    }
+    if (header == 0) throw ImageException("WebP header error")
+    val w = width.value
+    val h = height.value
+    if (w <= 0 || h <= 0) throw ImageException("invalid WebP size ${w}x$h")
+    val longest = maxOf(w, h)
+    if (longest <= maxEdge) return@memScoped webpDecode(bytes)
+
+    val scale = maxEdge.toDouble() / longest
+    val targetWidth = maxOf(1, (w * scale).toInt())
+    val targetHeight = maxOf(1, (h * scale).toInt())
+
+    val config = alloc<WebPDecoderConfig>()
+    if (WebPInitDecoderConfig(config.ptr) == 0) {
+        throw ImageException("WebP decoder config init failed")
+    }
+    config.options.use_scaling = 1
+    config.options.scaled_width = targetWidth
+    config.options.scaled_height = targetHeight
+    config.output.colorspace = MODE_RGBA
+
+    val status = bytes.usePinned { pinned ->
+        WebPDecode(pinned.addressOf(0).reinterpret(), bytes.size.convert(), config.ptr)
+    }
+    if (status != VP8_STATUS_OK) throw ImageException("WebP scaled decode failed: $status")
+
+    try {
+        val buffer = config.output.u.RGBA
+        val stride = buffer.stride
+        val source = buffer.rgba ?: throw ImageException("WebP scaled decode returned no pixels")
+        val pixels = ByteArray(targetWidth * targetHeight * 4)
+        var out = 0
+        for (y in 0 until targetHeight) {
+            for (x in 0 until targetWidth * 4) {
+                pixels[out++] = source[y * stride + x].toByte()
+            }
+        }
+        ImageData(targetWidth, targetHeight, pixels, ImageFormat.WEBP)
+    } finally {
+        WebPFreeDecBuffer(config.output.ptr)
+    }
+}
 
 // ---------------------------------------------------------------- PNG
 

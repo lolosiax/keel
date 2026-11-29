@@ -11,4 +11,8 @@ data class ImageConfig(
     val decodedCacheBytes: Long = 64L * 1024 * 1024,
     val pixelsChunkBytes: Int = 256 * 1024,
     val decodeConcurrency: Int = 2,
+    /** HTTP 缩略图允许的最大长边。 */
+    val maxThumbEdge: Int = 4096,
+    /** EXIF 没有写时区时，折算拍摄时间用的兜底偏移（分钟）；null 表示不折算。 */
+    val defaultTimezoneOffsetMinutes: Int? = null,
 )

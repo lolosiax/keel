@@ -26,6 +26,19 @@ internal class ImageStore(dataDir: String) {
 
     fun readOriginal(hash: String): ByteArray? = ImageFs.readBytes(originalPath(hash))
 
+    fun originalSize(hash: String): Long = ImageFs.fileSize(originalPath(hash))
+
+    /** 读取原图的 `[offset, offset + length)`；Range 请求用。 */
+    fun readOriginalRange(hash: String, offset: Long, length: Long): ByteArray? =
+        ImageFs.readRange(originalPath(hash), offset, length)
+
+    fun tempPath(token: String): String = "$root/$token.tmp"
+
+    /** 流式 ingest 完成后把临时文件落到内容地址。 */
+    fun commitTemp(hash: String, temp: String) {
+        check(ImageFs.move(temp, originalPath(hash))) { "cannot commit image $hash" }
+    }
+
     fun writeOriginal(hash: String, bytes: ByteArray) {
         ImageFs.writeAtomic(originalPath(hash), bytes)
     }
@@ -39,14 +52,34 @@ internal class ImageStore(dataDir: String) {
         ImageFs.writeAtomic(metaPath(hash), ServiceWire.encode(ImageMeta.serializer(), meta))
     }
 
-    fun thumbnailPath(hash: String, maxEdge: Int, quality: Int, format: String): String =
-        "$thumbs/$hash/${maxEdge}_${quality}.${extensionOf(format)}"
+    fun thumbnailPath(
+        hash: String,
+        maxEdge: Int,
+        quality: Int,
+        format: String,
+        pipeline: String = "",
+    ): String {
+        val suffix = if (pipeline.isEmpty()) "" else "_$pipeline"
+        return "$thumbs/$hash/${maxEdge}_${quality}${suffix}.${extensionOf(format)}"
+    }
 
-    fun readThumbnail(hash: String, maxEdge: Int, quality: Int, format: String): ByteArray? =
-        ImageFs.readBytes(thumbnailPath(hash, maxEdge, quality, format))
+    fun readThumbnail(
+        hash: String,
+        maxEdge: Int,
+        quality: Int,
+        format: String,
+        pipeline: String = "",
+    ): ByteArray? = ImageFs.readBytes(thumbnailPath(hash, maxEdge, quality, format, pipeline))
 
-    fun writeThumbnail(hash: String, maxEdge: Int, quality: Int, format: String, bytes: ByteArray) {
-        val path = thumbnailPath(hash, maxEdge, quality, format)
+    fun writeThumbnail(
+        hash: String,
+        maxEdge: Int,
+        quality: Int,
+        format: String,
+        bytes: ByteArray,
+        pipeline: String = "",
+    ) {
+        val path = thumbnailPath(hash, maxEdge, quality, format, pipeline)
         ImageFs.mkdirs(path.substringBeforeLast('/'))
         ImageFs.writeAtomic(path, bytes)
     }

@@ -1,10 +1,12 @@
 package moe.lolosia.keel.plugins.image
 
+import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.pointed
 import kotlinx.cinterop.toKString
 import kotlinx.cinterop.usePinned
+import platform.posix.FILE
 import platform.posix.closedir
 import platform.posix.fclose
 import platform.posix.fopen
@@ -65,14 +67,34 @@ internal object ImageFs {
     fun writeBytes(path: String, bytes: ByteArray) {
         val file = fopen(path, "wb") ?: throw IllegalStateException("cannot write $path")
         try {
-            if (bytes.isEmpty()) return
-            val written = bytes.usePinned { pinned ->
-                fwrite(pinned.addressOf(0), 1uL, bytes.size.toULong(), file)
-            }
-            check(written.toInt() == bytes.size) { "short write: $path" }
+            writeFully(file, bytes, path)
         } finally {
             fclose(file)
         }
+    }
+
+    /** 追加写入；用于流式 ingest 边收边落盘。 */
+    fun appendBytes(path: String, bytes: ByteArray) {
+        if (bytes.isEmpty()) return
+        val file = fopen(path, "ab") ?: throw IllegalStateException("cannot write $path")
+        try {
+            writeFully(file, bytes, path)
+        } finally {
+            fclose(file)
+        }
+    }
+
+    private fun writeFully(file: CPointer<FILE>?, bytes: ByteArray, path: String) {
+        if (bytes.isEmpty()) return
+        val written = bytes.usePinned { pinned ->
+            fwrite(pinned.addressOf(0), 1uL, bytes.size.toULong(), file)
+        }
+        check(written.toInt() == bytes.size) { "short write: $path" }
+    }
+
+    fun move(from: String, to: String): Boolean {
+        remove(to)
+        return rename(from, to) == 0
     }
 
     /** 先写临时文件再替换，避免读到半个文件。 */
@@ -95,8 +117,31 @@ internal object ImageFs {
     }
 
     fun fileSize(path: String): Long {
-        val bytes = readBytes(path) ?: return 0L
-        return bytes.size.toLong()
+        val file = fopen(path, "rb") ?: return 0L
+        try {
+            if (!seekEnd(file)) return 0L
+            return tell(file).coerceAtLeast(0L)
+        } finally {
+            fclose(file)
+        }
+    }
+
+    /** 读取 `[offset, offset + length)`；越界或文件不存在返回 null。 */
+    fun readRange(path: String, offset: Long, length: Long): ByteArray? {
+        if (offset < 0L || length < 0L || length > Int.MAX_VALUE.toLong()) return null
+        val file = fopen(path, "rb") ?: return null
+        try {
+            if (!seekStart(file, offset)) return null
+            val buffer = ByteArray(length.toInt())
+            if (buffer.isEmpty()) return buffer
+            val read = buffer.usePinned { pinned ->
+                fread(pinned.addressOf(0), 1uL, buffer.size.toULong(), file).toInt()
+            }
+            if (read <= 0) return null
+            return if (read == buffer.size) buffer else buffer.copyOf(read)
+        } finally {
+            fclose(file)
+        }
     }
 
     fun listNames(dir: String): List<String>? {
@@ -125,3 +170,13 @@ internal object ImageFs {
 
 /** `mkdir` 在 mingw 与 linux 的参数不同，按目标实现。 */
 internal expect fun makeDirectory(path: String): Boolean
+
+/** `fseek` / `ftell` 的 `long` 宽度在 mingw（32 位）与 linux（64 位）不同。 */
+@OptIn(ExperimentalForeignApi::class)
+internal expect fun seekStart(file: CPointer<FILE>?, offset: Long): Boolean
+
+@OptIn(ExperimentalForeignApi::class)
+internal expect fun seekEnd(file: CPointer<FILE>?): Boolean
+
+@OptIn(ExperimentalForeignApi::class)
+internal expect fun tell(file: CPointer<FILE>?): Long
