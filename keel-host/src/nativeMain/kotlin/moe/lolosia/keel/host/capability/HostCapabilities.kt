@@ -85,7 +85,7 @@ internal object HostCapabilities {
      */
     fun activateDatabase(settings: DatabaseSettings?) {
         if (settings == null) {
-            Log.info("database: 未配置 KEEL_DB_URL，跳过", tag = "Loader")
+            Log.info("database: 未配置 database.url / KEEL_DB_URL，跳过", tag = "Loader")
             return
         }
         if (database != null) return
@@ -106,7 +106,7 @@ internal object HostCapabilities {
             active += "database"
             Log.info(
                 "database: ${selected.manifest.id}（scheme=${settings.scheme}," +
-                    " dialect=${selected.manifest.dialect ?: "?"}, url=${settings.url}）",
+                    " dialect=${selected.manifest.dialect ?: "?"}, url=${settings.displayUrl}）",
                 tag = "Loader",
             )
         } catch (e: Exception) {

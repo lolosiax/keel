@@ -132,7 +132,7 @@ internal object HostPlugins {
             .forEach { loadInto(bundle!!.open(it), loaded, failed) }
 
         HostCapabilities.validateDependencies()
-        HostCapabilities.activateDatabase(DatabaseSettings.fromEnvironment())
+        HostCapabilities.activateDatabase(DatabaseSettings.fromConfig(HostConfigs.mainlineConfig()))
 
         loaded.forEach { loadedPlugin ->
             logPackage(loadedPlugin)
@@ -196,7 +196,7 @@ internal object HostPlugins {
                 if (copied) PluginFs.delete(target)
                 throw e
             }
-            HostCapabilities.activateDatabase(DatabaseSettings.fromEnvironment())
+            HostCapabilities.activateDatabase(DatabaseSettings.fromConfig(HostConfigs.mainlineConfig()))
             Log.info("installed capability ${target.substringAfterLast('/')}", tag = "Loader")
             return true
         }

@@ -36,6 +36,9 @@ internal object HostConfigs {
         mkdirs("$workDir/config/plugins")
     }
 
+    /** 主线 `application.yaml`；[init] 之前或没有文件时返回 null。 */
+    fun mainlineConfig(): Config? = mainline
+
     /** 插件停用 / 卸载：丢掉内存态，文件保留。 */
     fun release(pluginId: ULong) {
         val name = HostPluginIds.nameOf(pluginId) ?: return
