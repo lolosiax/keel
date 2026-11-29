@@ -3,6 +3,7 @@ package moe.lolosia.keel.host
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
+import kotlinx.coroutines.runBlocking
 import moe.lolosia.keel.abi.c.keel_shutdown_requested
 import moe.lolosia.keel.api.Log
 import moe.lolosia.keel.api.debug.Debug
@@ -11,6 +12,7 @@ import moe.lolosia.keel.host.console.ConsolePrompt
 import moe.lolosia.keel.host.console.HostConsole
 import moe.lolosia.keel.host.plugin.HostPlugins
 import moe.lolosia.keel.host.plugin.HostPump
+import moe.lolosia.keel.host.sse.HostSse
 
 /**
  * Host 运行期：HTTP 入口、控制台、事件循环与优雅停机。
@@ -39,6 +41,7 @@ internal object HostRuntime {
             val deadline =
                 if (effectiveServe == 0L) null else TimeSource.Monotonic.markNow() + effectiveServe.milliseconds
             var nextDatabaseStats = TimeSource.Monotonic.markNow() + 60.seconds
+            var nextMetrics = TimeSource.Monotonic.markNow() + 2.seconds
             while (deadline == null || !deadline.hasPassedNow()) {
                 if (keel_shutdown_requested() != 0) {
                     Log.info("interrupt received", tag = "Server")
@@ -56,6 +59,17 @@ internal object HostRuntime {
                                 " ${stats.inUse} in use, total=${stats.totalConnections}," +
                                 " reconnects=${stats.reconnects}, waitTimeouts=${stats.waitTimeouts}",
                             tag = "Database",
+                        )
+                    }
+                }
+                if (nextMetrics.hasPassedNow()) {
+                    nextMetrics = TimeSource.Monotonic.markNow() + 2.seconds
+                    if (HostSse.hasConnections()) {
+                        val snapshot = runBlocking { HostMetrics.snapshot() }
+                        HostSse.broadcastAsync(
+                            event = "metric",
+                            data = HostMetrics.toJson(snapshot),
+                            toUserId = null,
                         )
                     }
                 }

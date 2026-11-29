@@ -82,6 +82,9 @@ internal object HostHttp {
     fun start(port: Int, pingPluginId: ULong?) {
         if (engine != null) return
 
+        // 日志镜像到 SSE：只在 HTTP 启用时安装，避免无 SSE 的进程多做一次回调判断
+        HostSseLogBridge.install()
+
         val listenPort = port
         val environment = applicationEnvironment {
             log = KtorLogBridge
@@ -125,6 +128,7 @@ internal object HostHttp {
             // 入站 / 出站日志：模块列固定 HTTP IN / HTTP OUT [status]，来源列是客户端地址
             intercept(ApplicationCallPipeline.Monitoring) {
                 val mark = TimeSource.Monotonic.markNow()
+                HostMetrics.requestStarted()
                 val remote = remoteInfoOf(call)
                 val method = call.request.httpMethod.value
                 val path = call.request.path()
@@ -133,7 +137,14 @@ internal object HostHttp {
                 // 的 PROPFIND / LOCK / MKCOL）一律透传，否则插件拿不到 XML 与上传内容。
                 // 小请求体留在内存随事件载荷下发；超过上限的落盘，
                 // 插件经 `ctx.bodyStream()` 分块拉取，避免整包复制进事件泵。
-                val storedBody = HostHttpBodies.capture(call, method) ?: return@intercept
+                val storedBody = HostHttpBodies.capture(call, method)
+                if (storedBody == null) {
+                    HostMetrics.requestFinished(
+                        HttpStatusCode.PayloadTooLarge.value,
+                        mark.elapsedNow().inWholeMicroseconds,
+                    )
+                    return@intercept
+                }
 
                 HttpLog.inbound(method, path, remote)
                 if (storedBody.length > 0) {
@@ -164,6 +175,7 @@ internal object HostHttp {
                 } finally {
                     HostHttpBodies.release(call)
                     val status = call.response.status()?.value ?: 500
+                    HostMetrics.requestFinished(status, mark.elapsedNow().inWholeMicroseconds)
                     HttpLog.outbound(status, method, path, remote, mark.elapsedNow().inWholeMilliseconds)
                     call.attributes.getOrNull(HostHttpSupport.ResponseSnippetKey)?.let {
                         HttpLog.outboundBody(status, remote, it)

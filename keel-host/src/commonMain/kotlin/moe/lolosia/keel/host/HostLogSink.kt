@@ -24,6 +24,13 @@ object HostLogSink : LogSink {
 
     private val useColor = useConsole && ansiSupported()
 
+    /**
+     * 每产出一条归档记录时回调；native 侧用于镜像到 SSE（见 `HostSseLogBridge`）。
+     *
+     * 回调在日志调用线程上同步执行，必须足够廉价。
+     */
+    var recordListener: ((LogRecord) -> Unit)? = null
+
     override fun log(level: LogLevel, site: LogSite?, tag: String?, message: String, cause: Throwable?) {
         emit(
             level = level,
@@ -114,6 +121,8 @@ object HostLogSink : LogSink {
 
         // 合并唤醒：只置标记，正文由订阅方按游标拉取
         LogWake.mark()
+
+        recordListener?.invoke(record)
     }
 }
 

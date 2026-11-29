@@ -1,5 +1,6 @@
 package moe.lolosia.keel.host.sse
 
+import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -26,6 +27,10 @@ internal object HostSse {
     private val lock = Mutex()
     private val entries = mutableMapOf<String, Entry>()
 
+    /** 连接数的无锁快照；日志 / 指标广播前用它做廉价判断。 */
+    @Volatile
+    private var activeCount: Int = 0
+
     /** 异步广播用的后台调度器；广播与 HTTP 请求互不阻塞。 */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -42,6 +47,7 @@ internal object HostSse {
     suspend fun open(id: String): HostSseSource = lock.withLock {
         val source = HostSseSource(id)
         entries[id] = Entry(source)
+        activeCount = entries.size
         Log.info("SSE 连接已建立：$id", tag = "SSE")
         source.send("status", "\"connect successful\"")
         source
@@ -59,7 +65,11 @@ internal object HostSse {
 
     /** 写循环结束（客户端断开或 Host 停机）后注销。 */
     suspend fun closed(id: String) {
-        val removed = lock.withLock { entries.remove(id) != null }
+        var removed = false
+        lock.withLock {
+            removed = entries.remove(id) != null
+            activeCount = entries.size
+        }
         if (removed) Log.info("SSE 连接已关闭：$id", tag = "SSE")
     }
 
@@ -100,7 +110,7 @@ internal object HostSse {
         event: String,
         data: String?,
         toUserId: String?,
-        allow: suspend (String) -> Boolean,
+        allow: suspend (String) -> Boolean = { true },
     ) {
         scope.launch {
             runCatching { broadcast(event, data, toUserId, allow) }
@@ -110,10 +120,20 @@ internal object HostSse {
 
     /** 关闭全部连接（Host 停机时调用，让写循环尽快结束）。 */
     suspend fun closeAll() {
-        val sources = lock.withLock { entries.values.map { it.source }.also { entries.clear() } }
+        val sources = lock.withLock {
+            entries.values.map { it.source }.also {
+                entries.clear()
+                activeCount = 0
+            }
+        }
         sources.forEach { it.close() }
         if (sources.isNotEmpty()) Log.info("SSE 连接随 Host 关闭：${sources.size} 条", tag = "SSE")
     }
 
     suspend fun connectionCount(): Int = lock.withLock { entries.size }
+
+    /** 无锁读取当前连接数；日志与指标广播用。 */
+    fun connectionCountNow(): Int = activeCount
+
+    fun hasConnections(): Boolean = activeCount > 0
 }
