@@ -41,6 +41,12 @@ import moe.lolosia.keel.api.web.HttpRouteResponse
 import moe.lolosia.keel.api.web.HttpStreamPull
 import moe.lolosia.keel.api.web.HttpStreamWire
 import moe.lolosia.keel.host.auth.*
+import moe.lolosia.keel.host.config.HostConfigs
+import moe.lolosia.keel.host.middleware.MiddlewarePhase
+import moe.lolosia.keel.host.middleware.MiddlewarePipeline
+import moe.lolosia.keel.host.middleware.MiddlewareRequest
+import moe.lolosia.keel.host.middleware.MiddlewareResult
+import moe.lolosia.keel.host.middleware.MiddlewareSettings
 import moe.lolosia.keel.host.plugin.HostEvent
 import moe.lolosia.keel.host.plugin.HostPump
 import moe.lolosia.keel.host.plugin.HostRequestBodies
@@ -98,6 +104,9 @@ internal object HostHttp {
         // 日志镜像到 SSE：只在 HTTP 启用时安装，避免无 SSE 的进程多做一次回调判断
         HostSseLogBridge.install()
 
+        // 内置中间件来自 application.yaml 的 middleware.*；每次启动重装，配置缺失时不生效
+        MiddlewareSettings.install(HostConfigs.mainlineConfig())
+
         val listenPort = port
         val environment = applicationEnvironment {
             log = KtorLogBridge
@@ -147,10 +156,26 @@ internal object HostHttp {
             // 入站 / 出站日志：模块列固定 HTTP IN / HTTP OUT [status]，来源列是客户端地址
             intercept(ApplicationCallPipeline.Monitoring) {
                 val mark = TimeSource.Monotonic.markNow()
-                HostMetrics.requestStarted()
                 val remote = remoteInfoOf(call)
                 val method = call.request.httpMethod.value
                 val path = call.request.path()
+                val trace = HostMetrics.begin(
+                    method = method,
+                    path = path,
+                    clientIp = clientIpOf(call),
+                    host = call.request.headers[HttpHeaders.Host].orEmpty(),
+                )
+                call.attributes.put(HostRequestTraceKey, trace)
+
+                // P1 ingress：在读取请求体之前执行，限流 / 拒绝可以完全不碰 body
+                val ingress = MiddlewarePipeline.ingress(middlewareRequest(MiddlewarePhase.INGRESS, call, trace))
+                if (ingress !is MiddlewareResult.Continue) {
+                    respondMiddleware(call, ingress)
+                    val status = call.response.status()?.value ?: 500
+                    HostMetrics.finish(trace, status, mark.elapsedNow().inWholeMicroseconds)
+                    HttpLog.outbound(status, method, path, remote, mark.elapsedNow().inWholeMilliseconds)
+                    return@intercept
+                }
 
                 // 请求体只在这里读一次；GET/HEAD 没有语义上的请求体，其余方法（含 WebDAV
                 // 的 PROPFIND / LOCK / MKCOL）一律透传，否则插件拿不到 XML 与上传内容。
@@ -158,7 +183,8 @@ internal object HostHttp {
                 // 插件经 `ctx.bodyStream()` 分块拉取，避免整包复制进事件泵。
                 val storedBody = HostHttpBodies.capture(call, method)
                 if (storedBody == null) {
-                    HostMetrics.requestFinished(
+                    HostMetrics.finish(
+                        trace,
                         HttpStatusCode.PayloadTooLarge.value,
                         mark.elapsedNow().inWholeMicroseconds,
                     )
@@ -198,7 +224,7 @@ internal object HostHttp {
                 } finally {
                     HostHttpBodies.release(call)
                     val status = call.response.status()?.value ?: 500
-                    HostMetrics.requestFinished(status, mark.elapsedNow().inWholeMicroseconds)
+                    HostMetrics.finish(trace, status, mark.elapsedNow().inWholeMicroseconds)
                     HttpLog.outbound(status, method, path, remote, mark.elapsedNow().inWholeMilliseconds)
                     call.attributes.getOrNull(HostHttpSupport.ResponseSnippetKey)?.let {
                         HttpLog.outboundBody(status, remote, it)
@@ -401,6 +427,12 @@ internal object HostHttp {
         val upgrade = isWebSocketUpgrade(call)
         val match = if (reservedResourcePath) null else HostRoutes.match(method, path, websocket = upgrade)
         if (match != null) {
+            call.attributes.getOrNull(HostRequestTraceKey)?.route(
+                pluginId = match.pluginId,
+                routeId = match.routeId,
+                method = match.method,
+                path = match.path,
+            )
             handleRoute(call, match)
             return
         }
@@ -427,6 +459,7 @@ internal object HostHttp {
         val remote = remoteInfoOf(call)
         val path = call.request.path()
         val method = call.request.httpMethod.value
+        val requestTrace = call.attributes.getOrNull(HostRequestTraceKey)
 
         // 请求体已在 Monitoring 阶段读过，这里直接复用，避免二次读流
         val storedBody = HostHttpBodies.get(call)
@@ -440,6 +473,8 @@ internal object HostHttp {
             streaming = storedBody.streaming,
             bodyStreamId = storedBody.id,
             bodyLength = storedBody.length,
+            remoteAddress = requestTrace?.clientIp,
+            traceId = requestTrace?.traceId,
         )
 
         // 带 @Permission 但没装授权实现：fail closed，不能因为「看起来是公开路由」就放行
@@ -506,6 +541,22 @@ internal object HostHttp {
                 HostHttpSupport.respondFailure(call, HttpStatusCode.Forbidden, "没有权限访问该资源")
                 return
             }
+        }
+
+        // P1 preRoute：鉴权之后、插件 handler 之前；脚本只能更严格，不能绕过 Host 的认证
+        val preRoute = MiddlewarePipeline.preRoute(
+            middlewareRequest(
+                phase = MiddlewarePhase.PRE_ROUTE,
+                call = call,
+                trace = requestTrace,
+                userId = user?.id,
+                pluginId = match.pluginId,
+                routeId = match.routeId,
+            ),
+        )
+        if (preRoute !is MiddlewareResult.Continue) {
+            respondMiddleware(call, preRoute)
+            return
         }
 
         // WebSocket：鉴权与普通路由一致，握手后会话交给 HostWebSockets 双向转发
@@ -585,21 +636,46 @@ internal object HostHttp {
             if (response.streamId != null) "[stream]" else HostHttpSupport.snippet(response.body),
         )
 
-        // 插件给的自定义头（WebDAV 的 DAV / Allow / ETag / Content-Range 等）；
-        // Content-Type / Content-Length 由 respondBytes 统一写，不接受插件覆盖
-        response.headers.forEach { (name, value) ->
+        val status = HttpStatusCode.fromValue(response.status)
+
+        // P1 egress：插件响应写回之前；只允许改状态码与响应头，不能改 body
+        val egress = MiddlewarePipeline.egress(
+            middlewareRequest(
+                phase = MiddlewarePhase.EGRESS,
+                call = call,
+                trace = requestTrace,
+                status = status.value,
+                userId = user?.id,
+                pluginId = match.pluginId,
+                routeId = match.routeId,
+            ),
+        )
+        // 中间件头优先于插件头：同名时插件那一份直接丢弃，避免重复头
+        val egressNames = egress.headers.keys.map { it.lowercase() }.toSet()
+        egress.headers.forEach { (name, value) ->
             if (!name.equals(HttpHeaders.ContentType, ignoreCase = true) &&
                 !name.equals(HttpHeaders.ContentLength, ignoreCase = true)
             ) {
                 call.response.headers.append(name, value, safeOnly = false)
             }
         }
+        val finalStatus = egress.status?.let { HttpStatusCode.fromValue(it) } ?: status
 
-        val status = HttpStatusCode.fromValue(response.status)
+        // 插件给的自定义头（WebDAV 的 DAV / Allow / ETag / Content-Range 等）；
+        // Content-Type / Content-Length 由 respondBytes 统一写，不接受插件覆盖
+        response.headers.forEach { (name, value) ->
+            if (!name.equals(HttpHeaders.ContentType, ignoreCase = true) &&
+                !name.equals(HttpHeaders.ContentLength, ignoreCase = true) &&
+                !egressNames.contains(name.lowercase())
+            ) {
+                call.response.headers.append(name, value, safeOnly = false)
+            }
+        }
+
         val contentType = runCatching { ContentType.parse(response.contentType) }.getOrNull()
         val streamId = response.streamId
         if (streamId != null && !method.equals(HttpMethod.Head.value, ignoreCase = true)) {
-            writeStream(call, match.pluginId, streamId, contentType, status)
+            writeStream(call, match.pluginId, streamId, contentType, finalStatus)
             return
         }
         if (streamId != null) {
@@ -621,9 +697,59 @@ internal object HostHttp {
                 ?.value
                 ?: response.body.size.toString()
             call.response.headers.append(HttpHeaders.ContentLength, length, safeOnly = false)
-            call.respondBytes(ByteArray(0), contentType, status)
+            call.respondBytes(ByteArray(0), contentType, finalStatus)
         } else {
-            call.respondBytes(response.body, contentType, status)
+            call.respondBytes(response.body, contentType, finalStatus)
+        }
+    }
+
+    /** 构造中间件请求快照；query / headers 仍取自当前 [call]，body 不传给中间件。 */
+    private fun middlewareRequest(
+        phase: MiddlewarePhase,
+        call: ApplicationCall,
+        trace: HostRequestTrace?,
+        status: Int? = null,
+        userId: String? = null,
+        pluginId: ULong? = null,
+        routeId: String? = null,
+    ): MiddlewareRequest = MiddlewareRequest(
+        phase = phase,
+        method = call.request.httpMethod.value,
+        path = call.request.path(),
+        query = call.request.queryParameters.entries().associate { it.key to it.value },
+        headers = call.request.headers.entries().associate { it.key to it.value.joinToString(",") },
+        clientIp = trace?.clientIp ?: clientIpOf(call),
+        host = call.request.headers[HttpHeaders.Host].orEmpty(),
+        traceId = trace?.traceId.orEmpty(),
+        userId = userId,
+        pluginId = pluginId,
+        routeId = routeId,
+        status = status,
+    )
+
+    /** 中间件短路：Respond 直接写响应，Reject 走统一错误信封。 */
+    private suspend fun respondMiddleware(call: ApplicationCall, result: MiddlewareResult) {
+        when (result) {
+            is MiddlewareResult.Respond -> {
+                val status = result.status?.let { HttpStatusCode.fromValue(it) } ?: HttpStatusCode.OK
+                result.headers.forEach { (name, value) ->
+                    call.response.headers.append(name, value, safeOnly = false)
+                }
+                val contentType = runCatching { ContentType.parse(result.contentType) }.getOrNull()
+                call.attributes.put(
+                    HostHttpSupport.ResponseSnippetKey,
+                    HostHttpSupport.snippet(result.body),
+                )
+                call.respondBytes(result.body, contentType, status)
+            }
+
+            is MiddlewareResult.Reject -> HostHttpSupport.respondFailure(
+                call,
+                HttpStatusCode.fromValue(result.status),
+                result.message,
+            )
+
+            MiddlewareResult.Continue -> Unit
         }
     }
 

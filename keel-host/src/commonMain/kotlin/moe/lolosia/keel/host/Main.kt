@@ -60,6 +60,9 @@ internal expect fun hasEmbeddedPluginBundle(): Boolean
  */
 internal expect fun runEmbeddedPlugins(serveMillis: Long?, httpPort: Int?)
 
+/** 读取 `application.yaml` 的 `log.*` 并应用；在安装日志出口之后调用。 */
+internal expect fun applyLogConfig(dataRoot: String)
+
 /**
  * Host 入口。
  *
@@ -77,6 +80,7 @@ fun main(args: Array<String>) {
     // 桌面应用可能需要附着 / 新建控制台；必须在安装日志出口之前
     prepareConsole(args)
     installHostLogging()
+    applyLogConfig(dirs.dataRoot)
 
     // --inspect 是一次性诊断，不值得为它常驻一个看门狗进程
     if (args.firstOrNull() != "--inspect") {

@@ -4,6 +4,7 @@ import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.pointed
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.decodeFromString
@@ -26,6 +27,7 @@ import moe.lolosia.keel.api.share.*
 import moe.lolosia.keel.api.storage.*
 import moe.lolosia.keel.api.web.RouteRegistration
 import moe.lolosia.keel.host.HostLogSource
+import moe.lolosia.keel.host.HostMetrics
 import moe.lolosia.keel.host.LogArchive
 import moe.lolosia.keel.host.LogHub
 import moe.lolosia.keel.host.auth.HostAuth
@@ -1126,6 +1128,19 @@ internal object HostPump {
                 HostPlugins.manifestOf(source)?.toMetadata()
                     ?: throw IllegalStateException("插件 $source 没有对应的 plugin.json"),
             )
+
+            HostSubjects.STATS_SNAPSHOT -> ServiceWire.encode(
+                HostStatsSnapshot.serializer(),
+                runBlocking { HostMetrics.statsSnapshot() },
+            )
+
+            HostSubjects.STATS_SERIES -> {
+                val range = payload?.decodeToString()?.trim().orEmpty().ifEmpty { "1h" }
+                ServiceWire.encode(
+                    HostSeries.serializer(),
+                    runBlocking { HostMetrics.series(range) },
+                )
+            }
 
             HostSubjects.MATERIALIZE -> {
                 val request = decodePayload(MaterializeRequest.serializer(), payload, "资源物化")

@@ -8,6 +8,8 @@ import moe.lolosia.keel.api.web.RouteDescriptor
 internal class RouteMatch(
     val pluginId: ULong,
     val routeId: String,
+    val method: String,
+    val path: String,
     val pathParameters: Map<String, String>,
     val permissions: List<String>,
     /** 是否是 WebSocket 路由；只有升级请求会命中。 */
@@ -40,7 +42,7 @@ internal object HostRoutes {
         }
         entries = entries.filterNot { it.pluginId == pluginId } +
             accepted.map { Entry(pluginId, it) }
-        Log.info("registered ${accepted.size} route(s) for plugin $pluginId", tag = "Router")
+        Log.debug("registered ${accepted.size} route(s) for plugin $pluginId", tag = "Router")
     }
 
     /** 插件停用 / 卸载时清掉它的全部路由。 */
@@ -49,7 +51,7 @@ internal object HostRoutes {
         val next = snapshot.filterNot { it.pluginId == pluginId }
         if (next.size == snapshot.size) return
         entries = next
-        Log.info("unregistered ${snapshot.size - next.size} route(s) for plugin $pluginId", tag = "Router")
+        Log.debug("unregistered ${snapshot.size - next.size} route(s) for plugin $pluginId", tag = "Router")
     }
 
     /**
@@ -93,6 +95,8 @@ internal object HostRoutes {
                     return RouteMatch(
                         pluginId = entry.pluginId,
                         routeId = entry.descriptor.routeId,
+                        method = entry.descriptor.method,
+                        path = entry.descriptor.path,
                         pathParameters = params,
                         permissions = entry.descriptor.permissions,
                         websocket = entry.descriptor.websocket,
@@ -111,6 +115,8 @@ internal object HostRoutes {
             return RouteMatch(
                 pluginId = entry.pluginId,
                 routeId = entry.descriptor.routeId,
+                method = entry.descriptor.method,
+                path = entry.descriptor.path,
                 pathParameters = params,
                 permissions = entry.descriptor.permissions,
                 websocket = entry.descriptor.websocket,

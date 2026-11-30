@@ -145,7 +145,7 @@ internal object HostSites {
             registered++
         }
         if (registered > 0 || rootTarget != null) {
-            Log.info("registered $registered site mount(s) for ${name ?: pluginId}", tag = "Site")
+            Log.debug("registered $registered site mount(s) for ${name ?: pluginId}", tag = "Site")
         }
     }
 
@@ -188,7 +188,7 @@ internal object HostSites {
             registered++
         }
         if (registered > 0 || previous > 0) {
-            Log.info("registered $registered programmatic file mount(s) for $name", tag = "Site")
+            Log.debug("registered $registered programmatic file mount(s) for $name", tag = "Site")
         }
     }
 
@@ -198,7 +198,7 @@ internal object HostSites {
         val next = snapshot.filterNot { it.pluginId == pluginId }
         if (next.size != snapshot.size) {
             mounts = next
-            Log.info("unmounted ${snapshot.size - next.size} site mount(s) for $pluginId", tag = "Site")
+            Log.debug("unmounted ${snapshot.size - next.size} site mount(s) for $pluginId", tag = "Site")
         }
         redirects = redirects.filterNot { it.pluginId == pluginId }
     }

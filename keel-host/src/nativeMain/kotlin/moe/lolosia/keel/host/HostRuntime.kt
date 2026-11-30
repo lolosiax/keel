@@ -64,6 +64,8 @@ internal object HostRuntime {
                 }
                 if (nextMetrics.hasPassedNow()) {
                     nextMetrics = TimeSource.Monotonic.markNow() + 2.seconds
+                    // 空闲时也要推进时间序列，保证 dashboard 的曲线时间轴连续
+                    runBlocking { HostMetrics.tick() }
                     if (HostSse.hasConnections()) {
                         val snapshot = runBlocking { HostMetrics.snapshot() }
                         HostSse.broadcastAsync(

@@ -139,6 +139,12 @@ object HostSubjects {
     /** 插件元信息：读 `plugin.json` 的 name / version / entry / authors / color。 */
     const val PLUGIN_INFO: Long = 0x1026L
 
+    /** 请求：Host 运行时统计快照；载荷为空，应答是 CBOR 的 [HostStatsSnapshot]。 */
+    const val STATS_SNAPSHOT: Long = 0x1027L
+
+    /** 请求：Host 时间序列；载荷是 range（UTF-8），应答是 CBOR 的 [HostSeries]。 */
+    const val STATS_SERIES: Long = 0x1028L
+
     /**
      * 通知：上报本插件的资源挂载表；载荷见
      * `moe.lolosia.keel.api.res.ResourceRegistration`。

@@ -56,8 +56,8 @@ internal object HostBootstrap {
             "loading keel ${BuildInfo.BUILD_ID} (${BuildInfo.COMMIT_TIME}) for $currentTargetName, abi $KEEL_ABI_VERSION",
             tag = "Bootstrap",
         )
-        Log.info("executable: ${executablePath()}", tag = "Bootstrap")
-        Log.info("working dir: ${currentWorkingDirectory()}", tag = "Bootstrap")
+        Log.debug("executable: ${executablePath()}", tag = "Bootstrap")
+        Log.debug("working dir: ${currentWorkingDirectory()}", tag = "Bootstrap")
     }
 }
 

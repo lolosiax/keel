@@ -13,6 +13,7 @@ import moe.lolosia.keel.host.capability.DatabaseSettings
 import moe.lolosia.keel.host.capability.HostCapabilities
 import moe.lolosia.keel.host.classpath.HostClasspath
 import moe.lolosia.keel.host.config.HostConfigs
+import moe.lolosia.keel.host.middleware.MiddlewareRegistry
 import moe.lolosia.keel.host.res.HostSites
 import moe.lolosia.keel.host.route.HostPermissionCatalog
 import moe.lolosia.keel.host.route.HostRoutes
@@ -364,7 +365,7 @@ internal object HostPlugins {
                 manifest,
                 classpathOf(manifest.id),
             )
-            Log.info("started ${manifest.id} (plugin_id=${runtime.pluginId})")
+            Log.debug("started ${manifest.id} (plugin_id=${runtime.pluginId})", tag = "Loader")
             // 其它插件的 @Inject 目标里可能缓存了本插件的单例代理：让它们重新注入
             notifyInjectionRefresh(entry.pluginId)
             true
@@ -373,6 +374,7 @@ internal object HostPlugins {
             PluginResources.endLoad(entry.pluginId)
             // 插件在 onEnable 之前已经上报过服务声明，启动失败时一并撤回
             HostRoutes.remove(entry.pluginId)
+            MiddlewareRegistry.removeOwner(entry.pluginId)
             HostPermissionCatalog.remove(entry.pluginId)
             HostShared.removePlugin(entry.pluginId)
             HostSites.removePlugin(entry.pluginId)
@@ -390,6 +392,7 @@ internal object HostPlugins {
         started.remove(entry)
         PluginResources.endLoad(entry.pluginId)
         HostRoutes.remove(entry.pluginId)
+        MiddlewareRegistry.removeOwner(entry.pluginId)
         HostWebSockets.closeAll(entry.pluginId)
         HostPermissionCatalog.remove(entry.pluginId)
         HostShared.removePlugin(entry.pluginId)
@@ -437,8 +440,7 @@ internal object HostPlugins {
             "loaded $displayName (${manifest.id}) v${manifest.version}$buildText by $authors",
             tag = "Loader",
         )
-        Log.info("  source: ${loaded.keelPath}!/$libEntry", tag = "Loader")
-        Log.info("  resources: ${loaded.classpathRef.entries}", tag = "Loader")
+        Log.debug("  source: ${loaded.keelPath}!/$libEntry", tag = "Loader")
     }
 
     private fun isInstalledPackage(path: String): Boolean {
