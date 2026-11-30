@@ -7,6 +7,7 @@ import java.net.URI
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.zip.ZipInputStream
 
 // 第三方原生库的生成侧：下载/解压上游源码 → 用 Kotlin/Native 自带的 clang + sysroot 交叉编译。
 //
@@ -35,9 +36,19 @@ data class CodecSource(
     val url: String,
     val sha256: String,
 ) {
-    val fileName: String get() = "$name-$version.tar.gz"
-    val treeName: String get() = "$name-$version"
+    /** 上游源码包格式跟着 URL 走：zip（SQLite amalgamation）或 tar.gz。 */
+    val isZip: Boolean get() = url.endsWith(".zip", ignoreCase = true)
+    val fileName: String get() = if (isZip) url.substringAfterLast('/') else "$name-$version.tar.gz"
+    val treeName: String get() = if (isZip) fileName.removeSuffix(".zip") else "$name-$version"
 }
+
+/**
+ * codecs 生成侧负责的库。
+ *
+ * sqlite / mariadb / bcrypt / zstd 各有独立脚本（sqlite.gradle.kts 等），这里不重复下载 / 解压；
+ * 否则同一份源码会被两条任务链同时写入，sqlite 的 zip 也会混进 codec 的解压流程。
+ */
+private val CODEC_LIBRARIES = setOf("zlib", "png", "webp", "jpeg", "gif", "msgpack")
 
 /**
  * Kotlin/Native 自带的交叉工具链：clang、llvm-ar 与各目标的 sysroot。
@@ -209,6 +220,10 @@ class CodecCompiler(
     private val logger: Logger,
     /** 仓库里自带的 shim / 封装源码目录（pngscale）。 */
     private val shimDir: File,
+    /** 已解析的 cmake 可执行文件（`keel.cmake` / PATH）；只有走 CMake 的编译任务需要。 */
+    private val cmake: File? = null,
+    /** 生成器参数（`-G Ninja` 等）；为空时用平台默认生成器。 */
+    private val generatorArgs: List<String> = emptyList(),
 ) {
 
     fun compile(target: CodecTarget, sources: List<CodecSource>) {
@@ -385,8 +400,9 @@ class CodecCompiler(
         buildTargets: List<String>,
     ) {
         logger.lifecycle("==> cmake configure  $label [${target.name}]")
-        val configure = mutableListOf("cmake", "-S", sourceDir.path, "-B", buildDir.path)
-        if (CodecToolchain.isWindowsHost) configure += listOf("-G", "MinGW Makefiles")
+        val cmakePath = cmake?.path ?: "cmake"
+        val configure = mutableListOf(cmakePath, "-S", sourceDir.path, "-B", buildDir.path)
+        configure += generatorArgs
         configure += listOf(
             "-DCMAKE_SYSTEM_NAME=${target.systemName}",
             "-DCMAKE_SYSTEM_PROCESSOR=${target.processor}",
@@ -407,7 +423,7 @@ class CodecCompiler(
         run(configure)
 
         logger.lifecycle("==> cmake build      $label [${target.name}]")
-        val build = mutableListOf("cmake", "--build", buildDir.path, "--parallel")
+        val build = mutableListOf(cmakePath, "--build", buildDir.path, "--parallel")
         if (buildTargets.isNotEmpty()) {
             build += "--target"
             build += buildTargets
@@ -547,7 +563,9 @@ private class CodecBuild(private val project: Project) {
                 inputs.dir(shimDir)
                 outputs.dir(workspace.targetOut(target))
                 doLast {
-                    CodecCompiler(workspace, CodecToolchain.detect(), logger, shimDir)
+                    // 配置期不依赖 cmake：只有真正编译时才解析，避免无关任务在不装 cmake 的机器上失败
+                    val (cmake, generatorArgs) = resolveCmake()
+                    CodecCompiler(workspace, CodecToolchain.detect(), logger, shimDir, cmake, generatorArgs)
                         .compile(target, sources)
                 }
             }
@@ -571,6 +589,54 @@ private class CodecBuild(private val project: Project) {
         }
     }
 
+    /**
+     * 解析 cmake 与生成器参数。
+     *
+     * Ninja 优先（与 `keel.thirdparty` 文档里的 cmake / ninja 依赖一致），
+     * 找不到时 Windows 回退 MinGW Makefiles（需要 mingw32-make 在 PATH），其它平台用默认生成器。
+     */
+    private fun resolveCmake(): Pair<File, List<String>> {
+        val cmake = findTool("keel.cmake", "CMAKE_COMMAND", "cmake")
+            ?: throw GradleException(
+                "找不到 cmake。请安装 CMake，或用 -Pkeel.cmake=<path> 指定；" +
+                    "Python 用户可 python -m pip install cmake ninja"
+            )
+        val ninja = findTool("keel.ninja", "NINJA", "ninja")
+        val generatorArgs = when {
+            ninja != null -> listOf(
+                "-G", "Ninja",
+                // ninja 不一定在 PATH 上（例如 pip 装在 %APPDATA%\Python\...），显式告诉 CMake
+                "-DCMAKE_MAKE_PROGRAM=${ninja.absolutePath.replace('\\', '/')}",
+            )
+            CodecToolchain.isWindowsHost -> listOf("-G", "MinGW Makefiles")
+            else -> emptyList()
+        }
+        return cmake to generatorArgs
+    }
+
+    /** 从 `-P` 属性 / 环境变量 / PATH / 常见安装位置找工具；找不到返回 null。 */
+    private fun findTool(property: String, environment: String, name: String): File? {
+        (project.findProperty(property) as String?)?.takeIf { it.isNotBlank() }?.let { return File(it) }
+        System.getenv(environment)?.takeIf { it.isNotBlank() }?.let { return File(it) }
+
+        val extra = mutableListOf<File>()
+        System.getenv("APPDATA")?.let { appData ->
+            File(appData, "Python").listFiles().orEmpty()
+                .filter { it.isDirectory }
+                .forEach { extra += File(it, "Scripts") }
+        }
+        extra += File("C:/Program Files/CMake/bin")
+
+        val pathDirs = System.getenv("PATH").orEmpty()
+            .split(File.pathSeparator)
+            .filter { it.isNotBlank() }
+            .map(::File)
+        (pathDirs + extra).forEach { dir ->
+            listOf(File(dir, "$name.exe"), File(dir, name)).firstOrNull { it.isFile }?.let { return it }
+        }
+        return null
+    }
+
     private fun readManifest(manifestFile: File): List<CodecSource> {
         @Suppress("UNCHECKED_CAST")
         val root = groovy.json.JsonSlurper().parse(manifestFile) as Map<String, Any?>
@@ -578,7 +644,7 @@ private class CodecBuild(private val project: Project) {
         val libraries = root["libraries"] as? Map<String, Map<String, Any?>>
             ?: throw GradleException("${manifestFile.name} 缺少 libraries")
 
-        return libraries.map { (library, spec) ->
+        return libraries.filterKeys { it in CODEC_LIBRARIES }.map { (library, spec) ->
             @Suppress("UNCHECKED_CAST")
             val source = spec["source"] as? Map<String, Any?>
                 ?: throw GradleException("${manifestFile.name}：libraries.$library.source 不能为空")
@@ -643,15 +709,40 @@ private class CodecBuild(private val project: Project) {
             val tarball = File(workspace.sourcesDir, source.fileName)
             logger.lifecycle("==> 解压 ${source.fileName}")
             tree.deleteRecursively()
-            // 用系统 tar（Windows 10+ 自带 bsdtar，Linux / macOS 都有），与原来的 PS1 行为一致
-            val process = ProcessBuilder(
-                "tar", "-xzf", tarball.path, "-C", workspace.treeDir.path
-            ).redirectErrorStream(true).start()
-            process.inputStream.use { it.copyTo(System.out) }
-            val exitCode = process.waitFor()
-            if (exitCode != 0) throw GradleException("解压失败（exit $exitCode）：${tarball.absolutePath}")
+            if (source.isZip) {
+                // zip（SQLite amalgamation 这类）：Windows 的 tar 带 -z 会解出空目录，直接按 zip 解
+                unzip(tarball, workspace.treeDir)
+            } else {
+                // 用系统 tar（Windows 10+ 自带 bsdtar，Linux / macOS 都有），与原来的 PS1 行为一致
+                val process = ProcessBuilder(
+                    "tar", "-xzf", tarball.path, "-C", workspace.treeDir.path
+                ).redirectErrorStream(true).start()
+                process.inputStream.use { it.copyTo(System.out) }
+                val exitCode = process.waitFor()
+                if (exitCode != 0) throw GradleException("解压失败（exit $exitCode）：${tarball.absolutePath}")
+            }
             if (tree.listFiles().orEmpty().isEmpty()) {
                 throw GradleException("解压后目录为空：${tree.absolutePath}")
+            }
+        }
+    }
+
+    /** zip 解压；带路径穿越校验。 */
+    private fun unzip(zip: File, destination: File) {
+        ZipInputStream(zip.inputStream().buffered()).use { input ->
+            while (true) {
+                val entry = input.nextEntry ?: break
+                val target = File(destination, entry.name)
+                if (!target.canonicalPath.startsWith(destination.canonicalPath)) {
+                    throw GradleException("非法压缩条目：${entry.name}")
+                }
+                if (entry.isDirectory) {
+                    target.mkdirs()
+                } else {
+                    target.parentFile?.mkdirs()
+                    target.outputStream().use { output -> input.copyTo(output) }
+                }
+                input.closeEntry()
             }
         }
     }

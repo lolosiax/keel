@@ -509,6 +509,7 @@ keel.password=<password>
 - **凭据、内网地址、口令一律不入库**，包括本文档与 `doc/`；用占位符。
 - 构建期工具各自在自己的 `build.gradle.kts` 里配置发布仓库，没有统一入口；功能插件用 `moe.lolosia.keel.publish` 插件，不要在业务构建里手写 `publishing {}`。
 - 发布顺序：`keel-gradle-common` → `keel-*-gradle-plugin` / `keel-router-ksp` / `keel-plugin-ksp` / `keel-ai-ksp` / `keel-orm-ksp` → `keel-abi` → `keel-classpath` / `keel-image` → `keel-api` → `keel-database-api` → `keel-orm` → `keel-classpath-full` → `keel-host` → `keel-plugin-*` → `keel-launcher`；`keel-thirdparty`（sqlite 等原生库）必须先于 `keel-database-*` 驱动发布。改了 `keel-api` 必须确认消费方重新编译。
+- **干净检出或删过 `keel-api/build/` 后不要直接跑 `publishAllToMavenLocal`**：`keel-api` 的 provider 源码（`RequestContextImplProvider` / `WebRequestComponentImplProvider`）由 KSP 在**目标编译**时生成到 `keel-api/build/generated/keel/provider`，而 `compileNativeMainKotlinMetadata` 没有依赖该 KSP 任务，会先执行并报 `Unresolved reference` 导致整条发布失败。先跑一次 `gradlew -p keel-api compileKotlinMingwX64`（任一 native 目标，或先跑 `buildAll`）生成后再发布。
 
 ## 8. Monorepo 与 Sparse Checkout
 
