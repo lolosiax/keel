@@ -98,6 +98,9 @@ object PluginWorker {
         PluginCapabilities.databaseFeatures =
             if (features == null || featureCount <= 0) emptyList()
             else (0 until featureCount).mapNotNull { index -> features[index]?.toKString() }
+        // 脚本函数表由 Host 在启动插件前挂好；插件在整个生命周期里复用同一个实例
+        PluginCapabilities.scriptLua = host?.pointed?.script_lua
+        PluginCapabilities.scriptJs = host?.pointed?.script_js
         val logger = NativePluginLogger(api.pointed.host, pluginId)
         Log.install(logger)
         Log.installHistory(PluginLogSource)
@@ -202,6 +205,8 @@ object PluginWorker {
         PluginCapabilities.databaseHandle = null
         PluginCapabilities.databaseDialect = null
         PluginCapabilities.databaseFeatures = emptyList()
+        PluginCapabilities.scriptLua = null
+        PluginCapabilities.scriptJs = null
         PluginRoutes.reset()
         PluginWebSockets.reset()
         PluginResources.reset()

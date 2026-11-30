@@ -119,6 +119,24 @@
       "uniqueItems": true,
       "examples": [["database"], ["animal"]]
     },
+    "scripts": {
+      "type": "object",
+      "description": "插件内嵌脚本（Lua）的默认装载声明。脚本文件放在包内 lua/ 目录；Host 在 onEnable 之前装载 autoLoad 的条目。使用脚本时 requires 必须包含 lua。",
+      "additionalProperties": false,
+      "properties": {
+        "runtime": {
+          "type": "string",
+          "description": "脚本运行时；P2 只支持 lua。",
+          "enum": ["lua", "js"],
+          "default": "lua"
+        },
+        "defaults": {
+          "type": "array",
+          "description": "默认脚本列表；只有这里声明的 entry 是入口，lua/ 下其它 .lua 都作为 require 模块登记。",
+          "items": { "$ref": "#/definitions/scriptDefault" }
+        }
+      }
+    },
     "mounts": {
       "type": "array",
       "description": "声明式站点 / 静态资源挂载。Host 原生解析 classpath / storage / file，不经过插件 ABI。",
@@ -146,6 +164,68 @@
     }
   },
   "definitions": {
+    "scriptDefault": {
+      "type": "object",
+      "description": "一条默认脚本声明。",
+      "additionalProperties": false,
+      "required": ["name", "entry"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "脚本在 owner 内的唯一名称；同名重复装载视为新 generation。",
+          "examples": ["audit"]
+        },
+        "entry": {
+          "type": "string",
+          "description": "相对插件资源根的脚本路径，如 lua/audit.lua。",
+          "pattern": "^lua/.+\\.lua$",
+          "examples": ["lua/audit.lua"]
+        },
+        "autoLoad": {
+          "type": "boolean",
+          "description": "是否由 Host 在 onEnable 之前自动装载；false 表示只随包分发。",
+          "default": true
+        },
+        "middleware": {
+          "$ref": "#/definitions/scriptMiddleware"
+        }
+      }
+    },
+    "scriptMiddleware": {
+      "type": "object",
+      "description": "把脚本注册成 HTTP 中间件。",
+      "additionalProperties": false,
+      "properties": {
+        "phase": {
+          "type": "string",
+          "description": "中间件阶段：ingress（鉴权之后）、preRoute（路由匹配前）、egress（响应写出前）。",
+          "enum": ["ingress", "preRoute", "egress"],
+          "default": "preRoute"
+        },
+        "scope": {
+          "type": "string",
+          "description": "作用范围：owner 只拦本插件路由，prefix 按路径前缀，global 拦截所有请求。",
+          "enum": ["owner", "prefix", "global"],
+          "default": "owner"
+        },
+        "prefix": {
+          "type": "string",
+          "description": "scope=prefix 时的路径前缀。",
+          "pattern": "^/",
+          "examples": ["/api/"]
+        },
+        "order": {
+          "type": "integer",
+          "description": "同一阶段内的执行顺序，小的先执行。",
+          "default": 500
+        },
+        "onError": {
+          "type": "string",
+          "description": "脚本失败时的策略：reject 返回 503；continue 放过请求。缺省 ingress 拒绝、egress 放过。",
+          "enum": ["reject", "continue"]
+        }
+      }
+    },
     "mount": {
       "type": "object",
       "description": "plugin.json 里的一个声明式挂载点。",

@@ -12,6 +12,7 @@ import moe.lolosia.keel.host.console.ConsolePrompt
 import moe.lolosia.keel.host.console.HostConsole
 import moe.lolosia.keel.host.plugin.HostPlugins
 import moe.lolosia.keel.host.plugin.HostPump
+import moe.lolosia.keel.host.script.ScriptHost
 import moe.lolosia.keel.host.sse.HostSse
 
 /**
@@ -78,6 +79,8 @@ internal object HostRuntime {
                 HostConsole.poll()
                 // 调试通道要靠这轮循环推进：接 IDE、收断点表、清掉挂起的命令
                 Debug.poll()
+                // 脚本 outbox / 日志按 100ms 间隔 drain，空闲时只是一次时间判断
+                ScriptHost.drain()
                 HostPump.serve()
             }
             // 先关提示符：之后的停机日志不该再补 `> `，屏幕底部也不该留一个空提示

@@ -5,6 +5,7 @@ import moe.lolosia.keel.api.callback.*
 import moe.lolosia.keel.api.config.*
 import moe.lolosia.keel.api.host.*
 import moe.lolosia.keel.api.res.*
+import moe.lolosia.keel.api.scripts.Scripts
 import moe.lolosia.keel.api.share.*
 import moe.lolosia.keel.api.web.*
 import moe.lolosia.keel.classpath.*
@@ -115,6 +116,14 @@ interface PluginContext {
     val logger: PluginLogger
 
     val scheduler: Scheduler
+
+    /**
+     * 本插件的内嵌脚本：装载 / 调用 / 卸载，以及脚本中间件。
+     *
+     * 需要 Host 安装了 `provides: ["lua"]` 的能力包，并在 `plugin.json.requires` 声明 `lua`。
+     * 脚本资源放在包内 `lua/` 目录；装载 / 列举 / 卸载走 Host，调用直接进共享引擎。
+     */
+    val scripts: Scripts
 
     /**
      * 插件可用的调度器目录（`worker` / `compute` / `io`）。

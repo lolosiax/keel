@@ -17,6 +17,7 @@ import moe.lolosia.keel.host.middleware.MiddlewareRegistry
 import moe.lolosia.keel.host.res.HostSites
 import moe.lolosia.keel.host.route.HostPermissionCatalog
 import moe.lolosia.keel.host.route.HostRoutes
+import moe.lolosia.keel.host.script.ScriptHost
 import moe.lolosia.keel.host.shared.HostShared
 import moe.lolosia.keel.host.storage.HostStorage
 import moe.lolosia.keel.host.ws.HostWebSockets
@@ -138,6 +139,7 @@ internal object HostPlugins {
 
         HostCapabilities.validateDependencies()
         HostCapabilities.activateDatabase(DatabaseSettings.fromConfig(HostConfigs.mainlineConfig()))
+        HostCapabilities.activateScripts()
 
         loaded.forEach { loadedPlugin ->
             logPackage(loadedPlugin)
@@ -202,6 +204,7 @@ internal object HostPlugins {
                 throw e
             }
             HostCapabilities.activateDatabase(DatabaseSettings.fromConfig(HostConfigs.mainlineConfig()))
+            HostCapabilities.activateScripts()
             Log.info("installed capability ${target.substringAfterLast('/')}", tag = "Loader")
             return true
         }
@@ -354,6 +357,8 @@ internal object HostPlugins {
             PluginNames.register(entry.pluginId, entry.logName)
             // 每次启用分配新的资源目录：已加载的 DLL 留在旧目录里，不会被覆盖
             PluginResources.beginLoad(entry.pluginId, entry.loaded)
+            // 默认脚本必须在 onEnable 之前装载：插件启用时就能 ctx.scripts.list 到自己
+            ScriptHost.prepare(entry.pluginId, entry.loaded)
             val runtime = startPlugin(entry.loaded, entry.pluginId)
             entry.runtime = runtime
             started += entry
@@ -375,6 +380,7 @@ internal object HostPlugins {
             // 插件在 onEnable 之前已经上报过服务声明，启动失败时一并撤回
             HostRoutes.remove(entry.pluginId)
             MiddlewareRegistry.removeOwner(entry.pluginId)
+            ScriptHost.unloadOwner(entry.pluginId, manifest.id)
             HostPermissionCatalog.remove(entry.pluginId)
             HostShared.removePlugin(entry.pluginId)
             HostSites.removePlugin(entry.pluginId)
@@ -393,6 +399,7 @@ internal object HostPlugins {
         PluginResources.endLoad(entry.pluginId)
         HostRoutes.remove(entry.pluginId)
         MiddlewareRegistry.removeOwner(entry.pluginId)
+        ScriptHost.unloadOwner(entry.pluginId, entry.loaded.manifest.id)
         HostWebSockets.closeAll(entry.pluginId)
         HostPermissionCatalog.remove(entry.pluginId)
         HostShared.removePlugin(entry.pluginId)

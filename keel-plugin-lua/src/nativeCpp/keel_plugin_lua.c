@@ -747,7 +747,9 @@ static void register_env(lua_State *L, Script *script) {
     set_closure(L, "post", l_msg_post, owner, script);
     lua_setglobal(L, "msg");
 
-    set_closure(L, "__keel_module", l_module_source, owner, NULL);
+    lua_pushlightuserdata(L, owner);
+    lua_pushcclosure(L, l_module_source, 1);
+    lua_setglobal(L, "__keel_module");
 }
 
 static int run_chunk(lua_State *L, const char *source, size_t len, const char *name, char **error) {
@@ -1484,6 +1486,7 @@ static int32_t keel_lua_open(const KeelHostApi *host, const void *config, uint32
 
     inst->api.abi_version = KEEL_SCRIPT_ABI_VERSION;
     inst->api.struct_size = (uint32_t) sizeof(KeelScriptApi);
+    inst->api.instance = inst;
     inst->api.load_script = api_load_script;
     inst->api.load_module = api_load_module;
     inst->api.unload_script = api_unload_script;

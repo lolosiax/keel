@@ -34,6 +34,13 @@ typedef struct KeelScriptApi {
     uint32_t struct_size;
 
     /*
+     * 实现方实例；调用任何函数时作为第一个参数原样传回。
+     *
+     * 插件只拿到函数表指针，没有单独的实例句柄，因此实例指针随函数表一起下发。
+     */
+    void *instance;
+
+    /*
      * 装载 / 替换一个脚本。
      *
      * `name` 在 owner 内唯一；重复装载视为新 generation，旧 handle 的在途调用

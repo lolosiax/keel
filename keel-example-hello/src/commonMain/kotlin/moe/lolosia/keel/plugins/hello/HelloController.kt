@@ -6,6 +6,8 @@ import kotlin.time.TimeSource
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import moe.lolosia.keel.api.config.*
 import moe.lolosia.keel.api.web.*
 
@@ -114,6 +116,29 @@ object HelloController {
             "upload",
             ctx.userId(),
             "name=${part.name} file=${part.fileName} bytes=${part.bytes.size} type=${part.contentType}",
+        )
+    }
+
+    /**
+     * `GET /api/hello/lua`：验证内嵌 Lua 的装载与调用。
+     *
+     * 默认脚本由 Host 在 onEnable 前装载；这里列举并调用 `summarize`。
+     * 同一脚本还注册了 `scope=owner` 的 preRoute 中间件，`/api/hello/plain` 会被它返回 403。
+     */
+    @GET("/lua")
+    suspend fun lua(ctx: Context): Greeting {
+        val scripts = ctx.plugin.scripts.list()
+        val audit = scripts.firstOrNull { it.name == "audit" }
+            ?: throw ApiException(503, "audit 脚本未装载")
+        val result = ctx.plugin.scripts.invoke(
+            audit.handle,
+            "summarize",
+            buildJsonObject { put("text", "keel") },
+        )
+        return Greeting(
+            "lua",
+            ctx.userId(),
+            "scripts=${scripts.joinToString { it.name }} result=$result",
         )
     }
 

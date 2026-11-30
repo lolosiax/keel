@@ -25,4 +25,12 @@ object PluginCapabilities {
     /** 能力包声明的能力标签；没有能力包时为空。 */
     var databaseFeatures: List<String> = emptyList()
         internal set
+
+    /** `KeelScriptApi` 函数表（Lua）；没有安装脚本能力时为 null。 */
+    var scriptLua: COpaquePointer? = null
+        internal set
+
+    /** `KeelScriptApi` 函数表（JS）；P2 恒为 null。 */
+    var scriptJs: COpaquePointer? = null
+        internal set
 }

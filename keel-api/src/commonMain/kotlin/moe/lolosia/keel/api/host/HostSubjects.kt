@@ -145,6 +145,24 @@ object HostSubjects {
     /** 请求：Host 时间序列；载荷是 range（UTF-8），应答是 CBOR 的 [HostSeries]。 */
     const val STATS_SERIES: Long = 0x1028L
 
+    /** 请求：装载脚本；载荷 / 应答见 `ScriptLoadRequest` / `ScriptLoadReply`。 */
+    const val SCRIPT_LOAD: Long = 0x1029L
+
+    /** 通知：登记 `require` 模块；载荷见 `ScriptModuleRequest`。 */
+    const val SCRIPT_LOAD_MODULE: Long = 0x102AL
+
+    /** 请求：列出本插件的脚本；应答见 `ScriptListReply`。 */
+    const val SCRIPT_LIST: Long = 0x102BL
+
+    /** 通知：卸载脚本；载荷见 `ScriptUnloadRequest`。 */
+    const val SCRIPT_UNLOAD: Long = 0x102CL
+
+    /** 通知：注册脚本中间件；载荷见 `ScriptMiddlewareRequest`。 */
+    const val SCRIPT_MIDDLEWARE_REGISTER: Long = 0x102DL
+
+    /** 通知：注销脚本中间件；载荷见 `ScriptMiddlewareRequest`（`spec` 为空）。 */
+    const val SCRIPT_MIDDLEWARE_UNREGISTER: Long = 0x102EL
+
     /**
      * 通知：上报本插件的资源挂载表；载荷见
      * `moe.lolosia.keel.api.res.ResourceRegistration`。

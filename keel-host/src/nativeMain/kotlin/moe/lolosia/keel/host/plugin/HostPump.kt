@@ -22,6 +22,7 @@ import moe.lolosia.keel.api.host.*
 import moe.lolosia.keel.api.log.*
 import moe.lolosia.keel.api.messaging.*
 import moe.lolosia.keel.api.res.ResourceRegistration
+import moe.lolosia.keel.api.scripts.*
 import moe.lolosia.keel.api.service.ServiceWire
 import moe.lolosia.keel.api.share.*
 import moe.lolosia.keel.api.storage.*
@@ -36,6 +37,7 @@ import moe.lolosia.keel.host.console.HostConsole
 import moe.lolosia.keel.host.res.HostSites
 import moe.lolosia.keel.host.route.HostPermissionCatalog
 import moe.lolosia.keel.host.route.HostRoutes
+import moe.lolosia.keel.host.script.ScriptHost
 import moe.lolosia.keel.host.shared.HostCalls
 import moe.lolosia.keel.host.shared.HostShared
 import moe.lolosia.keel.host.shared.HostSharedStreams
@@ -424,6 +426,21 @@ internal object HostPump {
             warnOnce("message-post-offline:${message.target}", "消息目标离线：${message.target}")
         }
         return ByteArray(0)
+    }
+
+    /**
+     * 脚本 outbox → 插件消息。
+     *
+     * 与插件自己的 `Messenger.post` 走同一条路由：目标缺失 / 队列满时丢弃并告警。
+     */
+    internal fun postScriptMessage(source: ULong, target: String, channel: String, payload: ByteArray) {
+        routeMessagePost(
+            source,
+            ServiceWire.encode(
+                Message.serializer(),
+                Message(target = target, channel = channel, payload = payload),
+            ),
+        )
     }
 
     /**
@@ -1185,6 +1202,58 @@ internal object HostPump {
 
             HostSubjects.MESSAGE_POST -> routeMessagePost(source, payload)
 
+            HostSubjects.SCRIPT_LOAD -> {
+                val request = decodePayload(ScriptLoadRequest.serializer(), payload, "脚本装载")
+                ServiceWire.encode(
+                    ScriptLoadReply.serializer(),
+                    ScriptHost.load(source, ownerNameOf(source), request),
+                )
+            }
+
+            HostSubjects.SCRIPT_LOAD_MODULE -> {
+                val request = decodePayload(ScriptModuleRequest.serializer(), payload, "脚本模块登记")
+                ScriptHost.loadModule(ownerNameOf(source), request)
+                ByteArray(0)
+            }
+
+            HostSubjects.SCRIPT_LIST -> ServiceWire.encode(
+                ScriptListReply.serializer(),
+                ScriptHost.list(source, ownerNameOf(source)),
+            )
+
+            HostSubjects.SCRIPT_UNLOAD -> {
+                val request = decodePayload(ScriptUnloadRequest.serializer(), payload, "脚本卸载")
+                ScriptHost.unload(source, ownerNameOf(source), request.handle)
+                ByteArray(0)
+            }
+
+            HostSubjects.SCRIPT_MIDDLEWARE_REGISTER -> {
+                val request = decodePayload(
+                    ScriptMiddlewareRequest.serializer(),
+                    payload,
+                    "脚本中间件注册",
+                )
+                val spec = request.spec
+                    ?: throw IllegalArgumentException("脚本中间件注册缺少 spec")
+                ScriptHost.registerMiddleware(
+                    source,
+                    ownerNameOf(source),
+                    request.handle.toULong(),
+                    spec,
+                )
+                ByteArray(0)
+            }
+
+            HostSubjects.SCRIPT_MIDDLEWARE_UNREGISTER -> {
+                val request = decodePayload(
+                    ScriptMiddlewareRequest.serializer(),
+                    payload,
+                    "脚本中间件注销",
+                )
+                ScriptHost.unregisterMiddleware(source, request.handle)
+                ByteArray(0)
+            }
+
             HostSubjects.PUBLIC_API_DECLARE -> {
                 val request = decodePayload(PublicApiDeclareRequest.serializer(), payload, "共享类型声明")
                 HostShared.declare(source, request.types)
@@ -1238,6 +1307,11 @@ internal object HostPump {
 
             else -> error("Host 没有该 subject 的处理器：$subject")
         }
+
+    /** 脚本相关 subject 需要一个稳定的 owner 名（manifest id）。 */
+    private fun ownerNameOf(pluginId: ULong): String =
+        HostPluginIds.nameOf(pluginId)
+            ?: throw IllegalStateException("插件 $pluginId 尚未登记 manifest id")
 
     /** 解码业务请求载荷；缺失或格式错误时抛带上下文的异常，由错误信封回给插件。 */
     private fun <T> decodePayload(serializer: KSerializer<T>, payload: ByteArray?, what: String): T {
