@@ -17,6 +17,9 @@
 #include <stdint.h>
 #include <stddef.h>
 
+/* 脚本引擎函数表：布局只在 keel_script.h 里定义，由能力包实现。 */
+#include "keel_script.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -308,6 +311,16 @@ typedef struct KeelHostApi {
     /* 多数据源预留；当前恒为 NULL / 0。 */
     void *databases;
     uint32_t database_count;
+
+    /*
+     * 脚本能力（`kind: capability`，`provides: ["lua"]` / `["js"]`）。
+     *
+     * 指向 KeelScriptApi 函数表（布局在 keel_script.h）；未安装对应能力时为 NULL。
+     * 与 database 同理用 void *：两组 cinterop 对同一结构体的类型身份不稳定，
+     * 插件侧由自己的绑定 reinterpret。
+     */
+    void *script_lua;
+    void *script_js;
 } KeelHostApi;
 
 /*

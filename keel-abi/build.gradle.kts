@@ -176,6 +176,7 @@ val objectTasks = compiledTargets.associateWith { target ->
         inputs.files(
             sources.toList() +
                 cppDir.file("keel_abi.h").asFile +
+                cppDir.file("keel_script.h").asFile +
                 cppDir.file("keel_platform.h").asFile +
                 cppDir.file("keel_zstd.h").asFile
         )
@@ -342,6 +343,8 @@ val keelAbiPackage by tasks.registering(Zip::class) {
         from(abiBuildDir.map { it.file("$target/libkeel_abi.a") }) { into("lib/$target") }
     }
     from(cppDir.file("keel_abi.h")) { into("include") }
+    // keel_abi.h 里的 KeelHostApi 引用脚本函数表，消费方 cinterop 需要同一目录下的头文件
+    from(cppDir.file("keel_script.h")) { into("include") }
     // bundle 的 zstd 解压声明；实现（keel-thirdparty 编译的 libzstd.a）已并进静态库
     from(cppDir.file("keel_zstd.h")) { into("include") }
 }

@@ -63,15 +63,18 @@ apply(from = "gradle/mariadb.gradle.kts")
 apply(from = "gradle/bcrypt.gradle.kts")
 // zstd：bundle 解压器（只编 common + decompress），静态并入 keel-abi
 apply(from = "gradle/zstd.gradle.kts")
+// Lua 5.4：插件内嵌脚本引擎，静态并入 keel-plugin-lua 能力包
+apply(from = "gradle/lua.gradle.kts")
 
 val compileAll = tasks.register("compileAll") {
     group = "build"
-    description = "从源码编译全部库（6 个 codec + sqlite + mariadb + bcrypt + zstd，按 manifest 的目标）"
+    description = "从源码编译全部库（6 个 codec + sqlite + mariadb + bcrypt + zstd + lua，按 manifest 的目标）"
     dependsOn("compileCodecs")
     dependsOn("compileSqliteAll")
     dependsOn("compileMariadbAll")
     dependsOn("compileBcryptAll")
     dependsOn("compileZstdAll")
+    dependsOn("compileLuaAll")
 }
 
 // ---------------------------------------------------------------- 拆分到 dist

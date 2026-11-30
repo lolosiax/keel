@@ -45,6 +45,7 @@ val publishableBuilds = listOf(
     "keel-orm",
     "keel-database-mariadb",
     "keel-database-sqlite",
+    "keel-plugin-lua",
     "keel-plugin-image",
     "keel-plugin-console",
     "keel-plugin-basic-biz",

@@ -167,6 +167,9 @@ internal val hostAbi: CPointer<KeelHostApi> = nativeHeap.alloc<KeelHostApi>().al
     api.database_feature_count = 0u
     api.databases = null
     api.database_count = 0u
+    // 脚本能力由 HostCapabilities 在启动时填；没有安装能力包时保持 null
+    api.script_lua = null
+    api.script_js = null
 }.ptr
 
 /** 方言与能力标签的稳定副本：插件运行期间一直有效，撤销时释放。 */
@@ -214,6 +217,17 @@ internal fun setHostDatabase(
     hostAbi.pointed.database_dialect = databaseDialectValue
     hostAbi.pointed.database_features = databaseFeaturesArray
     hostAbi.pointed.database_feature_count = databaseFeaturesValues.size.toUInt()
+}
+
+/**
+ * 把已打开的脚本能力函数表下发 / 撤销。
+ *
+ * `script_lua` / `script_js` 都是 append-only 字段；插件在 `worker_main` 里读取一次。
+ * 能力包关闭前必须先清空这里的指针。
+ */
+internal fun setHostScript(lua: COpaquePointer?, js: COpaquePointer? = null) {
+    hostAbi.pointed.script_lua = lua
+    hostAbi.pointed.script_js = js
 }
 
 /**
