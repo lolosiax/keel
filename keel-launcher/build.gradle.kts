@@ -30,24 +30,27 @@ version = libs.versions.keel.get()
 apply(from = "../gradle/publishing.gradle.kts")
 
 kotlin {
+    // 只有 Windows（mingwX64）在用 launcher 单 exe 功能；Linux launcher 从未实机验证过，
+    // 且它静态并入 keel-host 后带上了 ktor 的静态 libcurl（缺 OpenSSL 符号）无法链接，
+    // 因此 Linux 目标暂时关闭。恢复时打开下面两个目标，并补 OpenSSL 链接与实机测试。
     mingwX64 {
         binaries.executable {
             baseName = "keel"
             entryPoint = "moe.lolosia.keel.launcher.main"
         }
     }
-    linuxArm64 {
-        binaries.executable {
-            baseName = "keel"
-            entryPoint = "moe.lolosia.keel.launcher.main"
-        }
-    }
-    linuxX64 {
-        binaries.executable {
-            baseName = "keel"
-            entryPoint = "moe.lolosia.keel.launcher.main"
-        }
-    }
+    // linuxArm64 {
+    //     binaries.executable {
+    //         baseName = "keel"
+    //         entryPoint = "moe.lolosia.keel.launcher.main"
+    //     }
+    // }
+    // linuxX64 {
+    //     binaries.executable {
+    //         baseName = "keel"
+    //         entryPoint = "moe.lolosia.keel.launcher.main"
+    //     }
+    // }
 
     sourceSets {
         all {
@@ -63,7 +66,8 @@ kotlin {
 // ——— 预编译 launcher 发行包 ———
 // `moe.lolosia.keel.plugin` 的单 exe 产出按 target / buildType 解析这里的包：
 // DEBUG → keel-launcher-dev-<target>，RELEASE → keel-launcher-bin-<target>。
-val launcherTargets = listOf("mingwX64", "linuxArm64", "linuxX64")
+// 暂只发布 Windows：Linux launcher 未实机验证、且链接缺 OpenSSL（见上）。
+val launcherTargets = listOf("mingwX64")
 
 fun registerLauncherPackage(target: String, release: Boolean): TaskProvider<Zip> {
     val suffix = target.replaceFirstChar { it.uppercaseChar() }
