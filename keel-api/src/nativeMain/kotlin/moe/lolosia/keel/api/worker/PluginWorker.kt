@@ -329,7 +329,7 @@ private fun dispatchEventBody(e: KeelEvent) {
 /** 处理其它插件经 Host 转来的消息：通知不回包，请求回 COMPLETE。 */
 private fun handleMessage(event: KeelEvent) {
     val message = try {
-        ServiceWire.decode(Message.serializer(), payloadOf(event))
+        MessageWire.decode(payloadOf(event))
     } catch (t: Throwable) {
         if (event.correlation == 0uL) {
             Log.error("插件消息无法解码", cause = t)

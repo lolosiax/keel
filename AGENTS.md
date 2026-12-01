@@ -332,7 +332,9 @@ gradlew -p keel-thirdparty publishTpSqliteMingwX64PublicationToMavenLocal "-Pkee
     一律走「`flags + 原始字节`」的手写帧（见 `HttpBodyWire` / `HttpStreamWire` / `BinaryFrame`），
     CBOR 只放控制字段。已按此修过：出站请求体与响应块、上行推块、资源分块
     （`ResourcePullReply`）、插件存储（`StorageRequest` / `StorageReply`）、
-    `.keel` 资源读取（`ClasspathReply`）。
+    `.keel` 资源读取（`ClasspathReply`）、入站 / 出站 WebSocket 帧
+    （`WsFrameRequest` / `WsSendRequest` / `HttpWsFrame`）、插件间消息（`Message.payload`）。
+    尚未处理：`@PublicApi` 生成的单个 `ByteArray` 参数 / 返回值仍经 CBOR（当前没有契约用到）。
   - ⚠️ 事件载荷跨边界时会被**整块拷贝**，而 `CPointer.readBytes` 是 Kotlin 逐字节循环：
     读载荷统一用 `keel_payload_copy`（C 的 memcpy），热路径改成 `readBytes` 会在 debug 下慢一个量级。
   - ⚠️ **性能结论只能用 release 构建测**：K/N debug 不做优化，同一条路径可以差 2–10 倍。

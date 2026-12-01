@@ -349,7 +349,7 @@ internal object HostPump {
      */
     private fun routeMessageRequest(event: HostEvent) {
         val message = try {
-            ServiceWire.decode(Message.serializer(), event.payload ?: ByteArray(0))
+            MessageWire.decode(event.payload ?: ByteArray(0))
         } catch (error: Throwable) {
             replyServiceError(
                 event.source,
@@ -371,8 +371,7 @@ internal object HostPump {
             return
         }
 
-        val wire = ServiceWire.encode(
-            Message.serializer(),
+        val wire = MessageWire.encode(
             message.copy(source = HostPluginIds.nameOf(event.source).orEmpty()),
         )
         val correlation = nextCorrelation()
@@ -405,15 +404,14 @@ internal object HostPump {
 
     /** 插件 → 插件的单向通知：目标不在线只告警，不影响调用方。 */
     private fun routeMessagePost(source: ULong, payload: ByteArray?): ByteArray {
-        val message = decodePayload(Message.serializer(), payload, "插件消息")
+        val message = decodeFramePayload(payload, "插件消息") { MessageWire.decode(it) }
         val target = HostPlugins.find(message.target)?.takeIf { it.enabled }
         if (target == null) {
             warnOnce("message-post:${message.target}", "消息目标不可用：${message.target}")
             return ByteArray(0)
         }
 
-        val wire = ServiceWire.encode(
-            Message.serializer(),
+        val wire = MessageWire.encode(
             message.copy(source = HostPluginIds.nameOf(source).orEmpty()),
         )
         if (!pushToPlugin(
@@ -438,8 +436,7 @@ internal object HostPump {
     internal fun postScriptMessage(source: ULong, target: String, channel: String, payload: ByteArray) {
         routeMessagePost(
             source,
-            ServiceWire.encode(
-                Message.serializer(),
+            MessageWire.encode(
                 Message(target = target, channel = channel, payload = payload),
             ),
         )
@@ -1002,8 +999,7 @@ internal object HostPump {
             if (request == null) {
                 replyTo(
                     event.source, event.subject, event.correlation,
-                    ServiceWire.encode(
-                        HttpWsPullReply.serializer(),
+                    HttpWsPullWire.encode(
                         HttpWsPullReply(eof = true, error = true, message = "出站 WebSocket 拉取载荷非法"),
                     ),
                 )
@@ -1129,11 +1125,7 @@ internal object HostPump {
             }
 
             HostSubjects.STORAGE -> {
-                val request = try {
-                    StorageWire.decodeRequest(payload ?: throw IllegalArgumentException("存储请求缺少载荷"))
-                } catch (e: Throwable) {
-                    throw IllegalArgumentException("存储请求载荷无法解码：${e.message}", e)
-                }
+                val request = decodeFramePayload(payload, "存储请求") { StorageWire.decodeRequest(it) }
                 val data = when (request.op) {
                     StorageOp.READ -> HostStorage.read(source, request.path)
                     StorageOp.WRITE -> {
@@ -1156,7 +1148,7 @@ internal object HostPump {
             }
 
             HostSubjects.WS_SEND -> {
-                val request = decodePayload(WsSendRequest.serializer(), payload, "WebSocket 发送")
+                val request = decodeFramePayload(payload, "WebSocket 发送") { WsSendWire.decode(it) }
                 HostWebSockets.send(request)
                 ByteArray(0)
             }
@@ -1194,7 +1186,9 @@ internal object HostPump {
             }
 
             HostSubjects.HTTP_WS_SEND -> {
-                val request = decodePayload(HttpWsSendRequest.serializer(), payload, "出站 WebSocket 发送")
+                val request = decodeFramePayload(payload, "出站 WebSocket 发送") {
+                    HttpWsSendWire.decode(it)
+                }
                 HostOutbound.sendWs(source, request)
                 ByteArray(0)
             }
@@ -1427,6 +1421,16 @@ internal object HostPump {
         val bytes = payload ?: throw IllegalArgumentException("$what 缺少载荷")
         return try {
             ServiceWire.decode(serializer, bytes)
+        } catch (e: Throwable) {
+            throw IllegalArgumentException("$what 载荷无法解码：${e.message}", e)
+        }
+    }
+
+    /** 解码手写帧载荷（CBOR 控制字段 + 原始字节段）；缺失或格式错误时抛带上下文的异常。 */
+    private fun <T> decodeFramePayload(payload: ByteArray?, what: String, decode: (ByteArray) -> T): T {
+        val bytes = payload ?: throw IllegalArgumentException("$what 缺少载荷")
+        return try {
+            decode(bytes)
         } catch (e: Throwable) {
             throw IllegalArgumentException("$what 载荷无法解码：${e.message}", e)
         }

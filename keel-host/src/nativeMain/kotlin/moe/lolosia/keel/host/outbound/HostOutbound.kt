@@ -828,7 +828,7 @@ internal object HostOutbound {
             pluginId = pluginId,
             subject = subject,
             correlation = correlation,
-            payload = ServiceWire.encode(HttpWsPullReply.serializer(), reply),
+            payload = HttpWsPullWire.encode(reply),
         )
     }
 

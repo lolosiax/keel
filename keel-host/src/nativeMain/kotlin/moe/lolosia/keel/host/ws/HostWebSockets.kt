@@ -11,8 +11,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import moe.lolosia.keel.abi.c.KEEL_EVENT_COMMAND
 import moe.lolosia.keel.abi.c.KeelLock
 import moe.lolosia.keel.abi.c.keel_lock_acquire
@@ -22,8 +20,10 @@ import moe.lolosia.keel.api.Log
 import moe.lolosia.keel.api.host.HostSubjects
 import moe.lolosia.keel.api.host.WsCloseRequest
 import moe.lolosia.keel.api.host.WsFrameRequest
+import moe.lolosia.keel.api.host.WsFrameWire
 import moe.lolosia.keel.api.host.WsOpenRequest
 import moe.lolosia.keel.api.host.WsSendRequest
+import moe.lolosia.keel.api.service.ServiceWire
 import moe.lolosia.keel.api.web.HttpRequest
 import moe.lolosia.keel.api.web.UserSnapshot
 import moe.lolosia.keel.api.web.WebSocketFrameType
@@ -91,7 +91,7 @@ internal object HostWebSockets {
         val connection = Connection(wsId, match.pluginId, Channel(OUTGOING_FRAMES))
         withLock { connections[wsId] = connection }
 
-        val open = Json.encodeToString(
+        val open = ServiceWire.encode(
             WsOpenRequest.serializer(),
             WsOpenRequest(
                 wsId = wsId,
@@ -100,7 +100,7 @@ internal object HostWebSockets {
                 request = request,
                 user = user,
             ),
-        ).encodeToByteArray()
+        )
         val pushed = pushToPlugin(
             pluginId = match.pluginId,
             kind = KEEL_EVENT_COMMAND.toInt(),
@@ -275,10 +275,7 @@ internal object HostWebSockets {
     }
 
     private fun pushFrame(connection: Connection, type: WebSocketFrameType, data: ByteArray): Boolean {
-        val payload = Json.encodeToString(
-            WsFrameRequest.serializer(),
-            WsFrameRequest(connection.wsId, type, data),
-        ).encodeToByteArray()
+        val payload = WsFrameWire.encode(WsFrameRequest(connection.wsId, type, data))
         val pushed = pushToPlugin(
             pluginId = connection.pluginId,
             kind = KEEL_EVENT_COMMAND.toInt(),
@@ -294,10 +291,10 @@ internal object HostWebSockets {
     }
 
     private fun notifyClose(connection: Connection, code: Int, reason: String) {
-        val payload = Json.encodeToString(
+        val payload = ServiceWire.encode(
             WsCloseRequest.serializer(),
             WsCloseRequest(connection.wsId, code, reason),
-        ).encodeToByteArray()
+        )
         pushToPlugin(
             pluginId = connection.pluginId,
             kind = KEEL_EVENT_COMMAND.toInt(),

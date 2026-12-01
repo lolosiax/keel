@@ -373,7 +373,7 @@ internal object PluginWebClient : WebClient {
                 ServiceWire.encode(HttpWsPullRequest.serializer(), HttpWsPullRequest(streamId)),
                 PULL_TIMEOUT,
             )
-            return ServiceWire.decode(HttpWsPullReply.serializer(), reply)
+            return HttpWsPullWire.decode(reply)
         }
 
         override fun send(event: String, data: JsonElement?) {
@@ -385,8 +385,7 @@ internal object PluginWebClient : WebClient {
             runCatching {
                 postToHost(
                     HostSubjects.HTTP_WS_SEND.toULong(),
-                    ServiceWire.encode(
-                        HttpWsSendRequest.serializer(),
+                    HttpWsSendWire.encode(
                         HttpWsSendRequest(streamId, HttpWsFrame(text = true, data = text.encodeToByteArray())),
                     ),
                 )

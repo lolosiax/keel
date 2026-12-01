@@ -11,9 +11,10 @@ import moe.lolosia.keel.abi.c.keel_lock_release
 import moe.lolosia.keel.api.Log
 import moe.lolosia.keel.api.host.HostSubjects
 import moe.lolosia.keel.api.host.WsCloseRequest
-import moe.lolosia.keel.api.host.WsFrameRequest
+import moe.lolosia.keel.api.host.WsFrameWire
 import moe.lolosia.keel.api.host.WsOpenRequest
 import moe.lolosia.keel.api.host.WsSendRequest
+import moe.lolosia.keel.api.host.WsSendWire
 import moe.lolosia.keel.api.service.ServiceWire
 import moe.lolosia.keel.api.web.WebSocketContext
 import moe.lolosia.keel.api.web.WebSocketFrame
@@ -98,7 +99,7 @@ internal object PluginWebSockets {
 
     /** Host 转发来的一帧。 */
     fun frame(payload: ByteArray) {
-        val frame = ServiceWire.decode(WsFrameRequest.serializer(), payload)
+        val frame = WsFrameWire.decode(payload)
         val session = withLock { sessions[frame.wsId] } ?: return
         val result = session.incoming.trySend(WebSocketFrame(frame.type, frame.data))
         if (result.isSuccess) return
@@ -121,6 +122,6 @@ internal object PluginWebSockets {
     private fun post(wsId: String, close: Boolean, code: Int, reason: String) {
         val host = PluginWorker.pluginContext?.host ?: return
         val request = WsSendRequest(wsId = wsId, close = close, code = code, reason = reason)
-        host.post(HostSubjects.WS_SEND, ServiceWire.encode(WsSendRequest.serializer(), request))
+        host.post(HostSubjects.WS_SEND, WsSendWire.encode(request))
     }
 }

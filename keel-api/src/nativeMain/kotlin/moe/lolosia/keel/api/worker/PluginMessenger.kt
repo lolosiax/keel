@@ -3,7 +3,6 @@ package moe.lolosia.keel.api.worker
 import kotlin.time.Duration.Companion.milliseconds
 import moe.lolosia.keel.api.host.*
 import moe.lolosia.keel.api.messaging.*
-import moe.lolosia.keel.api.service.ServiceWire
 
 /**
  * 插件侧的消息入口。
@@ -18,14 +17,14 @@ internal object PluginMessenger : Messenger {
     override fun post(message: Message) {
         postToHost(
             HostSubjects.MESSAGE_POST.toULong(),
-            ServiceWire.encode(Message.serializer(), message),
+            MessageWire.encode(message),
         )
     }
 
     override suspend fun request(message: Message, timeoutMs: Long): ByteArray =
         callHost(
             HostSubjects.MESSAGE_REQUEST.toULong(),
-            ServiceWire.encode(Message.serializer(), message),
+            MessageWire.encode(message),
             timeoutMs.coerceAtLeast(1).milliseconds,
         )
 }
