@@ -62,7 +62,7 @@ internal object PluginWebClient : WebClient {
             closeFetch(streamId)
             throw e
         }
-        return Response(head.status, head.headers, head.body, streamId, body)
+        return Response(head.meta.status, head.meta.headers, head.body, streamId, body)
     }
 
     override suspend fun openWebSocket(request: WebSocketRequest): WebSocketConnection {
@@ -110,21 +110,43 @@ internal object PluginWebClient : WebClient {
     }
 
     /** 等第一次带回状态码 / 响应头的结果；`pending` 时继续拉。 */
-    private suspend fun awaitHead(streamId: String): HttpFetchPullReply {
+    private suspend fun awaitHead(streamId: String): FetchPull {
         while (true) {
             val reply = pullFetch(streamId)
-            if (reply.error) throw ApiException(reply.status.takeIf { it > 0 } ?: 502, reply.message)
+            if (reply.error) {
+                throw ApiException(reply.meta.status.takeIf { it > 0 } ?: 502, reply.meta.message)
+            }
             if (reply.head || reply.eof) return reply
         }
     }
 
-    internal suspend fun pullFetch(streamId: String): HttpFetchPullReply {
+    private suspend fun pullFetch(streamId: String): FetchPull {
         val reply = callHostAsync(
             HostSubjects.HTTP_FETCH_PULL.toULong(),
             ServiceWire.encode(HttpFetchPullRequest.serializer(), HttpFetchPullRequest(streamId)),
             PULL_TIMEOUT,
         )
-        return ServiceWire.decode(HttpFetchPullReply.serializer(), reply)
+        val frame = HttpFrame.decode(reply)
+        val meta = if (frame.meta.isEmpty()) {
+            HttpFetchPullMeta()
+        } else {
+            runCatching { ServiceWire.decode(HttpFetchPullMeta.serializer(), frame.meta) }
+                .getOrDefault(HttpFetchPullMeta())
+        }
+        return FetchPull(frame.flags, meta, frame.body)
+    }
+
+    /** 一次拉取结果；响应体是原始字节，控制字段才走 CBOR。 */
+    private class FetchPull(
+        val flags: Int,
+        val meta: HttpFetchPullMeta,
+        val body: ByteArray,
+    ) {
+        val head: Boolean get() = flags and HttpFrame.FLAG_HEAD != 0
+        val eof: Boolean get() = flags and HttpFrame.FLAG_EOF != 0
+        val pending: Boolean get() = flags and HttpFrame.FLAG_PENDING != 0
+        val truncated: Boolean get() = flags and HttpFrame.FLAG_TRUNCATED != 0
+        val error: Boolean get() = flags and HttpFrame.FLAG_ERROR != 0
     }
 
     internal fun closeFetch(streamId: String) {
@@ -188,22 +210,25 @@ internal object PluginWebClient : WebClient {
         }
 
         private suspend fun push(id: String, bytes: ByteArray, eof: Boolean, error: String) {
-            callHostAsync(
-                HostSubjects.HTTP_UPLOAD_PUSH.toULong(),
-                ServiceWire.encode(
-                    HttpUploadPushRequest.serializer(),
-                    HttpUploadPushRequest(uploadId = id, bytes = bytes, eof = eof, error = error),
-                ),
-                UPLOAD_TIMEOUT,
+            val meta = ServiceWire.encode(
+                HttpUploadPushMeta.serializer(),
+                HttpUploadPushMeta(uploadId = id, error = error),
             )
+            // 内容走原始字节段：进 CBOR 的话 K/N 上只有 ~1 MB/s
+            val payload = HttpFrame.encode(if (eof) HttpFrame.FLAG_EOF else 0, meta, bytes)
+            callHostAsync(HostSubjects.HTTP_UPLOAD_PUSH.toULong(), payload, UPLOAD_TIMEOUT)
         }
     }
 
     private fun prepareBody(body: HttpBody): Prepared = when (body) {
         HttpBody.Empty -> Prepared(emptyList(), null)
 
-        is HttpBody.Bytes ->
-            Prepared(listOf(HttpBodySegment(bytes = body.bytes)), null)
+        is HttpBody.Bytes -> {
+            // 一次性内存体也走流式段：避免大块字节进 CBOR
+            val upload = Upload(nextUploadId(), flow { emit(body.bytes) })
+            Prepared(listOf(HttpBodySegment(uploadId = upload.id, size = body.bytes.size.toLong())), null)
+                .also { it.uploads += upload }
+        }
 
         is HttpBody.Chunks -> {
             val upload = Upload(nextUploadId(), body.chunks)
@@ -289,7 +314,7 @@ internal object PluginWebClient : WebClient {
                 while (true) {
                     val reply = PluginWebClient.pullFetch(streamId)
                     if (reply.error) {
-                        throw ApiException(reply.status.takeIf { it > 0 } ?: 502, reply.message)
+                        throw ApiException(reply.meta.status.takeIf { it > 0 } ?: 502, reply.meta.message)
                     }
                     if (reply.truncated) truncatedFlag = true
                     if (reply.body.isNotEmpty()) emit(reply.body)

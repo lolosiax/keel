@@ -94,24 +94,25 @@ internal object HostOutbound {
      * 插件因此永远最多比连接超前一块。
      */
     fun pushUpload(pluginId: ULong, subject: ULong, correlation: ULong, payload: ByteArray?) {
-        val request = runCatching {
-            ServiceWire.decode(HttpUploadPushRequest.serializer(), payload ?: ByteArray(0))
+        val frame = HttpFrame.decode(payload ?: ByteArray(0))
+        val meta = runCatching {
+            ServiceWire.decode(HttpUploadPushMeta.serializer(), frame.meta)
         }.getOrNull()
-        if (request == null) {
+        if (meta == null) {
             replyError(pluginId, subject, correlation, "上行内容无法解码")
             return
         }
-        val upload = withLock { uploads[uploadKey(pluginId, request.uploadId)] }
+        val upload = withLock { uploads[uploadKey(pluginId, meta.uploadId)] }
         if (upload == null) {
-            replyError(pluginId, subject, correlation, "上行会话不存在：${request.uploadId}")
+            replyError(pluginId, subject, correlation, "上行会话不存在：${meta.uploadId}")
             return
         }
         upload.offer(
             PendingChunk(
                 correlation = correlation,
-                bytes = request.bytes,
-                eof = request.eof,
-                error = request.error,
+                bytes = frame.body,
+                eof = frame.eof,
+                error = meta.error,
             ),
         )
     }
@@ -121,19 +122,29 @@ internal object HostOutbound {
         if (session == null || session.pluginId != pluginId) {
             replyFetch(
                 pluginId, subject, correlation,
-                HttpFetchPullReply(status = 404, error = true, eof = true, message = "出站会话不存在：$streamId"),
+                pullFrame(status = 404, error = true, eof = true, message = "出站会话不存在：$streamId"),
             )
             return
         }
         scope.launch {
             val result = withTimeoutOrNull(PULL_WAIT_MS) { session.channel.receiveCatching() }
             val reply = when {
-                result == null -> HttpFetchPullReply(pending = true)
-                result.isClosed -> HttpFetchPullReply(eof = true)
-                else -> result.getOrNull() ?: HttpFetchPullReply(eof = true)
+                result == null -> pullFrame(pending = true)
+                result.isClosed -> pullFrame(eof = true)
+                else -> result.getOrNull() ?: pullFrame(eof = true)
             }
             replyFetch(pluginId, subject, correlation, reply)
         }
+    }
+
+    /** 拉取请求本身非法：回一条错误帧。 */
+    fun failFetch(pluginId: ULong, subject: ULong, correlation: ULong, message: String) {
+        replyFetch(
+            pluginId,
+            subject,
+            correlation,
+            pullFrame(error = true, eof = true, status = 400, message = message),
+        )
     }
 
     /** 取消并释放一个出站请求。 */
@@ -264,7 +275,7 @@ internal object HostOutbound {
                     status = decision.status
                     session.failUploads("出站请求被中间件拒绝")
                     session.offer(
-                        HttpFetchPullReply(
+                        pullFrame(
                             status = status,
                             error = true,
                             eof = true,
@@ -278,16 +289,16 @@ internal object HostOutbound {
                     status = decision.status
                     session.failUploads("出站请求被中间件短路")
                     session.offer(
-                        HttpFetchPullReply(
+                        pullFrame(
                             head = true,
                             status = status,
                             headers = decision.headers,
                         ),
                     )
                     if (decision.body.isNotEmpty()) {
-                        session.offer(HttpFetchPullReply(body = decision.body))
+                        session.offer(pullFrame(body = decision.body))
                     }
-                    session.offer(HttpFetchPullReply(eof = true))
+                    session.offer(pullFrame(eof = true))
                     return
                 }
 
@@ -301,14 +312,14 @@ internal object HostOutbound {
         } catch (e: TimeoutCancellationException) {
             error = true
             status = 504
-            session.offer(HttpFetchPullReply(status = 504, error = true, eof = true, message = "出站请求超时"))
+            session.offer(pullFrame(status = 504, error = true, eof = true, message = "出站请求超时"))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             error = true
             status = 502
             session.offer(
-                HttpFetchPullReply(
+                pullFrame(
                     status = 502,
                     error = true,
                     eof = true,
@@ -368,7 +379,7 @@ internal object HostOutbound {
             status = response.status.value
             val responseHeaders = response.headers.entries()
                 .associate { it.key to it.value.joinToString(",") }
-            session.offer(HttpFetchPullReply(head = true, status = status, headers = responseHeaders))
+            session.offer(pullFrame(head = true, status = status, headers = responseHeaders))
 
             val channel = response.bodyAsChannel()
             val buffer = ByteArray(READ_BUFFER)
@@ -381,18 +392,18 @@ internal object HostOutbound {
                         val allowed = (maxBytes - total).toInt().coerceAtLeast(0)
                         if (allowed > 0) {
                             total += allowed
-                            session.offer(HttpFetchPullReply(body = buffer.copyOf(allowed)))
+                            session.offer(pullFrame(body = buffer.copyOf(allowed)))
                         }
                         truncated = true
                         break
                     }
                     total += read
-                    session.offer(HttpFetchPullReply(body = buffer.copyOf(read)))
+                    session.offer(pullFrame(body = buffer.copyOf(read)))
                 }
             } finally {
                 if (truncated) runCatching { channel.cancel(CancellationException("响应体超过 maxBytes")) }
             }
-            session.offer(HttpFetchPullReply(eof = true, truncated = truncated))
+            session.offer(pullFrame(eof = true, truncated = truncated))
         }
 
         if (timeout == null) perform() else withTimeout(timeout) { perform() }
@@ -544,7 +555,7 @@ internal object HostOutbound {
         val id: String,
         val request: HttpFetchRequest,
     ) {
-        val channel = Channel<HttpFetchPullReply>(1)
+        val channel = Channel<PullFrame>(1)
 
         /** 本次请求里的流式段；uploadId → 通道。 */
         val uploads: Map<String, UploadChannel> = request.bodySegments
@@ -575,7 +586,7 @@ internal object HostOutbound {
             return total
         }
 
-        suspend fun offer(reply: HttpFetchPullReply) {
+        suspend fun offer(reply: PullFrame) {
             try {
                 channel.send(reply)
             } catch (e: CancellationException) {
@@ -764,15 +775,51 @@ internal object HostOutbound {
         return out
     }
 
-    private fun replyFetch(pluginId: ULong, subject: ULong, correlation: ULong, reply: HttpFetchPullReply) {
+    private fun replyFetch(pluginId: ULong, subject: ULong, correlation: ULong, frame: PullFrame) {
         if (correlation == 0uL) return
         HostPump.replyTo(
             pluginId = pluginId,
             subject = subject,
             correlation = correlation,
-            payload = ServiceWire.encode(HttpFetchPullReply.serializer(), reply),
+            payload = HttpFrame.encode(frame.flags, frame.meta, frame.body),
         )
     }
+
+    /** 组装一次拉取结果；字节段走原始字节，控制字段才进 CBOR。 */
+    private fun pullFrame(
+        body: ByteArray = ByteArray(0),
+        head: Boolean = false,
+        eof: Boolean = false,
+        pending: Boolean = false,
+        truncated: Boolean = false,
+        error: Boolean = false,
+        status: Int = 0,
+        headers: Map<String, String> = emptyMap(),
+        message: String = "",
+    ): PullFrame {
+        var flags = 0
+        if (head) flags = flags or HttpFrame.FLAG_HEAD
+        if (eof) flags = flags or HttpFrame.FLAG_EOF
+        if (pending) flags = flags or HttpFrame.FLAG_PENDING
+        if (truncated) flags = flags or HttpFrame.FLAG_TRUNCATED
+        if (error) flags = flags or HttpFrame.FLAG_ERROR
+        val meta = if (head || error) {
+            ServiceWire.encode(
+                HttpFetchPullMeta.serializer(),
+                HttpFetchPullMeta(status = status, headers = headers, message = message),
+            )
+        } else {
+            ByteArray(0)
+        }
+        return PullFrame(flags, meta, body)
+    }
+
+    /** 一次拉取结果；[meta] 只在 `head` / `error` 帧里非空。 */
+    private class PullFrame(
+        val flags: Int,
+        val meta: ByteArray = ByteArray(0),
+        val body: ByteArray = ByteArray(0),
+    )
 
     private fun replyWs(pluginId: ULong, subject: ULong, correlation: ULong, reply: HttpWsPullReply) {
         if (correlation == 0uL) return

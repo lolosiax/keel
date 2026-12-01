@@ -271,37 +271,59 @@ ctx.http.post<Reply>(baseUrl = "", url = target, body = body)
   块立刻回错误，插件不会白等到自己的超时；生产者的异常也会经 `error` 字段传成调用方的失败。
 - 请求体仍然受出站 `timeoutMillis` 约束；大文件要显式放大它。
 
-### 5.7 实测（2026-12-01，mingwX64 debug，self-loopback）
+### 5.7 实测与根因（2026-12-01，mingwX64 debug）
+
+**真凶：CBOR 编大 ByteArray。** kotlinx-serialization 的 CBOR 把 `ByteArray` 编成
+「整数数组」而不是 byte string，K/N 上约 1 MB/s。仓库外探针实测（4 MiB 单字段）：
+
+```text
+copy 4MiB                -> 0ms
+cbor encode/decode 4MiB  -> 4182ms / 3278ms   size=8388618   # 编码后 ~2 倍
+winhttp bytes            -> 58ms    (70 MB/s)
+winhttp stream 1MiB      -> 49ms    (83 MB/s)
+cio     stream 1MiB      ->  8ms    (500 MB/s)
+```
+
+这与全部现象吻合：吞吐只随总字节数变化、与分块粒度无关；裸 Ktor 快；curl 快；
+控制面小载荷快。所以**出站引擎无罪**，问题在我们把块内容放进了 CBOR——
+入站请求体当年就为此手写了 `HttpBodyWire`，这次复用 CBOR 是重复踩坑。
+
+修复：新增 [HttpFrame](../keel-api/src/commonMain/kotlin/moe/lolosia/keel/api/http/HttpFrame.kt)
+（`flags + 头长度 + CBOR 控制字段 + 原始字节`），拉取结果、上行推块都改走原始字节段；
+`HttpBody.Bytes` 也走单块流式段，不再进 CBOR。
+
+修复后（8 MiB，同机 localhost，debug 构建）：
+
+| 用例 | 修复前 | 修复后 |
+| --- | --- | --- |
+| `HttpBody.Chunks` → 裸 Ktor | ~17s | **1.97s**（≈4.3 MB/s） |
+| `HttpBody.Bytes` → 裸 Ktor | ~20s | 3.99s（≈2.1 MB/s） |
+| `HttpBody.Form`（multipart）→ 裸 Ktor | ~18s | 1.90s（≈4.4 MB/s） |
+| `HttpBody.Form`（multipart）→ Keel 入站 | ~18s | **3.70s**，对端 `bytes=8388608` 一致 |
+
+其余对照与基线：
 
 | 用例 | 结果 |
 | --- | --- |
-| `POST /api/hello/upload-out?mb=1` → 本机 `/api/hello/upload` | 200，对端 `bytes=1048576`（2.5–3.1s） |
-| `mb=4` | 200，对端 `bytes=4194304`（8.6–10.3s） |
-| `mb=8` | 14s 内未完成（命中出站默认 14s 超时）；对端已收满 8388876 字节 |
-| 64 KiB 分块 vs 1 MiB 分块 | 吞吐基本一致 ⇒ 瓶颈不是「每块一次往返」 |
-| 4 MiB `HttpBody.Bytes`（一次性内存体）→ `/api/hello/raw` | 11.4s（最慢） |
-| 4 MiB `HttpBody.Chunks`（流式、chunked）→ `/api/hello/raw` | 9.1s |
-| 4 MiB `HttpBody.Form`（multipart 流式）→ `/api/hello/upload` | 8.8s |
-| 基线：`/stats`（1 次插件→Host 往返） | 18–22ms（含 curl 进程启动） |
-| 基线：`/fetch`（1 次出站 GET） | 21–25ms |
-| curl 直接对 `/api/hello/upload` 发 8 MiB multipart | 1.9s（≈4.4 MB/s），入站路径本身不慢 |
+| `mb=1` → Keel 入站 `/api/hello/upload` | 200，`bytes=1048576` |
+| `/stats`（1 次插件→Host 往返） | 18–22ms（含 curl 进程启动） |
+| `/fetch`（1 次出站 GET） | 21–25ms |
+| curl 直接对 `/api/hello/upload` 发 8 MiB multipart | 1.9s（≈4.4 MB/s） |
 
-结论：**功能确定可用**（流式、内存有界、写后回执背压、字节数一致、错误映射正确）。
-吞吐待优化，且已定位到出站**客户端**这一层：
+结论：**本能力的既阻塞问题已解决**（不再有 400 KB/s 级别的荒谬值），内存行为、背压、
+字节数一致、错误映射都正确。
 
-- 三种请求体形态（内存体 / 流式 / multipart）吞吐一致，内存体反而最慢
-  ⇒ 与我们的分段、分块粒度、multipart 分帧无关；
-- 插件↔Host 往返是毫秒级 ⇒ 与事件泵协议无关；
-- 同一路由用 curl 从外部打是 4.4 MB/s ⇒ 与 Host 的 Ktor **服务端**及落盘无关；
-- 剩下的就是 Host 的出站客户端（Ktor client + WinHTTP 引擎）写体路径，实测约 0.4 MB/s。
+仍未收口（按价值排序）：
 
-下一步（按顺序）：
-
-1. 用一段不经过 Keel 协议的最小 K/N 程序，直连同一个 Ktor WinHTTP client 发 4 MiB，
-   确认是引擎本身还是我们的包装；
-2. 在 Linux（libcurl 引擎）上复测同一用例——生产目标就是 Linux，这个结果才是选型依据；
-3. 若 Linux 同样不达标，退路是「先落到临时文件，再用字节体 / 标准上传接口发送」，
-   或换引擎（如 curl 全平台）。
+1. 2–4 MB/s 仍低于同机上限（裸 Ktor 70–500 MB/s）。剩下的字节级开销来自
+   「K/N debug 构建 + 载荷在一次往返里被完整拷贝 4–6 次（事件帧 ↔ Kotlin 数组）」，
+   需要一次 profiling 才能定位到具体那一段；同时应顺带用 release 构建复测
+   （`keelRun` 固定用 debug）。
+2. 引擎选型本身没问题，不必引入 thirdparty。若要减少系统依赖或提速，
+   `ktor-client-cio` 是现成替代（纯 Kotlin，探针里流式 8ms/4MiB，比 WinHTTP 快 6 倍），
+   但它依赖 `ktor-network` 系 klib（阿里云镜像没有，需中央仓）。
+3. WS 帧仍走 CBOR：当前高层 API 只发 JSON 事件，帧天然小；若以后要跑大二进制帧，
+   同样改用 `HttpFrame`。
 
 ### 5.8 后续：Lua 主动发起出站（先记文档）
 

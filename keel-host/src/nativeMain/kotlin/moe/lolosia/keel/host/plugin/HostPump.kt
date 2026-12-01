@@ -984,12 +984,11 @@ internal object HostPump {
                 decodePayload(HttpFetchPullRequest.serializer(), event.payload, "出站拉取")
             }.getOrNull()
             if (request == null) {
-                replyTo(
-                    event.source, event.subject, event.correlation,
-                    ServiceWire.encode(
-                        HttpFetchPullReply.serializer(),
-                        HttpFetchPullReply(status = 400, error = true, eof = true, message = "出站拉取载荷非法"),
-                    ),
+                HostOutbound.failFetch(
+                    event.source,
+                    event.subject,
+                    event.correlation,
+                    "出站拉取载荷非法",
                 )
             } else {
                 HostOutbound.pullFetch(event.source, event.subject, event.correlation, request.streamId)
