@@ -279,14 +279,29 @@ ctx.http.post<Reply>(baseUrl = "", url = target, body = body)
 | `mb=4` | 200，对端 `bytes=4194304`（8.6–10.3s） |
 | `mb=8` | 14s 内未完成（命中出站默认 14s 超时）；对端已收满 8388876 字节 |
 | 64 KiB 分块 vs 1 MiB 分块 | 吞吐基本一致 ⇒ 瓶颈不是「每块一次往返」 |
+| 4 MiB `HttpBody.Bytes`（一次性内存体）→ `/api/hello/raw` | 11.4s（最慢） |
+| 4 MiB `HttpBody.Chunks`（流式、chunked）→ `/api/hello/raw` | 9.1s |
+| 4 MiB `HttpBody.Form`（multipart 流式）→ `/api/hello/upload` | 8.8s |
 | 基线：`/stats`（1 次插件→Host 往返） | 18–22ms（含 curl 进程启动） |
 | 基线：`/fetch`（1 次出站 GET） | 21–25ms |
 | curl 直接对 `/api/hello/upload` 发 8 MiB multipart | 1.9s（≈4.4 MB/s），入站路径本身不慢 |
 
 结论：**功能确定可用**（流式、内存有界、写后回执背压、字节数一致、错误映射正确）。
-吞吐待优化：表现为字节级开销（≈0.4–0.6 MB/s）且与分块粒度无关，指向出站客户端引擎写
-请求体的路径（Windows 侧 WinHTTP）；Linux 目标用的是 libcurl，需要在真机复测后再决定
-是否改用「临时文件 + Content-Length」或调引擎参数。**这是本能力唯一未收口的问题。**
+吞吐待优化，且已定位到出站**客户端**这一层：
+
+- 三种请求体形态（内存体 / 流式 / multipart）吞吐一致，内存体反而最慢
+  ⇒ 与我们的分段、分块粒度、multipart 分帧无关；
+- 插件↔Host 往返是毫秒级 ⇒ 与事件泵协议无关；
+- 同一路由用 curl 从外部打是 4.4 MB/s ⇒ 与 Host 的 Ktor **服务端**及落盘无关；
+- 剩下的就是 Host 的出站客户端（Ktor client + WinHTTP 引擎）写体路径，实测约 0.4 MB/s。
+
+下一步（按顺序）：
+
+1. 用一段不经过 Keel 协议的最小 K/N 程序，直连同一个 Ktor WinHTTP client 发 4 MiB，
+   确认是引擎本身还是我们的包装；
+2. 在 Linux（libcurl 引擎）上复测同一用例——生产目标就是 Linux，这个结果才是选型依据；
+3. 若 Linux 同样不达标，退路是「先落到临时文件，再用字节体 / 标准上传接口发送」，
+   或换引擎（如 curl 全平台）。
 
 ### 5.8 后续：Lua 主动发起出站（先记文档）
 

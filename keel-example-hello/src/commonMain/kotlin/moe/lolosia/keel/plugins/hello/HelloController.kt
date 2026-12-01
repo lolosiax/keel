@@ -102,26 +102,59 @@ object HelloController {
     }
 
     /**
-     * `GET /api/hello/upload-out?url=&mb=8`：文件上行冒烟。
+     * `GET /api/hello/upload-out?url=&mb=8&raw=&stream=`：出站请求体对照冒烟。
      *
-     * 当场合成 [mb] MiB 数据，按 1 MiB 分块以 `multipart/form-data` 上行到
-     * `url`（默认本机 `POST /api/hello/upload`）；插件侧不产生整块大数组，
-     * Host 写完一块才放行下一块。返回里带对端统计出的字节数，用来核对没有被截断。
+     * 三种请求体形态，目标默认对应能报字节数的入站路由：
+     * - 默认 `HttpBody.Form` → `POST /api/hello/upload`（multipart，文件流式）；
+     * - `raw=1` → `HttpBody.Bytes` → `POST /api/hello/raw`（一次性内存体，只用于对照）；
+     * - `stream=1` → `HttpBody.Chunks` → `POST /api/hello/raw`（单段流式，非 multipart）。
      *
-     * [mb] 上限 16：入站的 `POST /api/hello/upload` 自己限制单次 multipart 不超过 16 MiB。
+     * 三者数据量相同，用来区分「流式写体」与「一次性写体」的差异。
      */
     @GET("/upload-out")
     suspend fun uploadOut(
         ctx: Context,
         @Query("url") url: String?,
         @Query("mb") mb: Int?,
+        @Query("raw") raw: Boolean?,
+        @Query("stream") stream: Boolean?,
     ): Greeting {
         val megabytes = (mb ?: 8).coerceIn(1, 16)
         val total = megabytes * 1024 * 1024
         val port = runCatching { ctx.plugin.server.config.read<Int>("server.port") }.getOrDefault(7191)
-        val target = url?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
-            ?: "http://127.0.0.1:$port/api/hello/upload"
+        val explicit = url?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
         val block = ByteArray(1024 * 1024) { 'k'.code.toByte() }
+
+        if (raw == true || stream == true) {
+            val target = explicit ?: "http://127.0.0.1:$port/api/hello/raw"
+            val body = if (raw == true) {
+                HttpBody.Bytes(ByteArray(total) { 'k'.code.toByte() })
+            } else {
+                HttpBody.Chunks(
+                    flow {
+                        var sent = 0
+                        while (sent < total) {
+                            emit(block)
+                            sent += block.size
+                        }
+                    },
+                )
+            }
+            val (status, bytes) = ctx.plugin.http.requestBytes(
+                method = "POST",
+                baseUrl = "",
+                url = target,
+                body = body,
+                noLog = true,
+            )
+            return Greeting(
+                if (raw == true) "upload-out-raw" else "upload-out-stream",
+                ctx.userId(),
+                "target=$target status=$status reply=${bytes.decodeToString().take(200)}",
+            )
+        }
+
+        val target = explicit ?: "http://127.0.0.1:$port/api/hello/upload"
         val reply = ctx.plugin.http.post<Greeting>(
             baseUrl = "",
             url = target,
