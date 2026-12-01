@@ -7,6 +7,7 @@ import moe.lolosia.keel.api.*
 import moe.lolosia.keel.api.callback.*
 import moe.lolosia.keel.api.config.*
 import moe.lolosia.keel.api.host.*
+import moe.lolosia.keel.api.http.WebClient
 import moe.lolosia.keel.api.res.*
 import moe.lolosia.keel.api.scripts.Scripts
 import moe.lolosia.keel.api.service.*
@@ -31,6 +32,7 @@ internal class PluginContextImpl(
         PluginServer(PluginConfig(host, ConfigScope.MAIN), PluginStorageImpl(host))
     }
     override val host: HostLink get() = HostLinkImpl
+    override val http: WebClient get() = PluginWebClient
     override val callbacks: CallbackRegistry get() = error("回调尚未实现")
     override val publicApi: PublicApiDirectory get() = PublicApiObjects
     override val config: Config by lazy {

@@ -198,8 +198,8 @@
       "properties": {
         "phase": {
           "type": "string",
-          "description": "中间件阶段：ingress（鉴权之后）、preRoute（路由匹配前）、egress（响应写出前）。",
-          "enum": ["ingress", "preRoute", "egress"],
+          "description": "中间件阶段：ingress（鉴权之后）、preRoute（路由匹配前）、egress（响应写出前）、outbound（出站请求发出前）。",
+          "enum": ["ingress", "preRoute", "egress", "outbound"],
           "default": "preRoute"
         },
         "scope": {

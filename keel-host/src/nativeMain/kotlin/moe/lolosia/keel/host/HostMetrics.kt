@@ -9,6 +9,7 @@ import moe.lolosia.keel.api.host.HostSeries
 import moe.lolosia.keel.api.host.HostStatsSnapshot
 import moe.lolosia.keel.api.host.IpCount
 import moe.lolosia.keel.api.host.LatencyStats
+import moe.lolosia.keel.api.host.OutboundTotals
 import moe.lolosia.keel.api.host.RequestTotals
 import moe.lolosia.keel.api.host.RouteStats
 import moe.lolosia.keel.host.capability.DbPoolStats
@@ -76,6 +77,17 @@ internal object HostMetrics {
     private var latencyTotalMicros = 0L
     private var latencyMaxMicros = 0L
 
+    private var outboundTotal = 0L
+    private var outboundInFlight = 0
+    private var outbound2xx = 0L
+    private var outbound3xx = 0L
+    private var outbound4xx = 0L
+    private var outbound5xx = 0L
+    private var outboundErrors = 0L
+    private var outboundBlocked = 0L
+    private var outboundLatencyTotalMicros = 0L
+    private var outboundLatencyMaxMicros = 0L
+
     private class RouteAgg(
         val pluginId: String,
         val routeId: String,
@@ -91,6 +103,7 @@ internal object HostMetrics {
     private val routeStats = LinkedHashMap<String, RouteAgg>()
     private val ipCounts = LinkedHashMap<String, Long>()
     private val hostCounts = LinkedHashMap<String, Long>()
+    private val outboundHostCounts = LinkedHashMap<String, Long>()
 
     private val series2s = Series(stepMillis = 2_000L, capacity = 1_800)
     private val series60s = Series(stepMillis = 60_000L, capacity = 1_440)
@@ -149,6 +162,38 @@ internal object HostMetrics {
             series2s.add(status, elapsedMicros)
             series60s.add(status, elapsedMicros)
             rollSeries(currentTimeMillis())
+        }
+    }
+
+    /** 登记一次出站请求；与 [finishOutbound] 成对调用。 */
+    suspend fun beginOutbound() {
+        lock.withLock {
+            outboundTotal++
+            outboundInFlight++
+        }
+    }
+
+    /** 记录一次出站请求的结果；[host] 用于 Top Host 聚合。 */
+    suspend fun finishOutbound(
+        host: String,
+        status: Int,
+        elapsedMicros: Long,
+        blocked: Boolean,
+        error: Boolean,
+    ) {
+        lock.withLock {
+            if (outboundInFlight > 0) outboundInFlight--
+            when (status / 100) {
+                2 -> outbound2xx++
+                3 -> outbound3xx++
+                4 -> outbound4xx++
+                5 -> outbound5xx++
+            }
+            if (blocked) outboundBlocked++
+            if (error) outboundErrors++
+            outboundLatencyTotalMicros += elapsedMicros
+            if (elapsedMicros > outboundLatencyMaxMicros) outboundLatencyMaxMicros = elapsedMicros
+            bump(outboundHostCounts, host, HOST_LIMIT)
         }
     }
 
@@ -224,6 +269,22 @@ internal object HostMetrics {
                     waitTimeouts = it.waitTimeouts,
                 )
             },
+            outbound = OutboundTotals(
+                total = outboundTotal,
+                inFlight = outboundInFlight,
+                status2xx = outbound2xx,
+                status3xx = outbound3xx,
+                status4xx = outbound4xx,
+                status5xx = outbound5xx,
+                errors = outboundErrors,
+                blocked = outboundBlocked,
+                avgMicros = if (outboundTotal > 0) outboundLatencyTotalMicros / outboundTotal else 0,
+                maxMicros = outboundLatencyMaxMicros,
+            ),
+            outboundHosts = outboundHostCounts.entries
+                .sortedByDescending { it.value }
+                .take(TOP_LIMIT)
+                .map { HostCount(it.key, it.value) },
         )
     }
 

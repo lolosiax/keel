@@ -19,6 +19,7 @@ import moe.lolosia.keel.api.config.*
 import moe.lolosia.keel.api.error.KeelErrorEntry
 import moe.lolosia.keel.api.error.KeelErrorPayload
 import moe.lolosia.keel.api.host.*
+import moe.lolosia.keel.api.http.*
 import moe.lolosia.keel.api.log.*
 import moe.lolosia.keel.api.messaging.*
 import moe.lolosia.keel.api.res.ResourceRegistration
@@ -34,6 +35,7 @@ import moe.lolosia.keel.host.LogHub
 import moe.lolosia.keel.host.auth.HostAuth
 import moe.lolosia.keel.host.config.HostConfigs
 import moe.lolosia.keel.host.console.HostConsole
+import moe.lolosia.keel.host.outbound.HostOutbound
 import moe.lolosia.keel.host.res.HostSites
 import moe.lolosia.keel.host.route.HostPermissionCatalog
 import moe.lolosia.keel.host.route.HostRoutes
@@ -930,6 +932,7 @@ internal object HostPump {
             }
         }
         forwards.entries.removeAll { it.value.callerId == pluginId || it.value.providerId == pluginId }
+        HostOutbound.cancelPlugin(pluginId)
     }
 
     /**
@@ -969,6 +972,45 @@ internal object HostPump {
             event.subject == HostSubjects.CALL_RST.toULong()
         ) {
             routeCallSignal(event)
+            return
+        }
+        // 出站拉取是长轮询：回包由 HostOutbound 的协程发出，不能在泵线程上等
+        if (event.subject == HostSubjects.HTTP_UPLOAD_PUSH.toULong()) {
+            HostOutbound.pushUpload(event.source, event.subject, event.correlation, event.payload)
+            return
+        }
+        if (event.subject == HostSubjects.HTTP_FETCH_PULL.toULong()) {
+            val request = runCatching {
+                decodePayload(HttpFetchPullRequest.serializer(), event.payload, "出站拉取")
+            }.getOrNull()
+            if (request == null) {
+                replyTo(
+                    event.source, event.subject, event.correlation,
+                    ServiceWire.encode(
+                        HttpFetchPullReply.serializer(),
+                        HttpFetchPullReply(status = 400, error = true, eof = true, message = "出站拉取载荷非法"),
+                    ),
+                )
+            } else {
+                HostOutbound.pullFetch(event.source, event.subject, event.correlation, request.streamId)
+            }
+            return
+        }
+        if (event.subject == HostSubjects.HTTP_WS_PULL.toULong()) {
+            val request = runCatching {
+                decodePayload(HttpWsPullRequest.serializer(), event.payload, "出站 WebSocket 拉取")
+            }.getOrNull()
+            if (request == null) {
+                replyTo(
+                    event.source, event.subject, event.correlation,
+                    ServiceWire.encode(
+                        HttpWsPullReply.serializer(),
+                        HttpWsPullReply(eof = true, error = true, message = "出站 WebSocket 拉取载荷非法"),
+                    ),
+                )
+            } else {
+                HostOutbound.pullWs(event.source, event.subject, event.correlation, request.streamId)
+            }
             return
         }
 
@@ -1014,7 +1056,7 @@ internal object HostPump {
      * 回包不能静默丢：队列满时等 [REPLY_PUSH_TIMEOUT_MS]，仍失败就告警，
      * 调用方会看到超时而不是「已成功」。
      */
-    private fun sendReply(
+    internal fun sendReply(
         pluginId: ULong,
         subject: ULong,
         correlation: ULong,
@@ -1034,6 +1076,37 @@ internal object HostPump {
             warnOnce(
                 "reply->$pluginId",
                 "回包未能投递（subject=$subject，${pluginInboxStats(pluginId)}）",
+            )
+        }
+    }
+
+    /**
+     * 由异步协程回一条 COMPLETE。
+     *
+     * 与 [sendReply] 相同，但显式暴露给长轮询 / 出站网络等非泵线程使用；
+     * 队列推送本身是线程安全的。
+     */
+    internal fun replyTo(
+        pluginId: ULong,
+        subject: ULong,
+        correlation: ULong,
+        payload: ByteArray?,
+        status: Int = KEEL_OK.toInt(),
+    ) {
+        // 调用方可能在任意协程线程：只做线程安全的 push，不碰泵线程的 warnOnce 表
+        val pushed = pushToPlugin(
+            pluginId = pluginId,
+            kind = KEEL_EVENT_COMPLETE.toInt(),
+            subject = subject,
+            correlation = correlation,
+            status = status,
+            payload = payload,
+            timeoutMs = REPLY_PUSH_TIMEOUT_MS,
+        )
+        if (!pushed) {
+            Log.warn(
+                "异步回包未能投递（subject=$subject，${pluginInboxStats(pluginId)}）",
+                tag = "EventBus",
             )
         }
     }
@@ -1092,6 +1165,40 @@ internal object HostPump {
                     "资源挂载注册",
                 )
                 HostSites.registerProgrammatic(source, registration)
+                ByteArray(0)
+            }
+
+            HostSubjects.HTTP_FETCH_OPEN -> {
+                val request = decodePayload(HttpFetchRequest.serializer(), payload, "出站请求")
+                ServiceWire.encode(
+                    HttpFetchOpenReply.serializer(),
+                    HttpFetchOpenReply(HostOutbound.openFetch(source, request)),
+                )
+            }
+
+            HostSubjects.HTTP_FETCH_CLOSE -> {
+                val request = decodePayload(HttpFetchCloseRequest.serializer(), payload, "出站请求关闭")
+                HostOutbound.closeFetch(source, request.streamId)
+                ByteArray(0)
+            }
+
+            HostSubjects.HTTP_WS_OPEN -> {
+                val request = decodePayload(HttpWsOpenRequest.serializer(), payload, "出站 WebSocket")
+                ServiceWire.encode(
+                    HttpWsOpenReply.serializer(),
+                    HttpWsOpenReply(HostOutbound.openWs(source, request)),
+                )
+            }
+
+            HostSubjects.HTTP_WS_SEND -> {
+                val request = decodePayload(HttpWsSendRequest.serializer(), payload, "出站 WebSocket 发送")
+                HostOutbound.sendWs(source, request)
+                ByteArray(0)
+            }
+
+            HostSubjects.HTTP_WS_CLOSE -> {
+                val request = decodePayload(HttpWsCloseRequest.serializer(), payload, "出站 WebSocket 关闭")
+                HostOutbound.closeWs(source, request)
                 ByteArray(0)
             }
 

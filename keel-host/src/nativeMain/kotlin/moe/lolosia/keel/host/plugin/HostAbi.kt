@@ -1,5 +1,6 @@
 package moe.lolosia.keel.host.plugin
 
+import kotlin.concurrent.Volatile
 import kotlinx.cinterop.*
 import moe.lolosia.keel.abi.c.*
 
@@ -9,15 +10,21 @@ private const val HOST_INBOX_CAPACITY = 256u
 private val hostInbox: CPointer<KeelQueue> =
     keel_queue_create(HOST_INBOX_CAPACITY) ?: error("创建 Host 收件箱失败")
 
-/** plugin_id → 插件 inbox；启动成功后登记，关闭前移除。 */
-private val pluginInboxes = mutableMapOf<ULong, CPointer<KeelQueue>>()
+/**
+ * plugin_id → 插件 inbox；启动成功后登记，关闭前移除。
+ *
+ * 出站 HTTP 等异步协程会从非泵线程读取，所以用不可变快照 + 原子替换，
+ * 避免与启动 / 停用时的写操作发生数据竞争。
+ */
+@Volatile
+private var pluginInboxes: Map<ULong, CPointer<KeelQueue>> = emptyMap()
 
 internal fun registerPluginInbox(pluginId: ULong, inbox: CPointer<KeelQueue>) {
-    pluginInboxes[pluginId] = inbox
+    pluginInboxes = pluginInboxes + (pluginId to inbox)
 }
 
 internal fun unregisterPluginInbox(pluginId: ULong) {
-    pluginInboxes.remove(pluginId)
+    pluginInboxes = pluginInboxes - pluginId
 }
 
 internal fun pluginInbox(pluginId: ULong): CPointer<KeelQueue>? = pluginInboxes[pluginId]

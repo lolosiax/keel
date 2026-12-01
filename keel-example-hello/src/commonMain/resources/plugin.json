@@ -52,6 +52,17 @@
           "scope": "owner",
           "order": 500
         }
+      },
+      {
+        "name": "guard",
+        "entry": "lua/guard.lua",
+        "autoLoad": true,
+        "middleware": {
+          "phase": "outbound",
+          "scope": "owner",
+          "order": 100,
+          "onError": "continue"
+        }
       }
     ]
   },

@@ -169,7 +169,7 @@ internal object HostHttp {
 
                 // P1 ingress：在读取请求体之前执行，限流 / 拒绝可以完全不碰 body
                 val ingress = MiddlewarePipeline.ingress(middlewareRequest(MiddlewarePhase.INGRESS, call, trace))
-                if (ingress !is MiddlewareResult.Continue) {
+                if (ingress is MiddlewareResult.Respond || ingress is MiddlewareResult.Reject) {
                     respondMiddleware(call, ingress)
                     val status = call.response.status()?.value ?: 500
                     HostMetrics.finish(trace, status, mark.elapsedNow().inWholeMicroseconds)
@@ -554,7 +554,7 @@ internal object HostHttp {
                 routeId = match.routeId,
             ),
         )
-        if (preRoute !is MiddlewareResult.Continue) {
+        if (preRoute is MiddlewareResult.Respond || preRoute is MiddlewareResult.Reject) {
             respondMiddleware(call, preRoute)
             return
         }
@@ -750,6 +750,8 @@ internal object HostHttp {
             )
 
             MiddlewareResult.Continue -> Unit
+
+            is MiddlewareResult.Patch -> Unit
         }
     }
 

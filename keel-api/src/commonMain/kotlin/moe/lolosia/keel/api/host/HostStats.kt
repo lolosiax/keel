@@ -21,6 +21,8 @@ data class HostStatsSnapshot(
     val database: DatabasePoolStats? = null,
     val plugins: List<PluginStats> = emptyList(),
     val scripts: List<ScriptStats> = emptyList(),
+    val outbound: OutboundTotals = OutboundTotals(),
+    val outboundHosts: List<HostCount> = emptyList(),
 )
 
 @Serializable

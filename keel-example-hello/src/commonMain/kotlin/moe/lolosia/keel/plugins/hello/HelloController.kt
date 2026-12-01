@@ -9,6 +9,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import moe.lolosia.keel.api.config.*
+import moe.lolosia.keel.api.hostStats
+import moe.lolosia.keel.api.http.*
 import moe.lolosia.keel.api.web.*
 
 /** 探针计数器：HTTP handler 在 compute 上并发执行，只用于冒烟观察。 */
@@ -73,6 +75,91 @@ object HelloController {
     /** `GET /api/hello/plain`：字符串返回值按 `text/plain` 原样输出，不包信封。 */
     @GET("/plain")
     fun plain(): String = "plain ok"
+
+    /**
+     * `GET /api/hello/fetch?url=...`：出站 HTTP 冒烟。
+     *
+     * 默认请求本机 `/healthz`；`requestBytes` 不按信封解包，适合任意文本 / 二进制响应。
+     * 默认脚本 `guard` 以 outbound 中间件给所有出站请求补 `User-Agent`，
+     * 命中 `/blocked` 的 URL 会被中间件直接拒绝。
+     */
+    @GET("/fetch")
+    suspend fun fetch(ctx: Context, @Query("url") url: String?): Greeting {
+        val port = runCatching { ctx.plugin.server.config.read<Int>("server.port") }.getOrDefault(7191)
+        val target = url?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+            ?: "http://127.0.0.1:$port/healthz"
+        val (status, bytes) = ctx.plugin.http.requestBytes(
+            method = "GET",
+            baseUrl = "",
+            url = target,
+            noLog = true,
+        )
+        return Greeting(
+            "fetch",
+            ctx.userId(),
+            "url=$target status=$status body=${bytes.decodeToString().take(200)}",
+        )
+    }
+
+    /**
+     * `GET /api/hello/upload-out?url=&mb=8`：文件上行冒烟。
+     *
+     * 当场合成 [mb] MiB 数据，按 1 MiB 分块以 `multipart/form-data` 上行到
+     * `url`（默认本机 `POST /api/hello/upload`）；插件侧不产生整块大数组，
+     * Host 写完一块才放行下一块。返回里带对端统计出的字节数，用来核对没有被截断。
+     *
+     * [mb] 上限 16：入站的 `POST /api/hello/upload` 自己限制单次 multipart 不超过 16 MiB。
+     */
+    @GET("/upload-out")
+    suspend fun uploadOut(
+        ctx: Context,
+        @Query("url") url: String?,
+        @Query("mb") mb: Int?,
+    ): Greeting {
+        val megabytes = (mb ?: 8).coerceIn(1, 16)
+        val total = megabytes * 1024 * 1024
+        val port = runCatching { ctx.plugin.server.config.read<Int>("server.port") }.getOrDefault(7191)
+        val target = url?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+            ?: "http://127.0.0.1:$port/api/hello/upload"
+        val block = ByteArray(1024 * 1024) { 'k'.code.toByte() }
+        val reply = ctx.plugin.http.post<Greeting>(
+            baseUrl = "",
+            url = target,
+            body = HttpBody.Form(
+                formData {
+                    field("note", "streamed by ctx.http")
+                    file(
+                        name = "file",
+                        fileName = "chunk-$megabytes.bin",
+                        contentType = "application/octet-stream",
+                        chunks = flow {
+                            var sent = 0
+                            while (sent < total) {
+                                emit(block)
+                                sent += block.size
+                            }
+                        },
+                        size = total.toLong(),
+                    )
+                },
+            ),
+            noLog = true,
+        )
+        return Greeting("upload-out", ctx.userId(), "target=$target reply=${reply.echo}")
+    }
+
+    /** `GET /api/hello/stats`：读 Host 统计，确认出站计数与 Top Host 已累加。 */
+    @GET("/stats")
+    suspend fun stats(ctx: Context): Greeting {
+        val snapshot = ctx.plugin.hostStats()
+        val outbound = snapshot.outbound
+        return Greeting(
+            "stats",
+            ctx.userId(),
+            "outbound.total=${outbound.total} errors=${outbound.errors} blocked=${outbound.blocked} " +
+                "hosts=${snapshot.outboundHosts.joinToString { "${it.host}:${it.hits}" }}",
+        )
+    }
 
     /** `GET /api/hello/stream`：验证 `ResponseBody.Stream` 的分块输出。 */
     @GET("/stream")

@@ -817,6 +817,7 @@ Keel 处于 `0.3.0-SNAPSHOT`。宿主、C ABI、插件加载、HTTP 路由、日
 | `Context` 数据库扩展 | 可用 | `ctx.database` / `transaction` / `execute` / `query(sql)`；缺包时 503 |
 | JSON 信封与响应头 | 可用 | 生成的控制器会包 JSON 信封；插件响应头已能写到客户端 |
 | 流式响应 | 可用 | `ResponseBody.Stream` 已接入 HTTP 分发，Host 分块回写 |
+| 出站 HTTP / WebSocket | 可用 | `ctx.http`：低层 `request` 返回 `Flow<ByteArray>`；高层 `get/post/eventSource/ws`，`rawResponse` 可切信封；Host 统计 + `outbound` 中间件 |
 | release 宿主 | 可用 | mingwX64 / linuxX64 / linuxArm64 均已冒烟 |
 | 单文件内嵌插件 | 可用 | 预编译 launcher + 内存 bundle；Windows PE 资源与 Linux trailer 均验证 |
 | 发布产物 | 可用 | `gradlew publishAllToMavenLocal`；业务插件应用 `moe.lolosia.keel.publish` |

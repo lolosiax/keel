@@ -2,8 +2,8 @@
 
 > 提出方：lolosia-keel-plugins（`lolosia.anime` / `lolosia.media`）
 > 关联：`PluginContext`、`HostLink`、`HostSubjects`、插件 ABI、`.keel` 打包
-> 状态：待实施
-> 目标：keel 下一版提供插件可用的出站 HTTP 能力，重新发布 `mavenLocal` 后由插件接入
+> 状态：**已实现（2026-12-01）**，最终形态与差异见 §5；§1–§4 保留为提出时的原始需求
+> 目标：插件通过 `ctx.http` 使用 Host 代发的出站 HTTP / WebSocket，Host 统一统计并允许 `outbound` 中间件
 
 ---
 
@@ -147,3 +147,155 @@ KSP 生成 `ctx.httpOrNull`（`@PublicApi` 无关，这是 Host 能力而非插�
 
 单元 / 集成测试：插件侧用 Mock Host（或 `HttpFetch` 的可注入实现）覆盖「RSS 解析 + 匹配 +
 去重 + 通知」；真实网络只在手工联调里跑。
+
+---
+
+## 5. 最终实现（2026-12-01）
+
+> 本节覆盖上面的原始需求；两者冲突时以本节为准。
+
+### 5.1 API 面
+
+`PluginContext` 新增：
+
+```kotlin
+val http: WebClient
+```
+
+低层 `WebClient`：
+
+```kotlin
+interface WebClient {
+    suspend fun request(request: WebRequest): WebResponse
+    suspend fun openWebSocket(request: WebSocketRequest): WebSocketConnection
+}
+
+interface WebResponse {
+    val status: Int
+    val headers: Map<String, String>
+    val body: Flow<ByteArray>   // 惰性流，天然背压；取消即关闭远端
+    val truncated: Boolean
+    fun close()
+}
+```
+
+高层（`moe.lolosia.keel.api.http` 包）：
+
+- `get` / `post` / `put`：`T = Unit` 只消费响应体，`T = Flow<ByteArray>` 走流式，其余按 JSON；
+  `rawResponse` 默认 `false`（按 `{code,msg,data}` 信封解包），为 `true` 时原样反序列化。
+- `requestBytes` / `requestWithHeaders`：返回状态码 + 原始字节（+ 响应头），非 2xx 不抛异常。
+- `eventSource`：SSE。`raw = false` 时先 POST 换取 `eventSourceId` 再 GET；`raw = true` 直接连。
+- `ws`：WebSocket。`raw = false` 时先 POST 换取 `websocketId` 再建连；`raw = true` 直连。
+- 不提供参考实现里的 `streamingRequest`。
+
+传输层只允许 `http` / `https`（WebSocket 为 `ws` / `wss`）；其它 scheme 直接 `ApiException(400)`。
+业务状态码原样放在 `response.status`，传输失败 / 超时映射为 `502` / `504`。
+
+### 5.2 Host 侧
+
+- `HostOutbound` 持有共享 `HttpClient`：Windows `WinHttp`，Linux `Curl`（运行机需要 `libcurl.so.4`）。
+- 插件只发两类请求：`HTTP_FETCH_OPEN` 登记会话，`HTTP_FETCH_PULL` 长轮询拉块；
+  Host 有数据立即回包，无数据 15s 后回 `pending`，泵线程不参与网络等待。
+- 响应体按 8 KiB 分块、队列容量 1，插件不拉取时生产协程挂起，形成端到端背压。
+- `maxBytes` 超出时截断并置 `truncated`；`timeoutMillis = 0` 表示不限制（SSE / 长连接）。
+- 每插件 `Semaphore(8)` 控制并发；插件停用时取消它名下全部出站会话。
+- WebSocket 走 `HTTP_WS_OPEN/PULL/SEND/CLOSE`，下行同样长轮询，上行帧先入 32 槽队列。
+
+### 5.3 统计与中间件
+
+- `HostStatsSnapshot` 新增 `outbound: OutboundTotals` 与 `outboundHosts`：
+  总数、在途、2xx/3xx/4xx/5xx、传输错误、被中间件拒绝数、平均 / 最大延迟、Top Host。
+- 中间件新增 `outbound` 阶段：
+  - `global` / `prefix`（按 URL path）/ `owner`（只拦自己发起的出站）；
+  - 脚本返回 `{action="continue", headers={...}}` 追加 / 覆盖请求头；
+  - `{action="respond", status, headers, body}` 直接合成响应，不发出网络请求；
+  - `{action="reject", status, message}` 让调用方收到错误。
+- Lua 脚本通过 `plugin.json.scripts.defaults[].middleware.phase = "outbound"` 注册；
+  `hello` 的 `lua/guard.lua` 是示例（补 `User-Agent` + 拒绝 `/blocked`）。
+
+### 5.4 与原需求的差异 / 未做
+
+| 原需求 | 最终实现 |
+| --- | --- |
+| `FetchRequest` / `HttpFetch` 独立类型 | 改为 `WebRequest` / `WebClient`，并补高层 `get/post/eventSource/ws` |
+| 仅 `fetch` 一次性返回 | 低层返回 `Flow<ByteArray>`，大文件 / SSE 不整包进内存 |
+| 请求体支持字节流 | 已完成：`HttpBody.Chunks` / `HttpBody.Form` 按段流式上行，Host 写后回执 |
+| allow / deny 主机列表 | 未做；由 `outbound` 中间件按需实现 |
+| 插件指定代理 | 未做，代理统一由 Host / 系统决定 |
+| Cookie jar | 不共享，每次请求独立 |
+| `streamingRequest` | 不提供 |
+| Lua 主动发起出站 | **未做**，见 §5.8 |
+| 上行吞吐 | **未收口**：功能可用，吞吐约 0.4–0.6 MB/s，见 §5.7 |
+
+### 5.5 请求体与文件上行（2026-12-01）
+
+请求体是 `HttpBody`，**没有「把文件读成一个大 ByteArray」的路径**：
+
+```kotlin
+sealed interface HttpBody {
+    data object Empty : HttpBody
+    class Bytes(val bytes: ByteArray) : HttpBody            // 只给 JSON / 短文本
+    class Chunks(val chunks: Flow<ByteArray>) : HttpBody    // 单段流
+    class Form(val data: FormData) : HttpBody               // multipart/form-data
+}
+
+val body = HttpBody.Form(
+    formData {
+        field("note", "hello")
+        // 包内资源：默认 1 MiB 一块，大小取自资源句柄
+        file("file", "a.png", ctx.classpath.open("web/a.png")!!, contentType = "image/png")
+        // 任意流：分块由调用方决定
+        file("file2", "b.bin", flow { emit(chunk) }, size = totalBytes)
+    },
+)
+ctx.http.post<Reply>(baseUrl = "", url = target, body = body)
+```
+
+- `get` / `post` / `put` / `requestBytes` / `requestWithHeaders` 都接受 `HttpBody`；
+  `post`/`put` 仍保留 `JsonElement?` 重载用于 JSON 体。
+- `ClasspathResource.asChunks(bufferSize)`、`ByteArray.asBody()`、`Flow<ByteArray>.asBody()` 是现成适配。
+
+### 5.6 上行协议：分段 + 写后回执
+
+| subject | 方向 | 作用 |
+| --- | --- | --- |
+| `HTTP_FETCH_OPEN` | 插件 → Host | 带上 `bodySegments`（字面量段 + 流式段）打开请求 |
+| `HTTP_UPLOAD_PUSH` | 插件 → Host | 推一块流式内容；**Host 写进连接之后才回 COMPLETE** |
+
+- 分帧在插件侧完成（multipart 的边界、段头都是字面量段），Host 只按段顺序拼接，
+  不需要理解 multipart。
+- 流式段只有 **1 块在途**（Host 侧通道容量 1 + 写后回执），所以 Host 的内存占用是
+  「一块 + 队列 1」，插件的内存占用由自己的分块决定。
+- `contentLength` 由段长求和；任一流式段长度未知就退化成 chunked。
+- 连接结束 / 被中间件拒绝 / 插件停用 / Host 退出时，`UploadChannel.fail()` 会给在等回执的
+  块立刻回错误，插件不会白等到自己的超时；生产者的异常也会经 `error` 字段传成调用方的失败。
+- 请求体仍然受出站 `timeoutMillis` 约束；大文件要显式放大它。
+
+### 5.7 实测（2026-12-01，mingwX64 debug，self-loopback）
+
+| 用例 | 结果 |
+| --- | --- |
+| `POST /api/hello/upload-out?mb=1` → 本机 `/api/hello/upload` | 200，对端 `bytes=1048576`（2.5–3.1s） |
+| `mb=4` | 200，对端 `bytes=4194304`（8.6–10.3s） |
+| `mb=8` | 14s 内未完成（命中出站默认 14s 超时）；对端已收满 8388876 字节 |
+| 64 KiB 分块 vs 1 MiB 分块 | 吞吐基本一致 ⇒ 瓶颈不是「每块一次往返」 |
+| 基线：`/stats`（1 次插件→Host 往返） | 18–22ms（含 curl 进程启动） |
+| 基线：`/fetch`（1 次出站 GET） | 21–25ms |
+| curl 直接对 `/api/hello/upload` 发 8 MiB multipart | 1.9s（≈4.4 MB/s），入站路径本身不慢 |
+
+结论：**功能确定可用**（流式、内存有界、写后回执背压、字节数一致、错误映射正确）。
+吞吐待优化：表现为字节级开销（≈0.4–0.6 MB/s）且与分块粒度无关，指向出站客户端引擎写
+请求体的路径（Windows 侧 WinHTTP）；Linux 目标用的是 libcurl，需要在真机复测后再决定
+是否改用「临时文件 + Content-Length」或调引擎参数。**这是本能力唯一未收口的问题。**
+
+### 5.8 后续：Lua 主动发起出站（先记文档）
+
+当前 Lua 只能通过 `outbound` 中间件观察 / 改头 / 拦截。若要让脚本直接
+`http.get(...)` / `http.post(...)`，需要扩展脚本能力包的 outbox：
+
+1. C 侧新增 `http` 模块，调用时把 `{owner, request}` 写进 outbox（不阻塞脚本线程）；
+2. Host 定时 drain，发现类型为 `http` 的条目后走 `HostOutbound` 代发；
+3. 完成后由 Host 回调脚本（新增 `invoke` 的入口或回调句柄），把响应 JSON 送回脚本；
+4. 失败 / 超时要能回调 `on_error`，并遵守 owner 的并发与大小配额。
+
+这会同时引入「脚本 → Host → 脚本」的异步回调协议，本版本不做。

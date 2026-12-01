@@ -14,6 +14,9 @@ internal enum class MiddlewarePhase(val wireName: String) {
     INGRESS("ingress"),
     PRE_ROUTE("preRoute"),
     EGRESS("egress"),
+
+    /** 出站请求发出之前；可改请求头、短路返回合成响应或拒绝。 */
+    OUTBOUND("outbound"),
     ;
 
     companion object {
@@ -22,6 +25,7 @@ internal enum class MiddlewarePhase(val wireName: String) {
             "ingress" -> INGRESS
             "preroute", "pre-route", "pre_route" -> PRE_ROUTE
             "egress" -> EGRESS
+            "outbound", "fetch", "client" -> OUTBOUND
             else -> null
         }
     }
@@ -57,6 +61,8 @@ internal class MiddlewareRequest(
     val pluginId: ULong? = null,
     val routeId: String? = null,
     val status: Int? = null,
+    /** 出站阶段的完整 URL；入站阶段为空。 */
+    val url: String = "",
 )
 
 /**
@@ -77,6 +83,11 @@ internal sealed interface MiddlewareResult {
     data class Reject(
         val status: Int = 403,
         val message: String = "forbidden",
+    ) : MiddlewareResult
+
+    /** 只改请求头，继续往下执行（出站阶段用）。 */
+    data class Patch(
+        val headers: Map<String, String> = emptyMap(),
     ) : MiddlewareResult
 }
 
@@ -199,20 +210,64 @@ internal object MiddlewarePipeline {
             if (!available(entry)) return@forEach
             when (val result = invoke(entry, request)) {
                 is MiddlewareResult.Continue -> Unit
+                is MiddlewareResult.Patch -> patch.headers.putAll(result.headers)
                 is MiddlewareResult.Respond -> {
                     result.status?.let { patch.status = it }
                     patch.headers.putAll(result.headers)
                 }
+
                 is MiddlewareResult.Reject -> patch.status = result.status
             }
         }
         return patch
     }
 
+    /**
+     * 出站请求决策。
+     *
+     * [Continue] 带的请求头补丁会叠加到实际发出的请求上；[Respond] 直接用合成响应
+     * 短路网络请求；[Reject] 让调用方收到错误，不发出请求。
+     */
+    suspend fun outbound(request: MiddlewareRequest): OutboundOutcome {
+        val headers = LinkedHashMap<String, String>()
+        for (entry in eligible(MiddlewarePhase.OUTBOUND, request)) {
+            if (!available(entry)) continue
+            when (val result = invoke(entry, request)) {
+                is MiddlewareResult.Continue -> Unit
+                is MiddlewareResult.Patch -> headers.putAll(result.headers)
+                is MiddlewareResult.Respond -> return OutboundOutcome.Respond(
+                    status = result.status ?: 200,
+                    headers = result.headers,
+                    body = result.body,
+                )
+
+                is MiddlewareResult.Reject -> return OutboundOutcome.Reject(
+                    status = result.status,
+                    message = result.message,
+                )
+            }
+        }
+        return OutboundOutcome.Continue(headers)
+    }
+
+    /** 出站中间件的最终决策。 */
+    sealed interface OutboundOutcome {
+        data class Continue(val headers: Map<String, String>) : OutboundOutcome
+
+        data class Respond(
+            val status: Int,
+            val headers: Map<String, String> = emptyMap(),
+            val body: ByteArray = ByteArray(0),
+        ) : OutboundOutcome
+
+        data class Reject(val status: Int, val message: String) : OutboundOutcome
+    }
+
     private suspend fun run(phase: MiddlewarePhase, request: MiddlewareRequest): MiddlewareResult {
         for (entry in eligible(phase, request)) {
             if (!available(entry)) continue
             val result = invoke(entry, request)
+            if (result is MiddlewareResult.Patch) continue
             if (result !is MiddlewareResult.Continue) return result
         }
         return MiddlewareResult.Continue

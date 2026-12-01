@@ -10,6 +10,7 @@ import moe.lolosia.keel.api.debug.Debug
 import moe.lolosia.keel.host.capability.HostCapabilities
 import moe.lolosia.keel.host.console.ConsolePrompt
 import moe.lolosia.keel.host.console.HostConsole
+import moe.lolosia.keel.host.outbound.HostOutbound
 import moe.lolosia.keel.host.plugin.HostPlugins
 import moe.lolosia.keel.host.plugin.HostPump
 import moe.lolosia.keel.host.script.ScriptHost
@@ -96,5 +97,6 @@ internal object HostRuntime {
         HostPump.drain()
         HostPlugins.shutdownAll()
         HostPump.drain()
+        HostOutbound.shutdown()
     }
 }

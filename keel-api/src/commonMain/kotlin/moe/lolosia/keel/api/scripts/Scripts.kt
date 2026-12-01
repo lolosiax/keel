@@ -29,8 +29,8 @@ data class ScriptOptions(
 /**
  * 脚本中间件声明。
  *
- * @property phase `ingress` / `preRoute` / `egress`
- * @property scope `owner`（只拦自己的路由）/ `prefix` / `global`
+ * @property phase `ingress` / `preRoute` / `egress` / `outbound`（出站请求发出前）
+ * @property scope `owner`（只拦自己的路由 / 自己发起的出站）/ `prefix` / `global`
  * @property order 同一阶段内的执行顺序，小的先执行
  * @property onError `reject` / `continue`；缺省时 ingress 拒绝、egress 放过
  */

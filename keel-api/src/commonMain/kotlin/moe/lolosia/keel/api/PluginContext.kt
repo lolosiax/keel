@@ -4,6 +4,7 @@ import kotlinx.coroutines.*
 import moe.lolosia.keel.api.callback.*
 import moe.lolosia.keel.api.config.*
 import moe.lolosia.keel.api.host.*
+import moe.lolosia.keel.api.http.WebClient
 import moe.lolosia.keel.api.res.*
 import moe.lolosia.keel.api.scripts.Scripts
 import moe.lolosia.keel.api.share.*
@@ -32,6 +33,15 @@ interface PluginContext {
     val host: HostLink
 
     val server: KeelServer
+
+    /**
+     * 出站 HTTP：低级 `request` 返回 `Flow<ByteArray>` 响应体，
+     * 高级 `get` / `post` / `eventSource` / `ws` 见 `moe.lolosia.keel.api.http`。
+     *
+     * 请求由 Host 代发，插件不直接链接 Ktor / libcurl / WinHTTP；Host 统一记录统计，
+     * 并允许脚本中间件按 `outbound` 阶段观察 / 改写 / 拦截。
+     */
+    val http: WebClient
 
     /**
      * 本地回调表；生成的客户端用它把函数类型参数换成数字 id。

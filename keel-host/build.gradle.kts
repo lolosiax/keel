@@ -130,6 +130,19 @@ kotlin {
             implementation(libs.ktor.server.websockets)
             // YAML 只在 Host 侧解析；写回用原文本编辑，插件不依赖 KAML
             implementation(libs.kaml)
+            // 出站 HTTP：Host 统一代发，插件只拿 Flow<ByteArray>；引擎按目标各取一份
+            implementation(libs.ktor.client.core)
+            implementation(libs.ktor.client.websockets)
+        }
+        // 出站引擎与插件 ai 保持一致：Windows 用系统 WinHTTP，Linux 用 libcurl
+        getByName("mingwX64Main").dependencies {
+            implementation(libs.ktor.client.winhttp)
+        }
+        getByName("linuxX64Main").dependencies {
+            implementation(libs.ktor.client.curl)
+        }
+        getByName("linuxArm64Main").dependencies {
+            implementation(libs.ktor.client.curl)
         }
     }
 }

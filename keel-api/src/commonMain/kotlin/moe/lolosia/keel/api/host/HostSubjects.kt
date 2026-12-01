@@ -163,6 +163,34 @@ object HostSubjects {
     /** 通知：注销脚本中间件；载荷见 `ScriptMiddlewareRequest`（`spec` 为空）。 */
     const val SCRIPT_MIDDLEWARE_UNREGISTER: Long = 0x102EL
 
+    /** 请求：打开一次出站 HTTP；载荷 / 应答见 `HttpFetchRequest` / `HttpFetchOpenReply`。 */
+    const val HTTP_FETCH_OPEN: Long = 0x102FL
+
+    /** 请求：拉取出站响应；载荷 / 应答见 `HttpFetchPullRequest` / `HttpFetchPullReply`。 */
+    const val HTTP_FETCH_PULL: Long = 0x1030L
+
+    /** 通知：取消出站请求；载荷见 `HttpFetchCloseRequest`。 */
+    const val HTTP_FETCH_CLOSE: Long = 0x1031L
+
+    /** 请求：建立出站 WebSocket；载荷 / 应答见 `HttpWsOpenRequest` / `HttpWsOpenReply`。 */
+    const val HTTP_WS_OPEN: Long = 0x1032L
+
+    /** 请求：拉取出站 WebSocket 下行帧；载荷 / 应答见 `HttpWsPullRequest` / `HttpWsPullReply`。 */
+    const val HTTP_WS_PULL: Long = 0x1033L
+
+    /** 通知：发送出站 WebSocket 帧；载荷见 `HttpWsSendRequest`。 */
+    const val HTTP_WS_SEND: Long = 0x1034L
+
+    /** 通知：关闭出站 WebSocket；载荷见 `HttpWsCloseRequest`。 */
+    const val HTTP_WS_CLOSE: Long = 0x1035L
+
+    /**
+     * 请求：推送一块出站请求体内容；载荷见 `HttpUploadPushRequest`。
+     *
+     * Host 把该块写进连接后才回包，插件因此不会跑到连接前面。
+     */
+    const val HTTP_UPLOAD_PUSH: Long = 0x1036L
+
     /**
      * 通知：上报本插件的资源挂载表；载荷见
      * `moe.lolosia.keel.api.res.ResourceRegistration`。

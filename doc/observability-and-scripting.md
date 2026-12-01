@@ -235,6 +235,7 @@ dashboard 自己负责把 Host 快照按分钟落库（`dashboard_request_sample
 | 阶段 | 执行位置 | 能看到 | 能做什么 | 允许的 scope |
 | --- | --- | --- | --- | --- |
 | `ingress` | `Monitoring` 中、body capture 之前 | method / path / query / headers / clientIp / host | 短路（401 / 403 / 429 / 503）、拒绝 | global / prefix |
+| `outbound` | 出站 HTTP / WebSocket 发出之前 | method / url / host / path / query / headers / pluginId | 改请求头、合成响应、拒绝（不发出网络请求） | global / prefix / owner |
 | `preRoute` | 路由匹配与鉴权之后、handler 之前 | 以上 + user / routeId / pluginId | 短路、拒绝、按用户判定 | global / prefix / owner |
 | `egress` | 响应写出之前（先覆盖插件路由） | status / headers / route / pluginId | 改状态码、改响应头 | global / prefix / owner |
 
@@ -257,7 +258,8 @@ sealed interface MiddlewareScope {
 
 - `global`：所有请求；只有显式声明才生效，适用于限流、审计、统一响应头。
 - `prefix`：路径前缀匹配，成本最低；用于“只拦某个路径段”。
-- `owner`：命中路由的 `pluginId` 等于脚本的 owner 插件 id。脚本没有自己的路由，但它的 owner 插件有路由，所以 P2 就能用。
+- `owner`：命中路由的 `pluginId` 等于脚本的 owner 插件 id；`outbound` 阶段按「发起请求的插件 id」判断。
+  脚本没有自己的路由，但它的 owner 插件有路由 / 出站，所以 P2 就能用。
 
 因此“全局拦截”和“只拦截自己的请求”共用一套引擎，差异只是 `scope` 过滤，不是两套执行路径。
 

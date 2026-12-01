@@ -318,6 +318,7 @@ internal object ScriptHost {
         put("remote", request.clientIp)
         put("host", request.host)
         put("traceId", request.traceId)
+        put("url", request.url)
         request.userId?.let { put("userId", it) }
         request.pluginId?.let { put("pluginId", it.toLong()) }
         request.routeId?.let { put("routeId", it) }
@@ -329,14 +330,21 @@ internal object ScriptHost {
         val obj = runCatching { json.parseToJsonElement(text) as? JsonObject }.getOrNull()
             ?: return MiddlewareResult.Continue
         fun primitive(name: String): JsonPrimitive? = obj[name] as? JsonPrimitive
+        fun headers(): Map<String, String> = (obj["headers"] as? JsonObject).orEmpty()
+            .mapNotNull { (key, value) ->
+                (value as? JsonPrimitive)?.contentOrNull?.let { key to it }
+            }
+            .toMap()
+
         return when (primitive("action")?.contentOrNull) {
+            "continue" -> {
+                val patch = headers()
+                if (patch.isEmpty()) MiddlewareResult.Continue else MiddlewareResult.Patch(patch)
+            }
+
             "respond" -> MiddlewareResult.Respond(
                 status = primitive("status")?.intOrNull,
-                headers = (obj["headers"] as? JsonObject).orEmpty()
-                    .mapNotNull { (key, value) ->
-                        (value as? JsonPrimitive)?.contentOrNull?.let { key to it }
-                    }
-                    .toMap(),
+                headers = headers(),
                 body = (primitive("body")?.contentOrNull ?: "").encodeToByteArray(),
                 contentType = primitive("contentType")?.contentOrNull
                     ?: "text/plain; charset=utf-8",

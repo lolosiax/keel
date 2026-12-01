@@ -808,6 +808,7 @@ Keel is at `0.3.0-SNAPSHOT`. The host, C ABI, plugin loading, HTTP routing, logg
 | Permission checks | Available | Host middleware with `authn` / `authz` SPI, 401 / 403 / 503; RBAC default implementation |
 | JSON envelope and response headers | Available | Generated controllers envelope business objects; plugin response headers reach the client |
 | Streaming responses | Available | `ResponseBody.Stream` is connected to HTTP dispatch; the host writes chunks |
+| Outbound HTTP / WebSocket | Available | `ctx.http`: low-level `request` yields `Flow<ByteArray>`; high-level `get/post/eventSource/ws` with a `rawResponse` envelope switch; host stats and `outbound` middleware |
 | Database drivers | Available | SQLite plus a real MariaDB Connector/C backend (mingwX64 / linuxX64 / linuxArm64; Linux bundles its OpenSSL runtime) |
 | ORM | Available | `@Table` → `EntityMeta` / typed columns / `OrmMetaBootstrap`; query, CRUD, paging, transactions, associations, object graphs, batch insert, streaming, subqueries |
 | Release host | Available | Plugin HTTP routes smoke-tested on mingwX64, linuxX64, and linuxArm64 |
