@@ -288,7 +288,7 @@ cio     stream 1MiB      ->  8ms    (500 MB/s)
 控制面小载荷快。所以**出站引擎无罪**，问题在我们把块内容放进了 CBOR——
 入站请求体当年就为此手写了 `HttpBodyWire`，这次复用 CBOR 是重复踩坑。
 
-修复：新增 [HttpFrame](../keel-api/src/commonMain/kotlin/moe/lolosia/keel/api/http/HttpFrame.kt)
+修复：新增 [BinaryFrame](../keel-api/src/commonMain/kotlin/moe/lolosia/keel/api/wire/BinaryFrame.kt)
 （`flags + 头长度 + CBOR 控制字段 + 原始字节`），拉取结果、上行推块都改走原始字节段；
 `HttpBody.Bytes` 也走单块流式段，不再进 CBOR。
 
@@ -312,14 +312,14 @@ cio     stream 1MiB      ->  8ms    (500 MB/s)
 
 修复分两步，都在 8 MiB multipart（Keel → Keel 入站）上验证：
 
-1. **`HttpFrame`**：块内容不再进 CBOR；
+1. **`BinaryFrame`**：块内容不再进 CBOR；
 2. **memcpy 读载荷**：`CPointer.readBytes` 是 Kotlin 逐字节循环，debug 下每字节几百纳秒，
    热路径（`snapshotOf` / `payloadOf` / `readPayload`）改用 C 的 `keel_payload_copy`。
 
 | 阶段 | 耗时（8 MiB） | 吞吐 |
 | --- | --- | --- |
 | 最初（CBOR 编 ByteArray） | ~18s | 0.45 MB/s |
-| + `HttpFrame` | 3.70s | 2.3 MB/s |
+| + `BinaryFrame` | 3.70s | 2.3 MB/s |
 | + memcpy（debug 构建） | **0.48s** | 17.5 MB/s |
 | 同上（release 构建） | **0.18s** | 46 MB/s |
 

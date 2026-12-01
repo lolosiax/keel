@@ -329,8 +329,10 @@ gradlew -p keel-thirdparty publishTpSqliteMingwX64PublicationToMavenLocal "-Pkee
 - 热路径载荷用 Protobuf / CBOR；结构体只在共享头文件里定义，通过指针传，Kotlin 侧不手写布局。
   - ⚠️ **大字节不进 CBOR**：kotlinx 的 CBOR 把 `ByteArray` 编成整数数组（编码后约 2 倍大），
     K/N 上只有 ~1 MB/s，4 MiB 单字段编 + 解要 7 秒以上。凡是可能超过 ~64 KiB 的字节，
-    一律走「`flags + 原始字节`」的手写帧（见 `HttpBodyWire` / `HttpStreamWire` / `HttpFrame`），
-    CBOR 只放控制字段。已按此修过：出站请求体与响应块、上行推块。
+    一律走「`flags + 原始字节`」的手写帧（见 `HttpBodyWire` / `HttpStreamWire` / `BinaryFrame`），
+    CBOR 只放控制字段。已按此修过：出站请求体与响应块、上行推块、资源分块
+    （`ResourcePullReply`）、插件存储（`StorageRequest` / `StorageReply`）、
+    `.keel` 资源读取（`ClasspathReply`）。
   - ⚠️ 事件载荷跨边界时会被**整块拷贝**，而 `CPointer.readBytes` 是 Kotlin 逐字节循环：
     读载荷统一用 `keel_payload_copy`（C 的 memcpy），热路径改成 `readBytes` 会在 debug 下慢一个量级。
   - ⚠️ **性能结论只能用 release 构建测**：K/N debug 不做优化，同一条路径可以差 2–10 倍。

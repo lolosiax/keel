@@ -34,8 +34,7 @@ internal class HostClasspathClient(
     override fun of(pluginId: String): Classpath = HostClasspathClient(pluginId)
 
     private fun request(op: ClasspathOp, path: String): ClasspathReply =
-        ServiceWire.decode(
-            ClasspathReply.serializer(),
+        ClasspathWire.decode(
             callHost(
                 HostSubjects.CLASSPATH.toULong(),
                 ServiceWire.encode(

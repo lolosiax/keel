@@ -27,6 +27,7 @@ import moe.lolosia.keel.api.error.KeelErrorPayload
 import moe.lolosia.keel.api.host.HostSubjects
 import moe.lolosia.keel.api.http.*
 import moe.lolosia.keel.api.service.ServiceWire
+import moe.lolosia.keel.api.wire.BinaryFrame
 import moe.lolosia.keel.host.HostMetrics
 import moe.lolosia.keel.host.middleware.MiddlewarePhase
 import moe.lolosia.keel.host.middleware.MiddlewarePipeline
@@ -94,7 +95,7 @@ internal object HostOutbound {
      * 插件因此永远最多比连接超前一块。
      */
     fun pushUpload(pluginId: ULong, subject: ULong, correlation: ULong, payload: ByteArray?) {
-        val frame = HttpFrame.decode(payload ?: ByteArray(0))
+        val frame = BinaryFrame.decode(payload ?: ByteArray(0))
         val meta = runCatching {
             ServiceWire.decode(HttpUploadPushMeta.serializer(), frame.meta)
         }.getOrNull()
@@ -781,7 +782,7 @@ internal object HostOutbound {
             pluginId = pluginId,
             subject = subject,
             correlation = correlation,
-            payload = HttpFrame.encode(frame.flags, frame.meta, frame.body),
+            payload = BinaryFrame.encode(frame.flags, frame.meta, frame.body),
         )
     }
 
@@ -798,11 +799,11 @@ internal object HostOutbound {
         message: String = "",
     ): PullFrame {
         var flags = 0
-        if (head) flags = flags or HttpFrame.FLAG_HEAD
-        if (eof) flags = flags or HttpFrame.FLAG_EOF
-        if (pending) flags = flags or HttpFrame.FLAG_PENDING
-        if (truncated) flags = flags or HttpFrame.FLAG_TRUNCATED
-        if (error) flags = flags or HttpFrame.FLAG_ERROR
+        if (head) flags = flags or BinaryFrame.FLAG_HEAD
+        if (eof) flags = flags or BinaryFrame.FLAG_EOF
+        if (pending) flags = flags or BinaryFrame.FLAG_PENDING
+        if (truncated) flags = flags or BinaryFrame.FLAG_TRUNCATED
+        if (error) flags = flags or BinaryFrame.FLAG_ERROR
         val meta = if (head || error) {
             ServiceWire.encode(
                 HttpFetchPullMeta.serializer(),

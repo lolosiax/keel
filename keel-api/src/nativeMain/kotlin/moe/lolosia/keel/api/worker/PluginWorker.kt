@@ -515,10 +515,7 @@ private fun handleResourcePull(event: KeelEvent) {
     WorkerScope.launch {
         try {
             val reply = PluginResources.pull(request)
-            replyCompleteWithPayload(
-                event,
-                ServiceWire.encode(ResourcePullReply.serializer(), reply),
-            )
+            replyCompleteWithPayload(event, ResourcePullWire.encode(reply))
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {

@@ -1,15 +1,17 @@
-package moe.lolosia.keel.api.http
+package moe.lolosia.keel.api.wire
 
 /**
- * 出站 HTTP 的无序列化帧：`1 字节标志 + 4 字节小端头长度 + 头（CBOR）+ 原始字节`。
+ * 跨运行时的通用无序列化帧：`1 字节标志 + 4 字节小端头长度 + 头（CBOR）+ 原始字节`。
  *
  * 大块内容一律走这里的原始字节段，**不进 CBOR**：kotlinx 的 CBOR 把 `ByteArray`
  * 编成整数数组（每个字节一个 CBOR 整数），K/N 上只有 ~1 MB/s，4 MiB 的块光编解码
- * 就要 7 秒以上。与入站请求体的 `HttpBodyWire`、流式响应的 `HttpStreamWire` 同一约定。
+ * 就要 7 秒以上。头里只放控制字段（状态码、会话号、错误消息等）。
+ *
+ * 标志位的语义由使用方协议约定；下面这套是现有协议共用的取值。
  */
-object HttpFrame {
+object BinaryFrame {
 
-    /** 帧里带状态码 / 响应头 / 错误消息等控制字段。 */
+    /** 首帧 / 带头部字段（如响应状态与响应头）。 */
     const val FLAG_HEAD: Int = 1
 
     /** 内容结束。 */
@@ -18,7 +20,7 @@ object HttpFrame {
     /** 当前没有新数据，调用方稍后再拉。 */
     const val FLAG_PENDING: Int = 4
 
-    /** 内容被 maxBytes 截断。 */
+    /** 内容被上限截断。 */
     const val FLAG_TRUNCATED: Int = 8
 
     /** 出错；头里的 message 是原因。 */

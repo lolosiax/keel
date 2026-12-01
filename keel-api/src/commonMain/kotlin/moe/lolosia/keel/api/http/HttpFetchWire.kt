@@ -23,7 +23,7 @@ data class HttpBodySegment(
  * 状态码 / 响应头随第一次拉取（`head` 帧）返回。
  *
  * [HttpBodySegment.bytes] 只放小的字面量段（multipart 边界与段头、短文本字段）；
- * 大内容一律走流式段，避免进 CBOR（见 [HttpFrame]）。
+ * 大内容一律走流式段，避免进 CBOR（见 BinaryFrame）。
  */
 @Serializable
 data class HttpFetchRequest(
@@ -49,7 +49,7 @@ data class HttpFetchPullRequest(val streamId: String)
 /**
  * Host → 插件：拉取结果的控制字段；只随 `head` / `error` 帧出现。
  *
- * 响应体字节不进 CBOR，走 [HttpFrame] 的原始字节段。
+ * 响应体字节不进 CBOR，走 BinaryFrame 的原始字节段。
  */
 @Serializable
 data class HttpFetchPullMeta(
@@ -65,7 +65,7 @@ data class HttpFetchCloseRequest(val streamId: String)
 /**
  * 插件 → Host：推送一块上行内容的控制字段。
  *
- * 内容本身走 [HttpFrame] 的原始字节段；`eof` 由帧标志表达。
+ * 内容本身走 BinaryFrame 的原始字节段；`eof` 由帧标志表达。
  * [error] 非空表示生产者失败，Host 中止请求并把消息交给调用方。
  */
 @Serializable

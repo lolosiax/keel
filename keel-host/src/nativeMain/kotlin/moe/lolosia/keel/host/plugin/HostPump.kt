@@ -1129,7 +1129,11 @@ internal object HostPump {
             }
 
             HostSubjects.STORAGE -> {
-                val request = decodePayload(StorageRequest.serializer(), payload, "存储请求")
+                val request = try {
+                    StorageWire.decodeRequest(payload ?: throw IllegalArgumentException("存储请求缺少载荷"))
+                } catch (e: Throwable) {
+                    throw IllegalArgumentException("存储请求载荷无法解码：${e.message}", e)
+                }
                 val data = when (request.op) {
                     StorageOp.READ -> HostStorage.read(source, request.path)
                     StorageOp.WRITE -> {
@@ -1142,7 +1146,7 @@ internal object HostPump {
                         null
                     }
                 }
-                ServiceWire.encode(StorageReply.serializer(), StorageReply(data))
+                StorageWire.encodeReply(StorageReply(data))
             }
 
             HostSubjects.HTTP_BODY -> {
@@ -1220,8 +1224,7 @@ internal object HostPump {
                     ?: throw IllegalArgumentException("插件 $source 没有登记资源命名空间")
                 val classpath = HostPlugins.classpathOf(namespace)
                     ?: throw IllegalArgumentException("插件资源不存在：$namespace")
-                ServiceWire.encode(
-                    ClasspathReply.serializer(),
+                ClasspathWire.encode(
                     when (request.op) {
                         ClasspathOp.READ -> ClasspathReply(bytes = classpath.read(request.path))
                         ClasspathOp.EXISTS -> ClasspathReply(exists = classpath.exists(request.path))

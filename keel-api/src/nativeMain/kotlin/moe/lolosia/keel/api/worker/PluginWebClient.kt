@@ -17,6 +17,7 @@ import moe.lolosia.keel.api.host.HostSubjects
 import moe.lolosia.keel.api.http.*
 import moe.lolosia.keel.api.service.ServiceWire
 import moe.lolosia.keel.api.web.ApiException
+import moe.lolosia.keel.api.wire.BinaryFrame
 
 /**
  * 插件侧的 [WebClient] 实现。
@@ -126,7 +127,7 @@ internal object PluginWebClient : WebClient {
             ServiceWire.encode(HttpFetchPullRequest.serializer(), HttpFetchPullRequest(streamId)),
             PULL_TIMEOUT,
         )
-        val frame = HttpFrame.decode(reply)
+        val frame = BinaryFrame.decode(reply)
         val meta = if (frame.meta.isEmpty()) {
             HttpFetchPullMeta()
         } else {
@@ -142,11 +143,11 @@ internal object PluginWebClient : WebClient {
         val meta: HttpFetchPullMeta,
         val body: ByteArray,
     ) {
-        val head: Boolean get() = flags and HttpFrame.FLAG_HEAD != 0
-        val eof: Boolean get() = flags and HttpFrame.FLAG_EOF != 0
-        val pending: Boolean get() = flags and HttpFrame.FLAG_PENDING != 0
-        val truncated: Boolean get() = flags and HttpFrame.FLAG_TRUNCATED != 0
-        val error: Boolean get() = flags and HttpFrame.FLAG_ERROR != 0
+        val head: Boolean get() = flags and BinaryFrame.FLAG_HEAD != 0
+        val eof: Boolean get() = flags and BinaryFrame.FLAG_EOF != 0
+        val pending: Boolean get() = flags and BinaryFrame.FLAG_PENDING != 0
+        val truncated: Boolean get() = flags and BinaryFrame.FLAG_TRUNCATED != 0
+        val error: Boolean get() = flags and BinaryFrame.FLAG_ERROR != 0
     }
 
     internal fun closeFetch(streamId: String) {
@@ -215,7 +216,7 @@ internal object PluginWebClient : WebClient {
                 HttpUploadPushMeta(uploadId = id, error = error),
             )
             // 内容走原始字节段：进 CBOR 的话 K/N 上只有 ~1 MB/s
-            val payload = HttpFrame.encode(if (eof) HttpFrame.FLAG_EOF else 0, meta, bytes)
+            val payload = BinaryFrame.encode(if (eof) BinaryFrame.FLAG_EOF else 0, meta, bytes)
             callHostAsync(HostSubjects.HTTP_UPLOAD_PUSH.toULong(), payload, UPLOAD_TIMEOUT)
         }
     }
