@@ -669,12 +669,15 @@ private fun handleAuthz(event: KeelEvent) {
 }
 
 /** 读取事件载荷；无载荷时返回空数组，调用方统一按 CBOR 解码。 */
-internal fun payloadOf(event: KeelEvent): ByteArray =
-    if (event.payload_size > 0u) {
-        event.payload?.reinterpret<ByteVar>()?.readBytes(event.payload_size.toInt()) ?: ByteArray(0)
-    } else {
-        ByteArray(0)
+internal fun payloadOf(event: KeelEvent): ByteArray {
+    val size = event.payload_size.toInt()
+    if (size <= 0) return ByteArray(0)
+    val source = event.payload ?: return ByteArray(0)
+    // CPointer.readBytes 是 Kotlin 逐字节循环，debug 下每字节几百纳秒；这里走 C 的 memcpy
+    return ByteArray(size).also { bytes ->
+        bytes.usePinned { keel_payload_copy(it.addressOf(0), source, size.toUInt()) }
     }
+}
 
 /**
  * 投递到 Host 收件箱的等待上限。

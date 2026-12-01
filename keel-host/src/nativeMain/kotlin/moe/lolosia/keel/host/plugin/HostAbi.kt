@@ -260,7 +260,16 @@ internal class HostEvent(
 internal fun snapshotOf(event: CPointer<KeelEvent>): HostEvent {
     val e = event.pointed
     val payload = if (e.payload_size > 0u) {
-        e.payload?.reinterpret<ByteVar>()?.readBytes(e.payload_size.toInt())
+        val size = e.payload_size.toInt()
+        val source = e.payload
+        if (source == null) {
+            null
+        } else {
+            // 与插件侧 payloadOf 同理：memcpy 而不是逐字节的 readBytes
+            ByteArray(size).also { bytes ->
+                bytes.usePinned { keel_payload_copy(it.addressOf(0), source, size.toUInt()) }
+            }
+        }
     } else {
         null
     }

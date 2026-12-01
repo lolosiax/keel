@@ -310,20 +310,51 @@ cio     stream 1MiB      ->  8ms    (500 MB/s)
 | `/fetch`（1 次出站 GET） | 21–25ms |
 | curl 直接对 `/api/hello/upload` 发 8 MiB multipart | 1.9s（≈4.4 MB/s） |
 
-结论：**本能力的既阻塞问题已解决**（不再有 400 KB/s 级别的荒谬值），内存行为、背压、
-字节数一致、错误映射都正确。
+修复分两步，都在 8 MiB multipart（Keel → Keel 入站）上验证：
 
-仍未收口（按价值排序）：
+1. **`HttpFrame`**：块内容不再进 CBOR；
+2. **memcpy 读载荷**：`CPointer.readBytes` 是 Kotlin 逐字节循环，debug 下每字节几百纳秒，
+   热路径（`snapshotOf` / `payloadOf` / `readPayload`）改用 C 的 `keel_payload_copy`。
 
-1. 2–4 MB/s 仍低于同机上限（裸 Ktor 70–500 MB/s）。剩下的字节级开销来自
-   「K/N debug 构建 + 载荷在一次往返里被完整拷贝 4–6 次（事件帧 ↔ Kotlin 数组）」，
-   需要一次 profiling 才能定位到具体那一段；同时应顺带用 release 构建复测
-   （`keelRun` 固定用 debug）。
-2. 引擎选型本身没问题，不必引入 thirdparty。若要减少系统依赖或提速，
-   `ktor-client-cio` 是现成替代（纯 Kotlin，探针里流式 8ms/4MiB，比 WinHTTP 快 6 倍），
-   但它依赖 `ktor-network` 系 klib（阿里云镜像没有，需中央仓）。
-3. WS 帧仍走 CBOR：当前高层 API 只发 JSON 事件，帧天然小；若以后要跑大二进制帧，
-   同样改用 `HttpFrame`。
+| 阶段 | 耗时（8 MiB） | 吞吐 |
+| --- | --- | --- |
+| 最初（CBOR 编 ByteArray） | ~18s | 0.45 MB/s |
+| + `HttpFrame` | 3.70s | 2.3 MB/s |
+| + memcpy（debug 构建） | **0.48s** | 17.5 MB/s |
+| 同上（release 构建） | **0.18s** | 46 MB/s |
+
+**debug 与 release 差 2–4 倍**，这是排查时的重要干扰项：`keelRun` 固定用 debug Host，
+所以开发循环里看到的数字不能当性能指标。发布前必须用 release 复测：
+
+```powershell
+gradlew -p keel-host linkReleaseExecutableMingwX64
+gradlew -p keel-example-hello keelPackageRelease "-Pkeel.targets=mingwX64" "-Pkeel.buildType=RELEASE"
+# 手动组装 host/ + plugins/（含 keel-plugin-lua）后运行 keel-host.exe --plugins plugins --http=…
+```
+
+release 下的实测（8 MiB）：
+
+| 用例 | debug | release |
+| --- | --- | --- |
+| `HttpBody.Form`（multipart）→ Keel 入站 | 0.48s | **0.18s** |
+| `HttpBody.Chunks` → Keel 入站 | 0.62s | **0.28s** |
+| `HttpBody.Bytes`（单个 8 MiB 块）→ Keel 入站 | 2.36s | 0.62s |
+
+其余对照与基线：
+
+| 用例 | 结果 |
+| --- | --- |
+| `/stats`（1 次插件→Host 往返） | 18–22ms（含 curl 进程启动） |
+| `/fetch`（1 次出站 GET） | 21–25ms |
+| curl 直接对 `/api/hello/upload` 发 8 MiB multipart | 1.9s（≈4.4 MB/s） |
+
+结论：**上行、下行的大字节路径已收口**。剩下的两点是可选优化，不是缺陷：
+
+1. `HttpBody.Bytes`（单个大块）比 `Chunks` / `Form` 慢 2–4 倍：整块会经历
+   「帧编码拷贝 + 载荷 memcpy + 帧解码拷贝 + 引擎一次性写入」，属于预期；
+   大文件用 `Chunks` / `Form` 即可（`Form` 也只把文件内容走流式段）。
+2. 彻底去掉拷贝需要「借用载荷所有权」（插件把 buffer 直接交给 Host，
+   省掉 `snapshotOf` 的那次拷贝），属于 ABI 级改动，收益有限，暂不做。
 
 ### 5.8 后续：Lua 主动发起出站（先记文档）
 

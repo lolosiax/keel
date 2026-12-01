@@ -327,6 +327,14 @@ gradlew -p keel-thirdparty publishTpSqliteMingwX64PublicationToMavenLocal "-Pkee
   业务时长用自己的 `withTimeout` 决定。长任务 / AI 用 Job + Progress Flow，
   见 [public-api-design.md](doc/public-api-design.md) §8.5。
 - 热路径载荷用 Protobuf / CBOR；结构体只在共享头文件里定义，通过指针传，Kotlin 侧不手写布局。
+  - ⚠️ **大字节不进 CBOR**：kotlinx 的 CBOR 把 `ByteArray` 编成整数数组（编码后约 2 倍大），
+    K/N 上只有 ~1 MB/s，4 MiB 单字段编 + 解要 7 秒以上。凡是可能超过 ~64 KiB 的字节，
+    一律走「`flags + 原始字节`」的手写帧（见 `HttpBodyWire` / `HttpStreamWire` / `HttpFrame`），
+    CBOR 只放控制字段。已按此修过：出站请求体与响应块、上行推块。
+  - ⚠️ 事件载荷跨边界时会被**整块拷贝**，而 `CPointer.readBytes` 是 Kotlin 逐字节循环：
+    读载荷统一用 `keel_payload_copy`（C 的 memcpy），热路径改成 `readBytes` 会在 debug 下慢一个量级。
+  - ⚠️ **性能结论只能用 release 构建测**：K/N debug 不做优化，同一条路径可以差 2–10 倍。
+    `keelRun` 固定用 debug Host，开发循环里的数字不能当性能指标。
 - 新增 API 时先问三个问题：
   1. 是否需要在两个运行时之间传？需要 → 只留 blittable 面，或改成「句柄 + 事件」。
   2. 是否是 suspend 能力？是 → 在 API 里用本地 `suspend` + 事件桥接，不要暴露到 ABI。
