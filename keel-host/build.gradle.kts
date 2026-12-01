@@ -134,14 +134,13 @@ kotlin {
             implementation(libs.ktor.client.core)
             implementation(libs.ktor.client.websockets)
         }
-        // 出站引擎与插件 ai 保持一致：Windows 用系统 WinHTTP，Linux 用 libcurl
+        // 出站引擎与插件 ai 保持一致：Windows 用系统 WinHTTP，Linux 用 libcurl。
+        // curl 放在 linuxMain（linuxX64 / linuxArm64 的公共中间源集）：OutboundEngine.linux.kt
+        // 就在这个源集里，只加在叶子目标上会让中间源集的元数据编译看不到 curl。
         getByName("mingwX64Main").dependencies {
             implementation(libs.ktor.client.winhttp)
         }
-        getByName("linuxX64Main").dependencies {
-            implementation(libs.ktor.client.curl)
-        }
-        getByName("linuxArm64Main").dependencies {
+        linuxMain.dependencies {
             implementation(libs.ktor.client.curl)
         }
     }
