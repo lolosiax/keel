@@ -43,11 +43,12 @@ object ImageOps {
                 val i01 = row1 + col0
                 val i11 = row1 + col1
                 for (c in 0 until 4) {
+                    // Byte 是无符号分量：必须先 and 0xFF 转成 0..255，否则 >=128 的像素会符号扩展成负数
                     val value =
-                        src[i00 + c].toInt() * w00 +
-                            src[i10 + c].toInt() * w10 +
-                            src[i01 + c].toInt() * w01 +
-                            src[i11 + c].toInt() * w11
+                        (src[i00 + c].toInt() and 0xFF) * w00 +
+                            (src[i10 + c].toInt() and 0xFF) * w10 +
+                            (src[i01 + c].toInt() and 0xFF) * w01 +
+                            (src[i11 + c].toInt() and 0xFF) * w11
                     dst[out++] = (value + 0.5).toInt().coerceIn(0, 255).toByte()
                 }
             }
