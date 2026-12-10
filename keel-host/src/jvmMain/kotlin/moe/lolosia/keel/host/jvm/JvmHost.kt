@@ -30,6 +30,7 @@ import moe.lolosia.keel.api.host.ClasspathReply
 import moe.lolosia.keel.api.host.ClasspathRequest
 import moe.lolosia.keel.api.host.DataDirReply
 import moe.lolosia.keel.api.host.HostSubjects
+import moe.lolosia.keel.api.host.LogFetchRequest
 import moe.lolosia.keel.api.host.LogGetReply
 import moe.lolosia.keel.api.host.LogGetRequest
 import moe.lolosia.keel.api.host.LogSubscribeReply
@@ -37,8 +38,11 @@ import moe.lolosia.keel.api.host.MaterializeReply
 import moe.lolosia.keel.api.host.MaterializeRequest
 import moe.lolosia.keel.api.host.PermissionCatalogReply
 import moe.lolosia.keel.api.host.WsSendRequest
+import moe.lolosia.keel.api.log.LogFormat
 import moe.lolosia.keel.api.log.LogLevel
+import moe.lolosia.keel.api.log.LogLine
 import moe.lolosia.keel.api.log.LogPage
+import moe.lolosia.keel.api.log.LogRecordFormat
 import moe.lolosia.keel.api.log.LogSiteCodec
 import moe.lolosia.keel.api.log.LogTextFormat
 import moe.lolosia.keel.api.messaging.Message
@@ -515,7 +519,7 @@ internal class JvmHost(private val dirs: HostDirs) {
             HostSubjects.DEBUG_MODULE -> plugin.manifest.id.encodeToByteArray()
             HostSubjects.LOG_FETCH -> ServiceWire.encode(
                 LogPage.serializer(),
-                LogPage(firstId = LogArchive.firstId(), nextId = LogArchive.nextId()),
+                logPage(payload),
             )
 
             HostSubjects.LOG_GET -> {
@@ -578,6 +582,28 @@ internal class JvmHost(private val dirs: HostDirs) {
 
             else -> throw IllegalArgumentException("JVM Host 没有 subject=$subject 的处理器")
         }
+    }
+
+    /**
+     * 日志分页：RAW 直接给结构化记录，PLAIN / ANSI 渲染成文本行。
+     *
+     * 与 Native Host 的 `LOG_FETCH` 语义一致：`nextId` 是本页之后的游标。
+     */
+    private fun logPage(payload: ByteArray): LogPage {
+        val request = ServiceWire.decode(LogFetchRequest.serializer(), payload)
+        val records = LogArchive.page(request.cursor, request.maxEntries.coerceAtLeast(1))
+        val next = records.lastOrNull()?.id?.plus(1) ?: LogArchive.nextId()
+        val textFormat = if (request.format == LogFormat.ANSI) LogTextFormat.ANSI else LogTextFormat.PLAIN
+        return LogPage(
+            firstId = LogArchive.firstId(),
+            nextId = next,
+            records = if (request.format == LogFormat.RAW) records else emptyList(),
+            lines = if (request.format == LogFormat.RAW) {
+                emptyList()
+            } else {
+                records.map { LogLine(it.id, LogRecordFormat.render(it, textFormat)) }
+            },
+        )
     }
 
     // —— 配置 / 存储 / 资源 ——
