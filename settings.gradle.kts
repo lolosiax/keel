@@ -39,6 +39,8 @@ includeBuild("keel-orm-ksp")
 includeBuild("keel-classpath")
 includeBuild("keel-image")
 includeBuild("keel-abi")
+// Host ↔ 插件在 JVM 调试回路里的唯一跨 ClassLoader ABI（见 doc/jvm-debug-runtime-design.md）
+includeBuild("keel-abi-jvm")
 includeBuild("keel-classpath-full")
 includeBuild("keel-api")
 includeBuild("keel-database-api")

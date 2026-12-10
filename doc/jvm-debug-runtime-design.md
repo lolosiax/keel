@@ -602,10 +602,14 @@ JVM 是 dev-only，但有两类产物需要区分：
 - `buildAll` 不编译 JVM（避免给聚合构建增加配置与编译时间）；
 - CI 的 Native 构建保持不变；JVM smoke 可选。
 
-具体做法二选一：
+已落地（选择做法 1 的按仓库过滤版本）：
 
-1. 在 `gradle/publishing.gradle.kts` 统一禁用 `*Jvm*` 普通 publication；
-2. 使用 `kotlin.targets.jvm().publishLibraryVariants` 只保留 native 变体（需验证当前 Kotlin 版本支持）。
+- `gradle/publishing.gradle.kts` 里把 publication 名为 `jvm` 的 `PublishToMavenRepository`
+  统一置 `enabled = false`：远程 `publish` 不含 jvm 变体，`publishJvmPublicationToMavenLocal`
+  仍然保留，供本地调试回路消费；
+- `keel-abi-jvm` 是纯 JVM 工件，作为调试回路的公共 ABI 照常发布（`keel-abi-jvm` 已加入根
+  `settings.gradle.kts` 的 `includeBuild` 与 `publishableBuilds`）；
+- 冒烟：`scripts/smoke-jvm.ps1`（发布 jvm 变体 → `keelRunJvm` → 请求 hello 接口）。
 
 ### 8.3 keelRunJvm
 
@@ -938,9 +942,11 @@ val keelSyncDevPlugins by tasks.registering(Sync::class) {
 3. `protocolVersion` 与 `keel-api` 版本的关系：是独立整数，还是复用 `abiVersion`？
 4. JVM SQLite 选 `sqlite-jdbc` 还是 H2？前者更接近生产 SQLite，建议优先。
 5. WebP 是否在 JVM 阶段支持？可先只支持 PNG/JPEG/GIF。
-6. JVM publication 的禁用方式：`publishLibraryVariants` 还是任务图过滤？需要验证当前 Kotlin 版本。
+6. ~~JVM publication 的禁用方式~~：已用任务图过滤（`PublishToMavenRepository` 中
+   `publication.name == "jvm"` 置 `enabled = false`），保留本地发布任务，见 §8.2。
 7. 整包重载的触发方式：控制台命令、IDE 动作，还是文件监听？
-8. 是否需要在 `AGENTS.md` 中增加“JVM 仅调试”的约束与目录说明？实现后补。
+8. ~~是否需要在 `AGENTS.md` 中增加“JVM 仅调试”的约束与目录说明~~：已补构建/冒烟命令与
+   `scripts/smoke-jvm.ps1` 条目。
 9. JVM 是否也启用 `ExceptionTrace`？建议 P1 关闭，P3 再评估。
 10. 插件发现优先级：本文建议 `plugin.json.mainClass` 优先、`META-INF/keel/plugin-main` 次之、注解扫描兜底。
 11. `jvm-debug` 用 fat jar 还是 thin jar + sidecar？本文建议首版 fat jar，满足“单 jar 丢入 `plugins/`”。
@@ -972,6 +978,9 @@ val keelSyncDevPlugins by tasks.registering(Sync::class) {
 
 ## 15. 修订记录
 
+- 2026-12-10（P0 发布隔离）：`keel-abi-jvm` 接入根 composite 与 `publishableBuilds`；
+  KMP `jvm` 变体的远程 publication 统一禁用、本地保留；新增 `scripts/smoke-jvm.ps1`
+  （运行通过）；`keel-api` / `keel-host` 的 mingwX64 编译回归通过。
 - 2026-12-10（P1 落地）：完成最小闭环并验证：
   - `keel-classpath` / `keel-classpath-full` / `keel-api` / `keel-host` 增加 jvm 目标；
   - `keel-abi-jvm` 与插件侧 JVM 运行时（worker / context / routes / config / storage / classpath / resources / log / public API / shared stream）已实现；

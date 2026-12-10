@@ -1,5 +1,6 @@
 import java.util.Properties
 import org.gradle.api.publish.PublishingExtension
+import org.gradle.api.publish.maven.tasks.PublishToMavenRepository
 
 /**
  * 所有 `moe.lolosia.keel:*` 工件的统一发布仓库配置。
@@ -43,4 +44,15 @@ extensions.configure<PublishingExtension> {
             }
         }
     }
+}
+
+/**
+ * JVM 是仅用于本地调试的目标（见 doc/jvm-debug-runtime-design.md §8.2）。
+ *
+ * KMP 每个目标都会生成一个同名 publication，`jvm` 那份不进远程仓库，
+ * 避免调试产物被下游当成部署工件；本机 `publishJvmPublicationToMavenLocal`
+ * 仍保留，供 JVM 调试回路消费。
+ */
+tasks.withType<PublishToMavenRepository>().configureEach {
+    if (publication.name == "jvm") enabled = false
 }

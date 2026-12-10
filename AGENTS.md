@@ -119,6 +119,12 @@ pwsh scripts/smoke-linux.ps1
 pwsh scripts/smoke-linux.ps1 -Target linuxArm64
 pwsh scripts/smoke-linux.ps1 -SingleFile
 
+# JVM 调试回路（不需要 Native 工具链；见 doc/jvm-debug-runtime-design.md）
+# jvm 变体不进远程发布，本地调试先发到 ~/.m2（脚本会自动做这一步）
+gradlew :keel-abi-jvm:publishToMavenLocal :keel-api:publishJvmPublicationToMavenLocal :keel-host:publishJvmPublicationToMavenLocal
+gradlew -p keel-example-hello keelRunJvm
+pwsh scripts/smoke-jvm.ps1
+
 # api 生成物在 build/generated/keel/api（不入库）；需要时单独重新生成
 gradlew -p keel-example-animal keelApiGenerate
 gradlew -p keel-example-hello keelApiGenerate
@@ -764,4 +770,5 @@ doc/                                   设计与计划
   记忆/踩坑.md                         按主题分组的踩坑（原任务记忆 §7）
 scripts/
   smoke-linux.ps1                      Linux 冒烟：linuxX64 走 WSL，linuxArm64 产出可上传目录
+  smoke-jvm.ps1                        JVM 调试回路冒烟：发布 jvm 变体 → keelRunJvm → hello 接口
 ```
