@@ -981,6 +981,11 @@ val keelSyncDevPlugins by tasks.registering(Sync::class) {
 - 2026-12-10（P0 发布隔离）：`keel-abi-jvm` 接入根 composite 与 `publishableBuilds`；
   KMP `jvm` 变体的远程 publication 统一禁用、本地保留；新增 `scripts/smoke-jvm.ps1`
   （运行通过）；`keel-api` / `keel-host` 的 mingwX64 编译回归通过。
+- 2026-12-10（P1 HTTP 面）：Host 侧补上 Ktor WebSocket 转发、authn/authz 中间件、
+  `plugin.json.mounts` 站点（web / files / storage / 编程式 `/res/`）、LOG_FETCH 真实分页；
+  插件侧补上 WebSocket 会话上下文与 Context / WebRequestComponent 的共享分发器。
+  hello 冒烟覆盖：WS 回显、200/401/403、根 302、index / private / storage 挂载、
+  `context-bridge` 的 `handle=… components=keel.web.request path=…`。
 - 2026-12-10（P1 落地）：完成最小闭环并验证：
   - `keel-classpath` / `keel-classpath-full` / `keel-api` / `keel-host` 增加 jvm 目标；
   - `keel-abi-jvm` 与插件侧 JVM 运行时（worker / context / routes / config / storage / classpath / resources / log / public API / shared stream）已实现；

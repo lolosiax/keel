@@ -21,6 +21,7 @@ import moe.lolosia.keel.api.host.MaterializeRequest
 import moe.lolosia.keel.api.res.ResourceMounts
 import moe.lolosia.keel.api.service.ServiceWire
 import moe.lolosia.keel.api.share.PublicApiDirectory
+import moe.lolosia.keel.api.share.SharedExport
 import moe.lolosia.keel.api.share.SharedRef
 import moe.lolosia.keel.api.web.Component
 import moe.lolosia.keel.api.web.Context
@@ -86,11 +87,13 @@ internal open class JvmRequestContext(
     request: HttpRequest,
     pathParameters: Map<String, String>,
     user: UserSnapshot?,
-) : LocalContext, WebContext {
+) : LocalContext, WebContext, SharedExport {
 
     override val local: MutableMap<String, Any?> = mutableMapOf()
 
     private val componentMap = mutableMapOf<String, Component>()
+
+    private var handleRef: SharedRef? = null
 
     init {
         val webRequest = JvmWebRequestComponent(request, pathParameters, user)
@@ -107,33 +110,69 @@ internal open class JvmRequestContext(
         val owner = component.context
         require(owner == null || owner === this) { "组件 $id 已挂载在其它 Context 上" }
         val previous = componentMap.put(id, component)
-        if (previous != null && previous !== component) previous.context = null
+        if (previous != null && previous !== component) {
+            previous.context = null
+            releaseShared(previous)
+        }
         component.context = this
+        if (handleRef != null) shareJvmComponent(plugin.publicApi, component)
     }
 
     override suspend fun removeComponent(id: String): Component? {
         val removed = componentMap.remove(id) ?: return null
         removed.context = null
+        releaseShared(removed)
         return removed
     }
 
     override suspend fun webRequest(): WebRequestComponent? =
         componentMap[WebRequestComponent.TYPE_ID] as? WebRequestComponent
 
-    /** JVM 调试回路暂不支持把 Context 作为跨插件共享对象。 */
-    override suspend fun shareHandle(): SharedRef =
-        throw UnsupportedOperationException("JVM 调试运行时暂不支持共享 Context 句柄")
+    override suspend fun shareHandle(): SharedRef = sharedRef(plugin.publicApi)
+
+    /**
+     * 跨界登记入口：Context 第一次作为共享参数出现时，由 `handleOf` 自动调用。
+     *
+     * 先登记自身，再补登记已挂载的组件，保证 `components()` 的跨插件视图完整。
+     */
+    override fun sharedRef(directory: PublicApiDirectory): SharedRef {
+        handleRef?.let { return it }
+        val ref = directory.register(
+            instance = this,
+            key = moe.lolosia.keel.api.web.ContextKey,
+            dispatcher = JvmContextDispatcher(this, directory),
+            interfaces = listOf(moe.lolosia.keel.api.web.WEB_CONTEXT_TYPE_ID),
+            singleton = false,
+        )
+        handleRef = ref
+        componentMap.values.forEach { shareJvmComponent(directory, it) }
+        return ref
+    }
+
+    private fun releaseShared(component: Component) {
+        if (handleRef == null) return
+        plugin.publicApi.release(component)
+    }
 
     override suspend fun destroy() {
         val mounted = componentMap.values.toList().asReversed()
         componentMap.clear()
         mounted.forEach { it.context = null }
         var failure: Throwable? = null
-        for (component in mounted) {
-            try {
-                component.destroy()
-            } catch (t: Throwable) {
-                if (failure == null) failure = t
+        try {
+            for (component in mounted) {
+                try {
+                    component.destroy()
+                } catch (t: Throwable) {
+                    if (failure == null) failure = t
+                } finally {
+                    releaseShared(component)
+                }
+            }
+        } finally {
+            handleRef?.let {
+                plugin.publicApi.release(this)
+                handleRef = null
             }
         }
         failure?.let { throw it }

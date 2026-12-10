@@ -89,6 +89,16 @@ try {
     Write-Host "echo: $($echo | ConvertTo-Json -Compress)"
     if ($echo.echo -ne 'jvm-smoke') { throw "echo 响应异常：$($echo | ConvertTo-Json -Compress)" }
 
+    # Context 跨插件句柄：经 Host 回环读组件与请求路径
+    $bridge = (Invoke-RestMethod "$base/api/hello/context-bridge" -Headers $auth).data
+    Write-Host "context-bridge: $($bridge.echo)"
+    if ($bridge.echo -notmatch 'components=keel.web.request') {
+        throw "Context 共享异常：$($bridge | ConvertTo-Json -Compress)"
+    }
+    if ($bridge.echo -notmatch 'path=/api/hello/context-bridge') {
+        throw "Context 请求快照异常：$($bridge.echo)"
+    }
+
     # 站点与静态挂载：根跳转、web index、private（bearer+permission）、storage files
     $handler = [System.Net.Http.HttpClientHandler]::new()
     $handler.AllowAutoRedirect = $false
