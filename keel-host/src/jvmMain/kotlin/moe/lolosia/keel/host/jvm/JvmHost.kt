@@ -36,6 +36,7 @@ import moe.lolosia.keel.api.host.LogSubscribeReply
 import moe.lolosia.keel.api.host.MaterializeReply
 import moe.lolosia.keel.api.host.MaterializeRequest
 import moe.lolosia.keel.api.host.PermissionCatalogReply
+import moe.lolosia.keel.api.host.WsSendRequest
 import moe.lolosia.keel.api.log.LogLevel
 import moe.lolosia.keel.api.log.LogPage
 import moe.lolosia.keel.api.log.LogSiteCodec
@@ -65,6 +66,7 @@ import moe.lolosia.keel.api.web.HttpStreamWire
 import moe.lolosia.keel.api.web.PermissionNode
 import moe.lolosia.keel.api.web.RouteDescriptor
 import moe.lolosia.keel.api.web.RouteRegistration
+import moe.lolosia.keel.api.web.UserSnapshot
 import moe.lolosia.keel.abi.jvm.KeelHostBridge
 import moe.lolosia.keel.abi.jvm.KeelPluginRuntime
 import moe.lolosia.keel.abi.jvm.KeelProtocol
@@ -99,9 +101,26 @@ internal data class JvmManifest(
     val description: String = "",
     val authors: List<String> = emptyList(),
     val color: String? = null,
+    val rootRedirect: String? = null,
+    val mounts: List<JvmMountSpec> = emptyList(),
 ) {
     val logName: String get() = logTag?.takeIf { it.isNotBlank() } ?: name.ifBlank { id }
 }
+
+/** `plugin.json.mounts` 的一项；字段与 Native 的 `ResourceMountSpec` 对齐。 */
+@Serializable
+internal data class JvmMountSpec(
+    val path: String = "",
+    val kind: String = "files",
+    val source: String = "classpath",
+    val root: String = "",
+    val index: String = "index.html",
+    val spa: Boolean = false,
+    val exclude: List<String> = emptyList(),
+    val auth: String = "none",
+    val permission: String? = null,
+    val cacheControl: String = "no-cache",
+)
 
 internal class JvmLoadedPlugin(
     val moduleId: Long,
@@ -209,6 +228,15 @@ internal class JvmHost(private val dirs: HostDirs) {
     private val hostClasspath: Classpath = runCatching { classpathFromDirectory(File(".").absolutePath) }
         .getOrElse { EmptyClasspath }
 
+    /** WebSocket 会话表；握手后由 Ktor 路由转进来。 */
+    val webSockets = JvmWebSockets(this)
+
+    /** 认证 / 授权中间件；SPI 由插件的 `plugin.json.provides` 声明。 */
+    val auth = JvmAuth(this)
+
+    /** 站点与静态资源挂载表；HTTP 路由未命中时兜底。 */
+    val sites = JvmSites(this)
+
     fun loadAll(root: File) {
         val entries = root.listFiles()?.sortedBy { it.name }.orEmpty()
         for (entry in entries) {
@@ -303,6 +331,7 @@ internal class JvmHost(private val dirs: HostDirs) {
         // 先登记再启动：`enterJvm` 初始化期间就会反向请求 Host（元信息 / 目录 / 配置）
         plugins[moduleId] = plugin
         byManifestId[manifest.id] = plugin
+        sites.registerDeclarative(plugin)
 
         val started = CompletableFuture<KeelPluginRuntime>()
         val thread = Thread({
@@ -433,7 +462,7 @@ internal class JvmHost(private val dirs: HostDirs) {
             HostSubjects.RESOURCE_REGISTER -> {
                 runCatching {
                     ServiceWire.decode(ResourceRegistration.serializer(), payload)
-                }.onSuccess { plugin.mounts.add(it) }
+                }.onSuccess { sites.registerProgrammatic(plugin, it) }
             }
 
             HostSubjects.MESSAGE_POST -> {
@@ -536,6 +565,11 @@ internal class JvmHost(private val dirs: HostDirs) {
             HostSubjects.SHARED_CALL -> sharedCall(pluginId, payload)
             HostSubjects.SHARED_STREAM_PULL -> forwardToOwner(payload, HostSubjects.SHARED_STREAM_PULL)
             HostSubjects.SHARED_STREAM_CLOSE -> forwardToOwner(payload, HostSubjects.SHARED_STREAM_CLOSE)
+            HostSubjects.WS_SEND -> {
+                webSockets.send(ServiceWire.decode(WsSendRequest.serializer(), payload))
+                ByteArray(0)
+            }
+
             HostSubjects.MESSAGE_REQUEST -> messageRequest(plugin, payload)
             HostSubjects.MESSAGE_POST -> {
                 onPluginNotification(plugin, HostSubjects.MESSAGE_POST, payload)
@@ -772,6 +806,10 @@ internal class JvmHost(private val dirs: HostDirs) {
 
     fun stop() {
         plugins.values.forEach { plugin ->
+            webSockets.closeAll(plugin.moduleId)
+            sites.removePlugin(plugin.moduleId)
+        }
+        plugins.values.forEach { plugin ->
             runCatching { plugin.shutdown() }
         }
         plugins.values.forEach { plugin ->
@@ -794,10 +832,28 @@ internal class JvmHost(private val dirs: HostDirs) {
         return null
     }
 
+    /** 找 WebSocket 路由；与普通 HTTP 路由分开，避免 GET 抢握手请求。 */
+    fun matchWebSocket(path: String): Triple<JvmLoadedPlugin, RouteDescriptor, Map<String, String>>? {
+        for (plugin in plugins.values) {
+            for (route in plugin.routes) {
+                if (!route.websocket) continue
+                val params = matchPath(route.path, path) ?: continue
+                return Triple(plugin, route, params)
+            }
+        }
+        return null
+    }
+
     private fun matchPath(pattern: String, path: String): Map<String, String>? {
         val p = pattern.trim('/').split('/').filter { it.isNotEmpty() }
         val a = path.trim('/').split('/').filter { it.isNotEmpty() }
         if (p.size != a.size) return null
+        // 无通配的精确路由区分末尾 `/`：`/hello` 不能吞掉站点入口 `/hello/`
+        if (p.none { it.startsWith("{") }) {
+            val patternTrailing = pattern.length > 1 && pattern.endsWith('/')
+            val pathTrailing = path.length > 1 && path.endsWith('/')
+            if (patternTrailing != pathTrailing) return null
+        }
         val params = mutableMapOf<String, String>()
         for (i in p.indices) {
             val seg = p[i]
@@ -815,11 +871,13 @@ internal class JvmHost(private val dirs: HostDirs) {
         route: RouteDescriptor,
         request: HttpRequest,
         pathParameters: Map<String, String>,
+        user: UserSnapshot?,
     ): HttpRouteResponse {
         val wire = HttpRouteRequest(
             routeId = route.routeId,
             pathParameters = pathParameters,
             request = request,
+            user = user,
         )
         val payload = json.encodeToString(HttpRouteRequest.serializer(), wire).encodeToByteArray()
         val reply = requestPlugin(plugin.moduleId, KeelProtocol.SUBJECT_HTTP, payload, 30_000)

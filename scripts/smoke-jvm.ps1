@@ -58,6 +58,7 @@ $hostProcess = Start-Process -FilePath $gradlew -WorkingDirectory $repo -PassThr
 $base = "http://127.0.0.1:$Port"
 try {
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    $auth = @{ Authorization = 'Bearer hello' }
     $response = $null
     while (-not $response) {
         if ((Get-Date) -gt $deadline) { throw "等待 Host 就绪超时（${TimeoutSec}s），日志：$log" }
@@ -66,18 +67,80 @@ try {
         }
         Start-Sleep -Milliseconds 500
         try {
-            $response = Invoke-WebRequest "$base/api/hello/greeting?name=jvm" -UseBasicParsing -TimeoutSec 3
+            $response = Invoke-WebRequest "$base/api/hello/greeting?name=jvm" -Headers $auth `
+                -UseBasicParsing -TimeoutSec 3
         } catch { }
     }
 
     $greeting = ($response.Content | ConvertFrom-Json).data
     Write-Host "greeting: $($greeting | ConvertTo-Json -Compress)"
     if ($greeting.message -notmatch 'hello') { throw "greeting 响应异常：$($response.Content)" }
+    if ($greeting.user -ne 'hello') { throw "鉴权后 user 未注入：$($response.Content)" }
 
-    $echo = (Invoke-RestMethod "$base/api/hello/echo" -Method Post `
+    # 未登录 / 无权限：/api/ 下必须 401 / 403
+    $anonymous = Invoke-WebRequest "$base/api/hello/greeting" -UseBasicParsing -SkipHttpErrorCheck
+    if ($anonymous.StatusCode -ne 401) { throw "未登录应返回 401，实际 $($anonymous.StatusCode)" }
+    $guest = Invoke-WebRequest "$base/api/hello/greeting" -Headers @{ Authorization = 'Bearer guest' } `
+        -UseBasicParsing -SkipHttpErrorCheck
+    if ($guest.StatusCode -ne 403) { throw "无权限应返回 403，实际 $($guest.StatusCode)" }
+
+    $echo = (Invoke-RestMethod "$base/api/hello/echo" -Method Post -Headers $auth `
             -ContentType 'application/json' -Body '{"text":"jvm-smoke"}').data
     Write-Host "echo: $($echo | ConvertTo-Json -Compress)"
     if ($echo.echo -ne 'jvm-smoke') { throw "echo 响应异常：$($echo | ConvertTo-Json -Compress)" }
+
+    # 站点与静态挂载：根跳转、web index、private（bearer+permission）、storage files
+    $handler = [System.Net.Http.HttpClientHandler]::new()
+    $handler.AllowAutoRedirect = $false
+    $client = [System.Net.Http.HttpClient]::new($handler)
+    try {
+        $rootRedirect = $client.GetAsync("$base/").GetAwaiter().GetResult()
+        if ([int]$rootRedirect.StatusCode -ne 302) {
+            throw "根路径应 302，实际 $([int]$rootRedirect.StatusCode)"
+        }
+    } finally {
+        $client.Dispose()
+        $handler.Dispose()
+    }
+    $index = Invoke-WebRequest "$base/hello/" -UseBasicParsing
+    Write-Host "site /hello/: $($index.StatusCode) $($index.Headers['Content-Type'])"
+    if ($index.StatusCode -ne 200) { throw "/hello/ 应返回 index" }
+    $private = Invoke-WebRequest "$base/res/hello/private/index.html" -Headers $auth -UseBasicParsing
+    if ($private.StatusCode -ne 200) { throw "private 资源应 200，实际 $($private.StatusCode)" }
+    $storage = Invoke-WebRequest "$base/res/hello/files/hello.txt" -UseBasicParsing
+    if ($storage.StatusCode -ne 200 -or $storage.Content -notmatch 'hello storage') {
+        throw "storage 挂载异常：$($storage.StatusCode) $($storage.Content)"
+    }
+
+    # WebSocket 回显：握手 → 发文本 → 收文本
+    $ws = [System.Net.WebSockets.ClientWebSocket]::new()
+    $cts = [System.Threading.CancellationTokenSource]::new()
+    try {
+        $ws.ConnectAsync([Uri]"ws://127.0.0.1:$Port/ws/echo", $cts.Token).GetAwaiter().GetResult() | Out-Null
+        $payload = [Text.Encoding]::UTF8.GetBytes('ws-jvm')
+        $ws.SendAsync(
+            [System.ArraySegment[byte]]::new($payload),
+            [System.Net.WebSockets.WebSocketMessageType]::Text,
+            $true,
+            $cts.Token
+        ).GetAwaiter().GetResult() | Out-Null
+        $buffer = New-Object byte[] 1024
+        $received = $ws.ReceiveAsync(
+            [System.ArraySegment[byte]]::new($buffer),
+            $cts.Token
+        ).GetAwaiter().GetResult()
+        $text = [Text.Encoding]::UTF8.GetString($buffer, 0, $received.Count)
+        Write-Host "websocket: $text"
+        if ($text -ne 'ws-jvm') { throw "WebSocket 回显异常：$text" }
+        $ws.CloseAsync(
+            [System.Net.WebSockets.WebSocketCloseStatus]::NormalClosure,
+            'smoke',
+            $cts.Token
+        ).GetAwaiter().GetResult() | Out-Null
+    } finally {
+        $ws.Dispose()
+        $cts.Dispose()
+    }
 
     Write-Host "JVM 调试回路冒烟通过（$base）"
 } finally {

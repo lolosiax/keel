@@ -110,6 +110,7 @@ object JvmPluginWorker {
         JvmResources.reset()
         JvmPublicApi.reset()
         JvmHttpStreams.reset()
+        JvmWebSockets.reset()
         SharedStreams.reset()
         PublicApiBridge.install(JvmPublicApi)
 
@@ -206,6 +207,7 @@ object JvmPluginWorker {
         JvmRoutes.reset()
         JvmResources.reset()
         JvmHttpStreams.reset()
+        JvmWebSockets.reset()
         SharedStreams.reset()
         JvmPublicApi.reset()
     }
@@ -228,6 +230,9 @@ object JvmPluginWorker {
             KeelProtocol.SUBJECT_RESOURCE_CLOSE -> handleResourceClose(event)
             KeelProtocol.SUBJECT_AUTHN -> handleAuthn(event)
             KeelProtocol.SUBJECT_AUTHZ -> handleAuthz(event)
+            HostSubjects.WS_OPEN -> JvmWebSockets.open(event.payload)
+            HostSubjects.WS_FRAME -> JvmWebSockets.frame(event.payload)
+            HostSubjects.WS_CLOSE -> JvmWebSockets.close(event.payload)
             KeelProtocol.SUBJECT_MESSAGE -> handleMessage(event)
             HostSubjects.SHARED_CALL -> handleSharedCall(event)
             HostSubjects.PUBLIC_API_CREATE -> handleSharedCreate(event)

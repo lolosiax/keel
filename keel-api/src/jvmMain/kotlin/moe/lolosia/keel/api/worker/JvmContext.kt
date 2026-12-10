@@ -80,8 +80,8 @@ internal class JvmPluginContext(
         ).path
 }
 
-/** 一次 HTTP 请求的本地上下文。 */
-internal class JvmRequestContext(
+/** 一次 HTTP 请求的本地上下文；WebSocket 会话上下文在它之上扩展。 */
+internal open class JvmRequestContext(
     override val plugin: PluginContext,
     request: HttpRequest,
     pathParameters: Map<String, String>,
