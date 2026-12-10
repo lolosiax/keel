@@ -12,6 +12,7 @@ import org.gradle.api.Plugin
 import org.gradle.api.Project
 import org.gradle.api.file.CopySpec
 import org.gradle.api.file.DuplicatesStrategy
+import org.gradle.api.tasks.JavaExec
 import org.gradle.api.tasks.Sync
 import org.gradle.api.tasks.TaskProvider
 import org.gradle.api.tasks.bundling.Zip
@@ -174,6 +175,12 @@ class KeelPluginPackagingPlugin : Plugin<Project> {
             // 都要在 afterEvaluate 里给它加依赖，所以先用脚本里同样的 accessor 建出来
             kotlin.sourceSets.maybeCreate("nativeMain")
 
+            // JVM 调试目标必须在这里创建：KSP 在自己的 afterEvaluate 里按已存在的目标建
+            // `kspJvm` 配置，晚于这里就来不及挂处理器了。
+            val jvmDebug = (project.findProperty("keel.jvmDebug") as String?)
+                ?.toBooleanStrictOrNull() ?: false
+            if (jvmDebug) kotlin.jvm()
+
             configureApiSync(project)
 
             // KSP 在自己的 afterEvaluate 里创建 `ksp<target>` 配置并固定处理器 classpath，
@@ -185,7 +192,8 @@ class KeelPluginPackagingPlugin : Plugin<Project> {
             }
             project.configurations.configureEach { configuration ->
                 if (!extension.enabled) return@configureEach
-                if (nativeTargetOf(project, configuration.name) == null) return@configureEach
+                val isJvmKsp = jvmDebug && configuration.name == "kspJvm"
+                if (nativeTargetOf(project, configuration.name) == null && !isJvmKsp) return@configureEach
                 configuration.dependencies.addLater(
                     processorVersion.map {
                         project.dependencies.create("moe.lolosia.keel.toolchain:keel-plugin-ksp:$it")
@@ -411,6 +419,79 @@ class KeelPluginPackagingPlugin : Plugin<Project> {
                 serveMillis?.let { task.serveMillis.set(it) }
                 task.environment.set(extension.runEnvironment)
                 task.arguments.set(extension.runArguments)
+            }
+
+            // JVM 调试回路：开发清单 + keelRunJvm
+            val jvmDebug = (project.findProperty("keel.jvmDebug") as String?)
+                ?.toBooleanStrictOrNull() ?: false
+            if (jvmDebug) {
+                val kotlinExt = project.extensions.getByType(KotlinMultiplatformExtension::class.java)
+                val jvmCompilation = kotlinExt.targets.getByName("jvm").compilations.getByName("main")
+                val manifestId = readManifestId(manifest) ?: project.name
+                val devPluginsRootFile =
+                    project.layout.buildDirectory.dir("keel-dev/plugins").get().asFile
+                val devPluginsDir = java.io.File(devPluginsRootFile, manifestId)
+                val devPluginsPath = devPluginsRootFile.absolutePath
+
+                val devManifest = project.tasks.register("keelJvmDevManifest") { task ->
+                    task.group = "keel"
+                    task.description = "生成 JVM 调试清单（plugin.json + classpath.txt）"
+                    task.dependsOn("jvmMainClasses")
+                    val outDir = devPluginsDir
+                    val sourceManifest = manifest
+                    val mainClass = extension.jvmMainClass
+                    val runtime = project.configurations.findByName("jvmRuntimeClasspath")
+                    val outputDirs = jvmCompilation.output.classesDirs.files
+                    val resourcesDir = jvmCompilation.output.resourcesDir
+                    task.doLast {
+                        val out = outDir
+                        out.mkdirs()
+                        @Suppress("UNCHECKED_CAST")
+                        val base = JsonSlurper().parse(sourceManifest) as Map<String, Any?>
+                        val merged = LinkedHashMap(base)
+                        mainClass?.let { merged["mainClass"] = it }
+                        merged["protocolVersion"] = 1
+                        out.resolve("plugin.json").writeText(
+                            JsonOutput.prettyPrint(JsonOutput.toJson(merged)),
+                        )
+                        val lines = LinkedHashSet<String>()
+                        outputDirs.forEach { lines += it.absolutePath }
+                        resourcesDir?.let { lines += it.absolutePath }
+                        runtime?.files?.forEach { lines += it.absolutePath }
+                        out.resolve("classpath.txt").writeText(lines.joinToString("\n"))
+                    }
+                }
+
+                val sourceRuntime = project.configurations.getByName("jvmRuntimeClasspath")
+                val jvmHostConfiguration = project.configurations.create("keelJvmHost") { configuration ->
+                    configuration.isCanBeConsumed = false
+                    configuration.isCanBeResolved = true
+                    configuration.isVisible = false
+                    configuration.description = "keelRunJvm 使用的 Host（JVM 调试版）"
+                    configuration.attributes { attributes ->
+                        sourceRuntime.attributes.keySet().forEach { attributeKey ->
+                            @Suppress("UNCHECKED_CAST")
+                            val key = attributeKey as org.gradle.api.attributes.Attribute<Any>
+                            val value = sourceRuntime.attributes.getAttribute(key)
+                            if (value != null) attributes.attribute(key, value)
+                        }
+                    }
+                }
+                project.dependencies.add("keelJvmHost", "moe.lolosia.keel:keel-host:$version")
+
+                project.tasks.register("keelRunJvm", JavaExec::class.java) { task ->
+                    task.group = "keel"
+                    task.description = "启动 JVM 调试 Host 并加载当前插件（不触发 Native 编译）"
+                    task.dependsOn(devManifest)
+                    task.mainClass.set("moe.lolosia.keel.host.jvm.JvmMainKt")
+                    task.classpath = jvmHostConfiguration
+                    task.args(
+                        "--dev-plugins", devPluginsPath,
+                        "--http=$port",
+                        "--serve",
+                    )
+                    task.workingDir = project.projectDir
+                }
             }
         }
     }

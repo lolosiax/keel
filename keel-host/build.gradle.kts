@@ -73,6 +73,8 @@ val keelAbiIncludeDir = file("../keel-abi/src/nativeCpp")
 val databaseDef = file("src/nativeInterop/cinterop/keeldatabase.def")
 
 kotlin {
+    // 仅用于本地调试回路（见 doc/jvm-debug-runtime-design.md）
+    jvm()
     mingwX64 {
         compilations.getByName("main").cinterops.create("keeldatabase") {
             defFile = databaseDef
@@ -117,6 +119,10 @@ kotlin {
         getByName("mingwX64Main").kotlin.srcDir(cinteropDir)
         getByName("linuxArm64Main").kotlin.srcDir(cinteropDir)
         getByName("linuxX64Main").kotlin.srcDir(cinteropDir)
+        jvmMain.dependencies {
+            // Host ↔ 插件的唯一跨 ClassLoader ABI（parent-first）
+            implementation("moe.lolosia.keel:keel-abi-jvm:${libs.versions.keel.get()}")
+        }
         commonMain.dependencies {
             // 独立构建时从 Maven 取；在根 composite 下由本地构建替换
             api("moe.lolosia.keel:keel-api:${libs.versions.keel.get()}")

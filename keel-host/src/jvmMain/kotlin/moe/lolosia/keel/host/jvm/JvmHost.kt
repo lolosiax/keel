@@ -1,0 +1,945 @@
+package moe.lolosia.keel.host.jvm
+
+import java.io.File
+import java.net.URL
+import java.net.URLClassLoader
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.concurrent.Volatile
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import moe.lolosia.keel.api.PluginMetadata
+import moe.lolosia.keel.api.config.ConfigDocReply
+import moe.lolosia.keel.api.config.ConfigReadReply
+import moe.lolosia.keel.api.config.ConfigReadRequest
+import moe.lolosia.keel.api.config.ConfigScope
+import moe.lolosia.keel.api.config.ConfigWriteRequest
+import moe.lolosia.keel.api.host.CacheDirReply
+import moe.lolosia.keel.api.host.ClasspathOp
+import moe.lolosia.keel.api.host.ClasspathReply
+import moe.lolosia.keel.api.host.ClasspathRequest
+import moe.lolosia.keel.api.host.DataDirReply
+import moe.lolosia.keel.api.host.HostSubjects
+import moe.lolosia.keel.api.host.LogGetReply
+import moe.lolosia.keel.api.host.LogGetRequest
+import moe.lolosia.keel.api.host.LogSubscribeReply
+import moe.lolosia.keel.api.host.MaterializeReply
+import moe.lolosia.keel.api.host.MaterializeRequest
+import moe.lolosia.keel.api.host.PermissionCatalogReply
+import moe.lolosia.keel.api.log.LogLevel
+import moe.lolosia.keel.api.log.LogPage
+import moe.lolosia.keel.api.log.LogSiteCodec
+import moe.lolosia.keel.api.log.LogTextFormat
+import moe.lolosia.keel.api.messaging.Message
+import moe.lolosia.keel.api.res.ResourceRegistration
+import moe.lolosia.keel.api.service.ServiceWire
+import moe.lolosia.keel.api.share.PublicApiDeclareRequest
+import moe.lolosia.keel.api.share.PublicApiType
+import moe.lolosia.keel.api.share.SharedCall
+import moe.lolosia.keel.api.share.SharedCreateCommand
+import moe.lolosia.keel.api.share.SharedCreateReply
+import moe.lolosia.keel.api.share.SharedCreateRequest
+import moe.lolosia.keel.api.share.SharedHandleReply
+import moe.lolosia.keel.api.share.SharedRef
+import moe.lolosia.keel.api.share.SharedRegistration
+import moe.lolosia.keel.api.share.SharedStreamPullRequest
+import moe.lolosia.keel.api.share.SharedStreamRef
+import moe.lolosia.keel.api.storage.StorageOp
+import moe.lolosia.keel.api.storage.StorageReply
+import moe.lolosia.keel.api.storage.StorageRequest
+import moe.lolosia.keel.api.web.HttpRequest
+import moe.lolosia.keel.api.web.HttpRouteRequest
+import moe.lolosia.keel.api.web.HttpRouteResponse
+import moe.lolosia.keel.api.web.HttpStreamPull
+import moe.lolosia.keel.api.web.HttpStreamWire
+import moe.lolosia.keel.api.web.PermissionNode
+import moe.lolosia.keel.api.web.RouteDescriptor
+import moe.lolosia.keel.api.web.RouteRegistration
+import moe.lolosia.keel.abi.jvm.KeelHostBridge
+import moe.lolosia.keel.abi.jvm.KeelPluginRuntime
+import moe.lolosia.keel.abi.jvm.KeelProtocol
+import moe.lolosia.keel.classpath.Classpath
+import moe.lolosia.keel.classpath.EmptyClasspath
+import moe.lolosia.keel.classpath.classpathFromDirectory
+import moe.lolosia.keel.classpath.classpathFromZipFile
+import moe.lolosia.keel.classpath.full.CompositeClasspath
+import moe.lolosia.keel.host.HostDirs
+import moe.lolosia.keel.host.LogArchive
+import moe.lolosia.keel.host.currentTimeMillis
+
+private val json = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+    prettyPrint = false
+}
+
+/** 开发 / jvm-debug 包的 `plugin.json`（JVM 只关心其中一部分字段）。 */
+@Serializable
+internal data class JvmManifest(
+    val id: String,
+    val name: String = "",
+    val logTag: String? = null,
+    val version: String = "",
+    val entry: String = "",
+    val mainClass: String? = null,
+    val protocolVersion: Int = 1,
+    val provides: List<String> = emptyList(),
+    val requires: List<String> = emptyList(),
+    val resources: String = "resources/",
+    val description: String = "",
+    val authors: List<String> = emptyList(),
+    val color: String? = null,
+) {
+    val logName: String get() = logTag?.takeIf { it.isNotBlank() } ?: name.ifBlank { id }
+}
+
+internal class JvmLoadedPlugin(
+    val moduleId: Long,
+    val manifest: JvmManifest,
+    val loader: ClassLoader,
+    val classpath: Classpath,
+    val cacheDir: String,
+    val dataDir: String,
+) {
+    @Volatile
+    private var runtime: KeelPluginRuntime? = null
+
+    private val pendingEvents = mutableListOf<PendingEvent>()
+    private val lock = Any()
+
+    @Volatile
+    var thread: Thread? = null
+
+    val routes = CopyOnWriteArrayList<RouteDescriptor>()
+    val permissions = CopyOnWriteArrayList<PermissionNode>()
+    val mounts = CopyOnWriteArrayList<ResourceRegistration>()
+
+    private class PendingEvent(
+        val type: Int,
+        val subject: Long,
+        val correlation: Long,
+        val status: Int,
+        val source: Long,
+        val payload: ByteArray,
+    )
+
+    /**
+     * 初始化完成前先把入站事件缓存下来。
+     *
+     * 插件可能在自己的 `onEnable` 里发起跨插件调用；Host 反向投递时 Worker 仍在初始化，
+     * 这时不能丢事件，等 [attach] 后再按序补发。
+     */
+    fun attach(runtime: KeelPluginRuntime) {
+        val queued: List<PendingEvent>
+        synchronized(lock) {
+            this.runtime = runtime
+            queued = pendingEvents.toList()
+            pendingEvents.clear()
+        }
+        queued.forEach { event ->
+            runtime.deliver(event.type, event.subject, event.correlation, event.status, event.source, event.payload)
+        }
+    }
+
+    fun deliver(type: Int, subject: Long, correlation: Long, status: Int, source: Long, payload: ByteArray) {
+        val runtime = synchronized(lock) {
+            val current = this.runtime
+            if (current == null) {
+                pendingEvents += PendingEvent(type, subject, correlation, status, source, payload)
+            }
+            current
+        }
+        runtime?.deliver(type, subject, correlation, status, source, payload)
+    }
+
+    fun shutdown() {
+        runtime?.shutdown()
+    }
+
+    fun metadata(): PluginMetadata = PluginMetadata(
+        id = manifest.id,
+        name = manifest.name,
+        version = manifest.version,
+        entry = manifest.entry,
+        description = manifest.description,
+        authors = manifest.authors,
+        color = manifest.color,
+    )
+}
+
+private class SharedEntry(
+    val owner: Long,
+    val types: Set<String>,
+    val overrides: Set<String>,
+)
+
+/**
+ * JVM 调试 Host。
+ *
+ * 负责插件发现 / ClassLoader、Host 服务（配置 / 存储 / 资源 / 公开对象路由）以及
+ * Ktor HTTP 入口。所有与插件的数据交换都只经过 `KeelHostBridge` 与 `KeelPluginRuntime`。
+ */
+internal class JvmHost(private val dirs: HostDirs) {
+
+    val plugins = ConcurrentHashMap<Long, JvmLoadedPlugin>()
+    private val byManifestId = ConcurrentHashMap<String, JvmLoadedPlugin>()
+
+    private val pending = ConcurrentHashMap<Long, CompletableFuture<ByteArray>>()
+    private val correlation = AtomicLong(1)
+    private val nextModuleId = AtomicLong(1)
+    private val nextHandle = AtomicLong(1000)
+    private val nextLoadSeq = AtomicLong(1)
+
+    private class Declaration(val pluginId: Long, val hasBase: Boolean)
+
+    private val declarations = ConcurrentHashMap<String, Declaration>()
+    private val singletons = ConcurrentHashMap<String, Long>()
+    private val shared = ConcurrentHashMap<Long, SharedEntry>()
+
+    private val hostClasspath: Classpath = runCatching { classpathFromDirectory(File(".").absolutePath) }
+        .getOrElse { EmptyClasspath }
+
+    fun loadAll(root: File) {
+        val entries = root.listFiles()?.sortedBy { it.name }.orEmpty()
+        for (entry in entries) {
+            try {
+                when {
+                    entry.isDirectory -> loadDirectory(entry)
+                    entry.name.endsWith(".jar") -> loadJar(entry)
+                    entry.name.endsWith(".keel") ->
+                        warn("JVM 调试 Host 不加载 .keel（${entry.name}），请使用 jvm-debug jar")
+                    else -> Unit
+                }
+            } catch (t: Throwable) {
+                error("插件加载失败：${entry.name}：${t.message}")
+                t.printStackTrace()
+            }
+        }
+        info("已加载 ${plugins.size} 个插件：${plugins.values.joinToString { it.manifest.id }}")
+    }
+
+    private fun loadDirectory(dir: File) {
+        val manifestFile = File(dir, "plugin.json")
+        if (!manifestFile.isFile) return
+        val manifest = json.decodeFromString<JvmManifest>(manifestFile.readText())
+        val classpathFile = File(dir, "classpath.txt")
+        val entries = if (classpathFile.isFile) {
+            classpathFile.readLines().map { it.trim() }.filter { it.isNotEmpty() }.map(::File)
+        } else {
+            emptyList()
+        }
+        val urls = entries.map { it.toURI().toURL() }.toTypedArray()
+        val classpath = buildClasspath(entries, manifest)
+        loadPlugin(manifest, urls, classpath)
+    }
+
+    private fun loadJar(jar: File) {
+        val manifestText = runCatching {
+            java.util.zip.ZipFile(jar).use { zip ->
+                val entry = zip.getEntry("plugin.json") ?: return@use null
+                zip.getInputStream(entry).use { it.readBytes().decodeToString() }
+            }
+        }.getOrNull() ?: return
+        val manifest = json.decodeFromString<JvmManifest>(manifestText)
+        val urls = arrayOf<URL>(jar.toURI().toURL())
+        val classpath = runCatching {
+            classpathFromZipFile(jar.absolutePath, manifest.resources)
+        }.getOrElse { EmptyClasspath }
+        loadPlugin(manifest, urls, classpath)
+    }
+
+    private fun buildClasspath(entries: List<File>, manifest: JvmManifest): Classpath {
+        var cp: Classpath = EmptyClasspath
+        for (entry in entries) {
+            val next = runCatching {
+                if (entry.isDirectory) classpathFromDirectory(entry.absolutePath)
+                else classpathFromZipFile(entry.absolutePath, if (entry.name.endsWith(".jar")) manifest.resources else "")
+            }.getOrElse { continue }
+            cp = if (cp === EmptyClasspath) next else CompositeClasspath(next, cp)
+        }
+        return cp
+    }
+
+    private fun loadPlugin(manifest: JvmManifest, urls: Array<URL>, classpath: Classpath) {
+        if (byManifestId.containsKey(manifest.id)) {
+            warn("忽略重复插件 id=${manifest.id}")
+            return
+        }
+        val moduleId = nextModuleId.getAndIncrement()
+        val loadSeq = nextLoadSeq.getAndIncrement()
+        val cacheDir = File(dirs.cacheRoot, "plugins/${manifest.id}/$loadSeq").apply { mkdirs() }
+        val dataDir = File(dirs.dataRoot, "data/${manifest.id}").apply { mkdirs() }
+
+        val parent = KeelHostBridge::class.java.classLoader
+        val loader = JvmPluginClassLoader(urls, parent)
+        val plugin = JvmLoadedPlugin(
+            moduleId = moduleId,
+            manifest = manifest,
+            loader = loader,
+            classpath = classpath,
+            cacheDir = cacheDir.absolutePath,
+            dataDir = dataDir.absolutePath,
+        )
+        val bridge = JvmHostBridgeImpl(moduleId, this)
+
+        val mainClass = manifest.mainClass?.takeIf { it.isNotBlank() }
+            ?: manifest.entry.takeIf { it.contains('.') }
+            ?: error("插件 ${manifest.id} 缺少 mainClass，无法在 JVM 上加载")
+
+        val routesObject = loadObject("$mainClass".substringBeforeLast('.') + ".KeelPluginRoutes", loader)
+        val publicApiObject = loadObject("$mainClass".substringBeforeLast('.') + ".KeelPluginPublicApi", loader)
+        val injectorObject = loadObject("$mainClass".substringBeforeLast('.') + ".KeelPluginInjector", loader)
+
+        // 先登记再启动：`enterJvm` 初始化期间就会反向请求 Host（元信息 / 目录 / 配置）
+        plugins[moduleId] = plugin
+        byManifestId[manifest.id] = plugin
+
+        val started = CompletableFuture<KeelPluginRuntime>()
+        val thread = Thread({
+            try {
+                val workerClass = Class.forName(
+                    "moe.lolosia.keel.api.worker.JvmPluginWorker",
+                    true,
+                    loader,
+                )
+                val method = workerClass.getMethod(
+                    "enterJvm",
+                    KeelHostBridge::class.java,
+                    String::class.java,
+                    Any::class.java,
+                    Any::class.java,
+                    Any::class.java,
+                )
+                val runtime = method.invoke(
+                    null,
+                    bridge,
+                    mainClass,
+                    routesObject,
+                    publicApiObject,
+                    injectorObject,
+                ) as KeelPluginRuntime
+                started.complete(runtime)
+                runtime.awaitTermination()
+            } catch (t: Throwable) {
+                started.completeExceptionally(t)
+                warn("插件 ${manifest.id} 运行时退出：${t.message}")
+            }
+        }, "keel-plugin-${manifest.id}")
+        thread.contextClassLoader = loader
+        thread.start()
+
+        val runtime = started.get(30, TimeUnit.SECONDS)
+        plugin.attach(runtime)
+        plugin.thread = thread
+        info("已启动插件 ${manifest.id}（module=$moduleId，main=$mainClass）")
+    }
+
+    private fun loadObject(name: String, loader: ClassLoader): Any? =
+        runCatching {
+            val clazz = Class.forName(name, true, loader)
+            clazz.getField("INSTANCE").get(null)
+        }.getOrNull()
+
+    // —— Host → 插件 ——
+
+    fun requestPlugin(pluginId: Long, subject: Long, payload: ByteArray, timeoutMs: Long = 15_000): ByteArray {
+        val plugin = plugins[pluginId] ?: throw IllegalStateException("插件 $pluginId 不在线")
+        val corr = correlation.getAndIncrement()
+        val future = CompletableFuture<ByteArray>()
+        pending[corr] = future
+        plugin.deliver(KeelProtocol.EVENT_COMMAND, subject, corr, KeelProtocol.STATUS_OK, 0, payload)
+        return try {
+            future.get(timeoutMs, TimeUnit.MILLISECONDS)
+        } finally {
+            pending.remove(corr)
+        }
+    }
+
+    fun deliverOneWay(pluginId: Long, subject: Long, payload: ByteArray) {
+        plugins[pluginId]?.deliver(
+            KeelProtocol.EVENT_COMMAND,
+            subject,
+            0,
+            KeelProtocol.STATUS_OK,
+            0,
+            payload,
+        )
+    }
+
+    // —— KeelHostBridge 回调 ——
+
+    fun onRespond(correlation: Long, payload: ByteArray) {
+        pending.remove(correlation)?.complete(payload)
+    }
+
+    fun onFail(correlation: Long, code: Int, message: String) {
+        pending.remove(correlation)?.completeExceptionally(IllegalStateException(message))
+    }
+
+    fun onPost(pluginId: Long, type: Int, subject: Long, payload: ByteArray) {
+        val plugin = plugins[pluginId] ?: return
+        when (type) {
+            KeelProtocol.EVENT_LOG -> onPluginLog(plugin, subject.toInt(), payload)
+            KeelProtocol.EVENT_COMMAND -> onPluginNotification(plugin, subject, payload)
+            else -> Unit
+        }
+    }
+
+    private fun onPluginLog(plugin: JvmLoadedPlugin, levelOrdinal: Int, payload: ByteArray) {
+        val text = payload.decodeToString()
+        val decoded = LogSiteCodec.decode(text)
+        val module = decoded?.module ?: plugin.manifest.logName
+        val message = decoded?.message ?: text
+        val level = LogLevel.entries.getOrElse(levelOrdinal) { LogLevel.INFO }
+        LogArchive.append(
+            level = level,
+            module = module,
+            site = decoded?.site,
+            source = null,
+            moduleAnsi = null,
+            sourceAnsi = null,
+            message = message,
+            error = null,
+        )
+        println("[$module] $message")
+    }
+
+    private fun onPluginNotification(plugin: JvmLoadedPlugin, subject: Long, payload: ByteArray) {
+        when (subject) {
+            KeelProtocol.SUBJECT_ROUTE_REGISTER -> {
+                val registration = runCatching {
+                    json.decodeFromString<RouteRegistration>(payload.decodeToString())
+                }.getOrElse {
+                    warn("路由注册解析失败：${it.message}")
+                    return
+                }
+                plugin.routes.clear()
+                plugin.routes.addAll(registration.routes)
+                plugin.permissions.clear()
+                plugin.permissions.addAll(registration.permissions)
+                info("插件 ${plugin.manifest.id} 注册了 ${registration.routes.size} 条路由")
+            }
+
+            HostSubjects.RESOURCE_REGISTER -> {
+                runCatching {
+                    ServiceWire.decode(ResourceRegistration.serializer(), payload)
+                }.onSuccess { plugin.mounts.add(it) }
+            }
+
+            HostSubjects.MESSAGE_POST -> {
+                val message = runCatching {
+                    ServiceWire.decode(Message.serializer(), payload)
+                }.getOrNull() ?: return
+                val target = byManifestId[message.target] ?: return
+                deliverOneWay(
+                    target.moduleId,
+                    KeelProtocol.SUBJECT_MESSAGE,
+                    ServiceWire.encode(
+                        Message.serializer(),
+                        message.copy(source = plugin.manifest.id),
+                    ),
+                )
+            }
+
+            else -> Unit
+        }
+    }
+
+    fun onRequest(pluginId: Long, subject: Long, payload: ByteArray): ByteArray {
+        val plugin = plugins[pluginId] ?: throw IllegalStateException("插件 $pluginId 不在线")
+        return when (subject) {
+            HostSubjects.PLUGIN_INFO -> ServiceWire.encode(
+                PluginMetadata.serializer(),
+                plugin.metadata(),
+            )
+
+            HostSubjects.CACHE_DIR -> ServiceWire.encode(
+                CacheDirReply.serializer(),
+                CacheDirReply(plugin.cacheDir),
+            )
+
+            HostSubjects.DATA_DIR -> ServiceWire.encode(
+                DataDirReply.serializer(),
+                DataDirReply(plugin.dataDir),
+            )
+
+            HostSubjects.CONFIG_READ -> readConfig(plugin, payload)
+            HostSubjects.CONFIG_WRITE -> writeConfig(plugin, payload)
+            HostSubjects.STORAGE -> storage(plugin, payload)
+            HostSubjects.CLASSPATH -> classpath(plugin, payload)
+            HostSubjects.MATERIALIZE -> materialize(plugin, payload)
+            HostSubjects.PERMISSION_CATALOG -> ServiceWire.encode(
+                PermissionCatalogReply.serializer(),
+                PermissionCatalogReply(plugins.values.flatMap { it.permissions }),
+            )
+
+            HostSubjects.DEBUG_MODULE -> plugin.manifest.id.encodeToByteArray()
+            HostSubjects.LOG_FETCH -> ServiceWire.encode(
+                LogPage.serializer(),
+                LogPage(firstId = LogArchive.firstId(), nextId = LogArchive.nextId()),
+            )
+
+            HostSubjects.LOG_GET -> {
+                val request = ServiceWire.decode(LogGetRequest.serializer(), payload)
+                ServiceWire.encode(LogGetReply.serializer(), LogGetReply(LogArchive.get(request.id)))
+            }
+
+            HostSubjects.LOG_SUBSCRIBE -> ServiceWire.encode(
+                LogSubscribeReply.serializer(),
+                LogSubscribeReply(0, 0, LogArchive.firstId(), LogArchive.nextId()),
+            )
+
+            HostSubjects.LOG_UNSUBSCRIBE,
+            HostSubjects.AUTH_INVALIDATE,
+            HostSubjects.AUTHZ_INVALIDATE,
+            HostSubjects.SSE_BROADCAST,
+            HostSubjects.CONSOLE_INPUT,
+            -> ByteArray(0)
+
+            HostSubjects.PUBLIC_API_DECLARE -> {
+                val request = ServiceWire.decode(PublicApiDeclareRequest.serializer(), payload)
+                request.types.forEach {
+                    declarations[it.typeId] = Declaration(pluginId, hasBase = it.hasBase)
+                }
+                ByteArray(0)
+            }
+
+            HostSubjects.PUBLIC_API_REGISTER -> registerShared(pluginId, payload)
+            HostSubjects.PUBLIC_API_SINGLETON -> {
+                val typeId = payload.decodeToString()
+                val handle = singletons[typeId]
+                    ?: throw IllegalStateException("类型 $typeId 没有登记单例")
+                ServiceWire.encode(SharedHandleReply.serializer(), SharedHandleReply(handle))
+            }
+
+            HostSubjects.PUBLIC_API_RELEASE -> {
+                val ref = ServiceWire.decode(SharedRef.serializer(), payload)
+                shared.remove(ref.handle)?.let { entry ->
+                    if (entry.owner == pluginId) {
+                        singletons.entries.removeAll { it.value == ref.handle }
+                    }
+                }
+                ByteArray(0)
+            }
+
+            HostSubjects.PUBLIC_API_CREATE -> createShared(pluginId, payload)
+            HostSubjects.SHARED_CALL -> sharedCall(pluginId, payload)
+            HostSubjects.SHARED_STREAM_PULL -> forwardToOwner(payload, HostSubjects.SHARED_STREAM_PULL)
+            HostSubjects.SHARED_STREAM_CLOSE -> forwardToOwner(payload, HostSubjects.SHARED_STREAM_CLOSE)
+            HostSubjects.MESSAGE_REQUEST -> messageRequest(plugin, payload)
+            HostSubjects.MESSAGE_POST -> {
+                onPluginNotification(plugin, HostSubjects.MESSAGE_POST, payload)
+                ByteArray(0)
+            }
+
+            else -> throw IllegalArgumentException("JVM Host 没有 subject=$subject 的处理器")
+        }
+    }
+
+    // —— 配置 / 存储 / 资源 ——
+
+    private fun configFile(plugin: JvmLoadedPlugin, scope: ConfigScope): File =
+        when (scope) {
+            ConfigScope.MAIN -> File(dirs.dataRoot, "application.json")
+            ConfigScope.PLUGIN -> File(dirs.dataRoot, "config/plugins/${plugin.manifest.id}.json")
+        }
+
+    private fun readConfig(plugin: JvmLoadedPlugin, payload: ByteArray): ByteArray {
+        val request = ServiceWire.decode(ConfigReadRequest.serializer(), payload)
+        val file = configFile(plugin, request.scope)
+        val root: JsonElement = if (file.isFile) {
+            runCatching { json.parseToJsonElement(file.readText()) }.getOrElse { JsonObject(emptyMap()) }
+        } else if (request.scope == ConfigScope.MAIN) {
+            // 与 Native 的 application.yaml 默认值对齐，避免调试时缺少 server.name
+            JsonObject(
+                mapOf(
+                    "server" to JsonObject(
+                        mapOf(
+                            "name" to JsonPrimitive("keel"),
+                            "port" to JsonPrimitive(7191),
+                        ),
+                    ),
+                ),
+            )
+        } else {
+            JsonObject(emptyMap())
+        }
+        val node = navigate(root, request.path)
+        val reply = if (node == null) ConfigReadReply(false, null) else ConfigReadReply(true, node.toString())
+        return ServiceWire.encode(ConfigReadReply.serializer(), reply)
+    }
+
+    private fun writeConfig(plugin: JvmLoadedPlugin, payload: ByteArray): ByteArray {
+        val request = ServiceWire.decode(ConfigWriteRequest.serializer(), payload)
+        val file = configFile(plugin, request.scope)
+        val current: JsonObject = if (file.isFile) {
+            runCatching { json.parseToJsonElement(file.readText()) as? JsonObject }
+                .getOrNull() ?: JsonObject(emptyMap())
+        } else {
+            JsonObject(emptyMap())
+        }
+        val value = json.parseToJsonElement(request.value)
+        val merged = if (request.path.isBlank()) {
+            value as? JsonObject ?: current
+        } else {
+            setAt(current, request.path.split('.').filter { it.isNotEmpty() }, value)
+        }
+        file.parentFile?.mkdirs()
+        file.writeText(merged.toString())
+        return ServiceWire.encode(ConfigDocReply.serializer(), ConfigDocReply(merged.toString()))
+    }
+
+    private fun navigate(root: JsonElement, path: String): JsonElement? {
+        if (path.isBlank()) return root
+        var current: JsonElement = root
+        for (segment in path.split('.')) {
+            if (segment.isEmpty()) continue
+            current = (current as? JsonObject)?.get(segment) ?: return null
+        }
+        return current
+    }
+
+    private fun setAt(root: JsonObject, segments: List<String>, value: JsonElement): JsonObject {
+        if (segments.isEmpty()) return value as? JsonObject ?: root
+        val head = segments.first()
+        val rest = segments.drop(1)
+        val existing = root[head]
+        val child = if (rest.isEmpty()) value else setAt(existing as? JsonObject ?: JsonObject(emptyMap()), rest, value)
+        return JsonObject(root + (head to child))
+    }
+
+    private fun storage(plugin: JvmLoadedPlugin, payload: ByteArray): ByteArray {
+        val request = ServiceWire.decode(StorageRequest.serializer(), payload)
+        val file = safeFile(File(plugin.dataDir), request.path)
+        val data = when (request.op) {
+            StorageOp.READ -> if (file.isFile) runCatching { file.readBytes() }.getOrNull() else null
+            StorageOp.WRITE -> {
+                val bytes = request.data ?: ByteArray(0)
+                require(bytes.size <= 8 * 1024 * 1024) { "存储对象超过 8 MB" }
+                file.parentFile?.mkdirs()
+                file.writeBytes(bytes)
+                null
+            }
+
+            StorageOp.DELETE -> {
+                if (file.isFile) file.delete()
+                null
+            }
+        }
+        return ServiceWire.encode(StorageReply.serializer(), StorageReply(data))
+    }
+
+    private fun classpath(plugin: JvmLoadedPlugin, payload: ByteArray): ByteArray {
+        val request = ServiceWire.decode(ClasspathRequest.serializer(), payload)
+        val cp: Classpath = when (val namespace = request.pluginId) {
+            null -> plugin.classpath
+            "moe.lolosia.keel.api.host.ClasspathNames.HOST", "__host__" -> hostClasspath
+            else -> byManifestId[namespace]?.classpath ?: hostClasspath
+        }
+        val reply = when (request.op) {
+            ClasspathOp.READ -> ClasspathReply(bytes = cp.read(request.path))
+            ClasspathOp.EXISTS -> ClasspathReply(exists = cp.exists(request.path))
+            ClasspathOp.LIST -> ClasspathReply(entries = cp.list(request.path))
+        }
+        return ServiceWire.encode(ClasspathReply.serializer(), reply)
+    }
+
+    private fun materialize(plugin: JvmLoadedPlugin, payload: ByteArray): ByteArray {
+        val request = ServiceWire.decode(MaterializeRequest.serializer(), payload)
+        val target = safeFile(File(plugin.cacheDir, "materialized"), request.path)
+        val bytes = plugin.classpath.read(request.path)
+        if (bytes != null) {
+            target.parentFile?.mkdirs()
+            target.writeBytes(bytes)
+            return ServiceWire.encode(MaterializeReply.serializer(), MaterializeReply(target.absolutePath))
+        }
+        val entries = plugin.classpath.list(request.path)
+        if (entries.isEmpty()) throw IllegalArgumentException("资源不存在：${request.path}")
+        for (entry in entries) {
+            val content = plugin.classpath.read(entry) ?: continue
+            val file = safeFile(File(plugin.cacheDir, "materialized"), entry)
+            file.parentFile?.mkdirs()
+            file.writeBytes(content)
+        }
+        return ServiceWire.encode(MaterializeReply.serializer(), MaterializeReply(target.absolutePath))
+    }
+
+    private fun safeFile(root: File, path: String): File {
+        val normalized = path.replace('\\', '/')
+        require(normalized.isNotEmpty() && !normalized.startsWith("/")) { "非法路径：$path" }
+        require(normalized.split('/').none { it == ".." || it.isEmpty() }) { "非法路径：$path" }
+        require(!Regex("^[A-Za-z]:").containsMatchIn(normalized)) { "非法路径：$path" }
+        return File(root, normalized)
+    }
+
+    // —— Public API ——
+
+    private fun registerShared(pluginId: Long, payload: ByteArray): ByteArray {
+        val registration = ServiceWire.decode(SharedRegistration.serializer(), payload)
+        val handle = nextHandle.getAndIncrement()
+        val types = (listOf(registration.typeId) + registration.interfaces).toSet()
+        shared[handle] = SharedEntry(pluginId, types, registration.overrides.toSet())
+        if (registration.singleton) singletons[registration.typeId] = handle
+        declarations.putIfAbsent(registration.typeId, Declaration(pluginId, hasBase = false))
+        return ServiceWire.encode(SharedHandleReply.serializer(), SharedHandleReply(handle))
+    }
+
+    private fun createShared(callerId: Long, payload: ByteArray): ByteArray {
+        val request = ServiceWire.decode(SharedCreateRequest.serializer(), payload)
+        val provider = declarations[request.typeId]?.pluginId
+            ?: singletons[request.typeId]?.let { shared[it]?.owner }
+            ?: throw IllegalStateException("类型 ${request.typeId} 没有声明方")
+        val handle = nextHandle.getAndIncrement()
+        val command = ServiceWire.encode(
+            SharedCreateCommand.serializer(),
+            SharedCreateCommand(request.typeId, handle),
+        )
+        val replyBytes = requestPlugin(provider, HostSubjects.PUBLIC_API_CREATE, command)
+        val reply = ServiceWire.decode(SharedCreateReply.serializer(), replyBytes)
+        val types = (setOf(request.typeId) + reply.interfaces).toSet()
+        shared[handle] = SharedEntry(provider, types, reply.overrides.toSet())
+        return ServiceWire.encode(SharedHandleReply.serializer(), SharedHandleReply(handle))
+    }
+
+    private fun sharedCall(callerId: Long, payload: ByteArray): ByteArray {
+        val call = ServiceWire.decode(SharedCall.serializer(), payload)
+        val entry = shared[call.handle]
+            ?: throw IllegalStateException("共享对象已关闭：${call.handle}")
+        if (call.typeId !in entry.types) {
+            throw IllegalArgumentException("句柄 ${call.handle} 未导出类型 ${call.typeId}")
+        }
+        // 有影子（hasBase）的类型，基类调用交给声明方；纯接口 / 无基类类型仍归实例所有者。
+        val declaration = declarations[call.typeId]
+        val target = if (call.owner) {
+            entry.owner
+        } else if (declaration?.hasBase == true) {
+            declaration.pluginId
+        } else {
+            entry.owner
+        }
+        val forwarded = ServiceWire.encode(
+            SharedCall.serializer(),
+            call.copy(overrides = entry.overrides.sorted()),
+        )
+        return requestPlugin(target, HostSubjects.SHARED_CALL, forwarded)
+    }
+
+    private fun forwardToOwner(payload: ByteArray, subject: Long): ByteArray {
+        val handle = when (subject) {
+            HostSubjects.SHARED_STREAM_PULL ->
+                ServiceWire.decode(SharedStreamPullRequest.serializer(), payload).handle
+
+            else -> ServiceWire.decode(SharedStreamRef.serializer(), payload).handle
+        }
+        val entry = shared[handle] ?: throw IllegalStateException("共享对象已关闭：$handle")
+        return requestPlugin(entry.owner, subject, payload)
+    }
+
+    private fun messageRequest(plugin: JvmLoadedPlugin, payload: ByteArray): ByteArray {
+        val message = ServiceWire.decode(Message.serializer(), payload)
+        val target = byManifestId[message.target]
+            ?: throw IllegalStateException("消息目标不可用：${message.target}")
+        val forwarded = ServiceWire.encode(
+            Message.serializer(),
+            message.copy(source = plugin.manifest.id),
+        )
+        return requestPlugin(target.moduleId, KeelProtocol.SUBJECT_MESSAGE, forwarded)
+    }
+
+    // —— 日志 ——
+
+    fun info(message: String) {
+        println("[Host] $message")
+    }
+
+    fun warn(message: String) {
+        println("[Host] WARN: $message")
+    }
+
+    fun error(message: String) {
+        System.err.println("[Host] ERROR: $message")
+    }
+
+    fun stop() {
+        plugins.values.forEach { plugin ->
+            runCatching { plugin.shutdown() }
+        }
+        plugins.values.forEach { plugin ->
+            runCatching { plugin.thread?.join(3_000) }
+        }
+    }
+
+    // —— HTTP ——
+
+    fun routeCount(): Int = plugins.values.sumOf { it.routes.size }
+
+    fun match(method: String, path: String): Triple<JvmLoadedPlugin, RouteDescriptor, Map<String, String>>? {
+        for (plugin in plugins.values) {
+            for (route in plugin.routes) {
+                if (!route.method.equals(method, ignoreCase = true) || route.websocket) continue
+                val params = matchPath(route.path, path) ?: continue
+                return Triple(plugin, route, params)
+            }
+        }
+        return null
+    }
+
+    private fun matchPath(pattern: String, path: String): Map<String, String>? {
+        val p = pattern.trim('/').split('/').filter { it.isNotEmpty() }
+        val a = path.trim('/').split('/').filter { it.isNotEmpty() }
+        if (p.size != a.size) return null
+        val params = mutableMapOf<String, String>()
+        for (i in p.indices) {
+            val seg = p[i]
+            if (seg.startsWith("{") && seg.endsWith("}")) {
+                params[seg.substring(1, seg.length - 1)] = a[i]
+            } else if (seg != a[i]) {
+                return null
+            }
+        }
+        return params
+    }
+
+    fun handleHttp(
+        plugin: JvmLoadedPlugin,
+        route: RouteDescriptor,
+        request: HttpRequest,
+        pathParameters: Map<String, String>,
+    ): HttpRouteResponse {
+        val wire = HttpRouteRequest(
+            routeId = route.routeId,
+            pathParameters = pathParameters,
+            request = request,
+        )
+        val payload = json.encodeToString(HttpRouteRequest.serializer(), wire).encodeToByteArray()
+        val reply = requestPlugin(plugin.moduleId, KeelProtocol.SUBJECT_HTTP, payload, 30_000)
+        return json.decodeFromString(HttpRouteResponse.serializer(), reply.decodeToString())
+    }
+
+    fun pullHttpStream(plugin: JvmLoadedPlugin, streamId: String): HttpStreamWireChunks {
+        val chunks = mutableListOf<ByteArray>()
+        var eof = false
+        while (!eof) {
+            val payload = ServiceWire.encode(HttpStreamPull.serializer(), HttpStreamPull(streamId))
+            val reply = requestPlugin(
+                plugin.moduleId,
+                KeelProtocol.SUBJECT_HTTP_STREAM_PULL,
+                payload,
+                30_000,
+            )
+            val chunk = HttpStreamWire.decode(reply)
+            if (chunk.bytes.isNotEmpty()) chunks += chunk.bytes
+            eof = chunk.eof
+            if (chunk.pending) continue
+            if (chunk.bytes.isEmpty() && !chunk.eof) continue
+        }
+        return HttpStreamWireChunks(chunks)
+    }
+
+    fun closeHttpStream(plugin: JvmLoadedPlugin, streamId: String) {
+        runCatching {
+            requestPlugin(
+                plugin.moduleId,
+                KeelProtocol.SUBJECT_HTTP_STREAM_CLOSE,
+                ServiceWire.encode(HttpStreamPull.serializer(), HttpStreamPull(streamId)),
+                5_000,
+            )
+        }
+    }
+}
+
+internal class HttpStreamWireChunks(val chunks: List<ByteArray>)
+
+/** 一个插件的 Host 侧字节通道。 */
+private class JvmHostBridgeImpl(
+    override val pluginId: Long,
+    private val host: JvmHost,
+) : KeelHostBridge {
+
+    override fun post(type: Int, subject: Long, payload: ByteArray) {
+        host.onPost(pluginId, type, subject, payload)
+    }
+
+    override fun request(subject: Long, payload: ByteArray): ByteArray =
+        host.onRequest(pluginId, subject, payload)
+
+    override fun respond(correlation: Long, payload: ByteArray) {
+        host.onRespond(correlation, payload)
+    }
+
+    override fun fail(correlation: Long, code: Int, message: String) {
+        host.onFail(correlation, code, message)
+    }
+}
+
+/** 插件 ClassLoader：JDK / kotlin / bootstrap 走 parent-first，其余 child-first。 */
+internal class JvmPluginClassLoader(
+    urls: Array<URL>,
+    parent: ClassLoader,
+) : URLClassLoader(urls, parent) {
+
+    override fun loadClass(name: String, resolve: Boolean): Class<*> {
+        if (isParentFirst(name)) return super.loadClass(name, resolve)
+        synchronized(getClassLoadingLock(name)) {
+            findLoadedClass(name)?.let { return it }
+            return try {
+                findClass(name)
+            } catch (_: ClassNotFoundException) {
+                super.loadClass(name, resolve)
+            }
+        }
+    }
+
+    private fun isParentFirst(name: String): Boolean =
+        name.startsWith("java.") ||
+            name.startsWith("javax.") ||
+            name.startsWith("jdk.") ||
+            name.startsWith("kotlin.") ||
+            name.startsWith("moe.lolosia.keel.abi.jvm.")
+}
+
+/**
+ * JVM 调试 Host 的启动入口。
+ *
+ * @param serveMillis null 表示启动、体检后退出；0 表示一直服务；其它值表示服务时长
+ */
+fun runJvmHost(pluginsDir: String, cacheDir: String?, serveMillis: Long?, httpPort: Int?) {
+    val dirs = moe.lolosia.keel.host.resolveHostDirs(pluginsDir, cacheDir)
+    val host = JvmHost(dirs)
+    host.loadAll(File(pluginsDir))
+
+    val port = httpPort ?: 7191
+    val server = JvmHttpServer(host, port)
+    server.start()
+    println("[Host] HTTP 监听 http://127.0.0.1:$port （${host.routeCount()} 条路由）")
+
+    if (serveMillis == null) {
+        server.stop()
+        host.stop()
+        return
+    }
+    val latch = CountDownLatch(1)
+    Runtime.getRuntime().addShutdownHook(Thread {
+        println("[Host] 收到退出信号")
+        server.stop()
+        host.stop()
+        latch.countDown()
+    })
+    if (serveMillis > 0) {
+        Thread.sleep(serveMillis)
+        latch.countDown()
+    }
+    latch.await()
+    server.stop()
+    host.stop()
+}

@@ -72,6 +72,13 @@ open class KeelPluginExtension(private val project: Project) {
         runHostDebugDir = debugDir
     }
 
+    /**
+     * `@KeelPluginMain` 的类名；仅 JVM 调试回路使用。
+     *
+     * JVM 不生成 C 入口，Host 通过 `plugin.json.mainClass` 反射加载插件类。
+     */
+    var jvmMainClass: String? = null
+
     /** `keelRun` 的 HTTP 端口；命令行 `-Pkeel.run.port=` 优先。 */
     var runPort: Int = 7191
 

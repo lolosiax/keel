@@ -44,6 +44,10 @@ class KeelPluginApiPlugin : Plugin<Project> {
                     "linuxArm64" -> multiplatform.linuxArm64()
                 }
             }
+            // JVM 调试回路：契约 api 工件也要有 jvm 变体供消费方编译
+            if ((project.findProperty("keel.jvmDebug") as String?)?.toBooleanStrictOrNull() == true) {
+                multiplatform.jvm()
+            }
 
             val commonMain = multiplatform.sourceSets.getByName("commonMain")
             // 由 impl 的 keelApiGenerate 从 KSP 产物同步过来（构建产物，不入库）

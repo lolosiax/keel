@@ -12,6 +12,8 @@ kotlin {
     mingwX64()
     linuxArm64()
     linuxX64()
+    // 仅用于本地调试回路（见 doc/jvm-debug-runtime-design.md）
+    jvm()
 
     sourceSets {
         all {

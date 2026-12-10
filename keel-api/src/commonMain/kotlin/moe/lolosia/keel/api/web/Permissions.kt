@@ -54,7 +54,7 @@ object Permissions {
     }
 
     /** 一组规则（已解析）是否放行节点：未命中拒绝，命中则负号优先。 */
-    fun granted(rules: List<PermissionRule>, node: String): Boolean {
+    fun grantedParsed(rules: List<PermissionRule>, node: String): Boolean {
         val hit = rules.filter { matches(it, node) }
         if (hit.isEmpty()) return false
         return hit.none { !it.allow }
@@ -62,5 +62,5 @@ object Permissions {
 
     /** 一组规则原文是否放行节点；坏数据按不命中处理。 */
     fun granted(rules: List<String>, node: String): Boolean =
-        granted(rules.mapNotNull { parse(it) }, node)
+        grantedParsed(rules.mapNotNull { parse(it) }, node)
 }
