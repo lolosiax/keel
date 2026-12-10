@@ -986,6 +986,10 @@ val keelSyncDevPlugins by tasks.registering(Sync::class) {
   插件侧补上 WebSocket 会话上下文与 Context / WebRequestComponent 的共享分发器。
   hello 冒烟覆盖：WS 回显、200/401/403、根 302、index / private / storage 挂载、
   `context-bridge` 的 `handle=… components=keel.web.request path=…`。
+- 2026-12-10（合并 master 原始字节帧）：JVM 侧改用 `StorageWire` / `ClasspathWire` /
+  `MessageWire` / `WsFrameWire` / `WsSendWire` / `ResourcePullWire`；补充
+  `applyLogConfig` / `createOutboundClient` 的 JVM actual（出站 HTTP 仍显式未实现）。
+  合并后 `keel-host` mingwX64 编译与 JVM 冒烟均通过。
 - 2026-12-10（P1 落地）：完成最小闭环并验证：
   - `keel-classpath` / `keel-classpath-full` / `keel-api` / `keel-host` 增加 jvm 目标；
   - `keel-abi-jvm` 与插件侧 JVM 运行时（worker / context / routes / config / storage / classpath / resources / log / public API / shared stream）已实现；

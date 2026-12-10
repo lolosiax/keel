@@ -35,11 +35,22 @@ function Invoke-Gradle([string[]]$tasks) {
 
 if (-not $SkipBuild) {
     # jvm 变体不进远程发布（见 gradle/publishing.gradle.kts），本地调试必须显式发到 ~/.m2
+    # 根模块元数据（.module）与 jvm 变体都要进 ~/.m2：只发 jvm 变体时，
+    # `moe.lolosia.keel:keel-host:<version>` 的变体选择会找不到根模块。
     Invoke-Gradle @(
         ':keel-abi-jvm:publishToMavenLocal',
+        ':keel-plugin-ksp:publishToMavenLocal',
+        ':keel-router-ksp:publishToMavenLocal',
+        ':keel-ai-ksp:publishToMavenLocal',
+        ':keel-orm-ksp:publishToMavenLocal',
+        ':keel-logger-compiler-plugin:publishToMavenLocal',
+        ':keel-classpath:publishKotlinMultiplatformPublicationToMavenLocal',
         ':keel-classpath:publishJvmPublicationToMavenLocal',
+        ':keel-classpath-full:publishKotlinMultiplatformPublicationToMavenLocal',
         ':keel-classpath-full:publishJvmPublicationToMavenLocal',
+        ':keel-api:publishKotlinMultiplatformPublicationToMavenLocal',
         ':keel-api:publishJvmPublicationToMavenLocal',
+        ':keel-host:publishKotlinMultiplatformPublicationToMavenLocal',
         ':keel-host:publishJvmPublicationToMavenLocal'
     )
 }

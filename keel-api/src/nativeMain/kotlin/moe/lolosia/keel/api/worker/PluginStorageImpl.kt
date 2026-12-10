@@ -1,7 +1,6 @@
 package moe.lolosia.keel.api.worker
 
 import moe.lolosia.keel.api.host.*
-import moe.lolosia.keel.api.service.ServiceWire
 import moe.lolosia.keel.api.storage.*
 
 /**
@@ -22,14 +21,8 @@ internal class PluginStorageImpl(private val link: HostLink) : PluginStorage {
     }
 
     private fun request(op: StorageOp, path: String, data: ByteArray?): ByteArray? {
-        val payload = ServiceWire.encode(
-            StorageRequest.serializer(),
-            StorageRequest(op = op, path = path, data = data),
-        )
-        val reply = ServiceWire.decode(
-            StorageReply.serializer(),
-            link.request(HostSubjects.STORAGE, payload),
-        )
+        val payload = StorageWire.encodeRequest(StorageRequest(op = op, path = path, data = data))
+        val reply = StorageWire.decodeReply(link.request(HostSubjects.STORAGE, payload))
         return reply.data
     }
 }

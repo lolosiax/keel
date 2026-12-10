@@ -2,6 +2,28 @@ package moe.lolosia.keel.host.plugin
 
 import kotlinx.serialization.*
 import moe.lolosia.keel.api.*
+import moe.lolosia.keel.api.scripts.ScriptMiddlewareSpec
+
+/** `plugin.json.scripts`：插件内嵌脚本的默认装载声明。 */
+@Serializable
+data class ScriptManifest(
+    val runtime: String = "lua",
+    val defaults: List<ScriptDefault> = emptyList(),
+)
+
+/**
+ * 一条默认脚本声明。
+ *
+ * [entry] 相对插件资源根（如 `lua/audit.lua`）；[autoLoad] 为 false 时只随包分发，
+ * 插件可以在运行时自己装载。
+ */
+@Serializable
+data class ScriptDefault(
+    val name: String,
+    val entry: String,
+    val autoLoad: Boolean = true,
+    val middleware: ScriptMiddlewareSpec? = null,
+)
 
 /**
  * 构建期注入的插件构建信息（`keelPackage` 写入 `plugin.json`）。
@@ -27,6 +49,7 @@ data class PluginBuildInfo(
  * @property features capability 声明的能力标签，由 Host 下发给插件
  * @property mounts 声明式站点 / 静态资源挂载；Host 直接解析 classpath / storage / file
  * @property rootRedirect `GET /` 的 302 目标；与其它插件冲突时由 `server.plugin-priority` 仲裁
+ * @property scripts 插件内嵌脚本的默认装载声明；null 表示不使用脚本
  */
 @Serializable
 data class KeelPackageManifest(
@@ -45,6 +68,7 @@ data class KeelPackageManifest(
     val lib: Map<String, String> = emptyMap(),
     val resources: String = "resources/",
     val requires: List<String> = emptyList(),
+    val scripts: ScriptManifest? = null,
     val mounts: List<ResourceMountSpec> = emptyList(),
     val rootRedirect: String? = null,
     val authors: List<String> = emptyList(),

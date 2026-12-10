@@ -28,6 +28,7 @@ import moe.lolosia.keel.api.host.CacheDirReply
 import moe.lolosia.keel.api.host.ClasspathOp
 import moe.lolosia.keel.api.host.ClasspathReply
 import moe.lolosia.keel.api.host.ClasspathRequest
+import moe.lolosia.keel.api.host.ClasspathWire
 import moe.lolosia.keel.api.host.DataDirReply
 import moe.lolosia.keel.api.host.HostSubjects
 import moe.lolosia.keel.api.host.LogFetchRequest
@@ -37,7 +38,7 @@ import moe.lolosia.keel.api.host.LogSubscribeReply
 import moe.lolosia.keel.api.host.MaterializeReply
 import moe.lolosia.keel.api.host.MaterializeRequest
 import moe.lolosia.keel.api.host.PermissionCatalogReply
-import moe.lolosia.keel.api.host.WsSendRequest
+import moe.lolosia.keel.api.host.WsSendWire
 import moe.lolosia.keel.api.log.LogFormat
 import moe.lolosia.keel.api.log.LogLevel
 import moe.lolosia.keel.api.log.LogLine
@@ -45,7 +46,7 @@ import moe.lolosia.keel.api.log.LogPage
 import moe.lolosia.keel.api.log.LogRecordFormat
 import moe.lolosia.keel.api.log.LogSiteCodec
 import moe.lolosia.keel.api.log.LogTextFormat
-import moe.lolosia.keel.api.messaging.Message
+import moe.lolosia.keel.api.messaging.MessageWire
 import moe.lolosia.keel.api.res.ResourceRegistration
 import moe.lolosia.keel.api.service.ServiceWire
 import moe.lolosia.keel.api.share.PublicApiDeclareRequest
@@ -62,6 +63,7 @@ import moe.lolosia.keel.api.share.SharedStreamRef
 import moe.lolosia.keel.api.storage.StorageOp
 import moe.lolosia.keel.api.storage.StorageReply
 import moe.lolosia.keel.api.storage.StorageRequest
+import moe.lolosia.keel.api.storage.StorageWire
 import moe.lolosia.keel.api.web.HttpRequest
 import moe.lolosia.keel.api.web.HttpRouteRequest
 import moe.lolosia.keel.api.web.HttpRouteResponse
@@ -470,17 +472,12 @@ internal class JvmHost(private val dirs: HostDirs) {
             }
 
             HostSubjects.MESSAGE_POST -> {
-                val message = runCatching {
-                    ServiceWire.decode(Message.serializer(), payload)
-                }.getOrNull() ?: return
+                val message = runCatching { MessageWire.decode(payload) }.getOrNull() ?: return
                 val target = byManifestId[message.target] ?: return
                 deliverOneWay(
                     target.moduleId,
                     KeelProtocol.SUBJECT_MESSAGE,
-                    ServiceWire.encode(
-                        Message.serializer(),
-                        message.copy(source = plugin.manifest.id),
-                    ),
+                    MessageWire.encode(message.copy(source = plugin.manifest.id)),
                 )
             }
 
@@ -570,7 +567,7 @@ internal class JvmHost(private val dirs: HostDirs) {
             HostSubjects.SHARED_STREAM_PULL -> forwardToOwner(payload, HostSubjects.SHARED_STREAM_PULL)
             HostSubjects.SHARED_STREAM_CLOSE -> forwardToOwner(payload, HostSubjects.SHARED_STREAM_CLOSE)
             HostSubjects.WS_SEND -> {
-                webSockets.send(ServiceWire.decode(WsSendRequest.serializer(), payload))
+                webSockets.send(WsSendWire.decode(payload))
                 ByteArray(0)
             }
 
@@ -679,7 +676,7 @@ internal class JvmHost(private val dirs: HostDirs) {
     }
 
     private fun storage(plugin: JvmLoadedPlugin, payload: ByteArray): ByteArray {
-        val request = ServiceWire.decode(StorageRequest.serializer(), payload)
+        val request = StorageWire.decodeRequest(payload)
         val file = safeFile(File(plugin.dataDir), request.path)
         val data = when (request.op) {
             StorageOp.READ -> if (file.isFile) runCatching { file.readBytes() }.getOrNull() else null
@@ -696,7 +693,7 @@ internal class JvmHost(private val dirs: HostDirs) {
                 null
             }
         }
-        return ServiceWire.encode(StorageReply.serializer(), StorageReply(data))
+        return StorageWire.encodeReply(StorageReply(data))
     }
 
     private fun classpath(plugin: JvmLoadedPlugin, payload: ByteArray): ByteArray {
@@ -711,7 +708,7 @@ internal class JvmHost(private val dirs: HostDirs) {
             ClasspathOp.EXISTS -> ClasspathReply(exists = cp.exists(request.path))
             ClasspathOp.LIST -> ClasspathReply(entries = cp.list(request.path))
         }
-        return ServiceWire.encode(ClasspathReply.serializer(), reply)
+        return ClasspathWire.encode(reply)
     }
 
     private fun materialize(plugin: JvmLoadedPlugin, payload: ByteArray): ByteArray {
@@ -806,13 +803,10 @@ internal class JvmHost(private val dirs: HostDirs) {
     }
 
     private fun messageRequest(plugin: JvmLoadedPlugin, payload: ByteArray): ByteArray {
-        val message = ServiceWire.decode(Message.serializer(), payload)
+        val message = MessageWire.decode(payload)
         val target = byManifestId[message.target]
             ?: throw IllegalStateException("消息目标不可用：${message.target}")
-        val forwarded = ServiceWire.encode(
-            Message.serializer(),
-            message.copy(source = plugin.manifest.id),
-        )
+        val forwarded = MessageWire.encode(message.copy(source = plugin.manifest.id))
         return requestPlugin(target.moduleId, KeelProtocol.SUBJECT_MESSAGE, forwarded)
     }
 

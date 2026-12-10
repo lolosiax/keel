@@ -72,6 +72,7 @@ Keel 的核心能力是组件化插接：组件以独立部署单元交付，可
 
 - 主线 `application.yaml` 与每插件 `config/plugins/<id>.yaml` 通过 `Config` 读写，写回保留注释与空行
 - 每个插件有独立的存储命名空间（`read` / `write` / `delete`），由宿主代理
+- `application.yaml` 的 `log.level` 设置全局最低级别（`trace` / `debug` / `info` / `warn` / `error` / `fatal`，默认 `info`）；`log.levels.<module>` 单独覆盖模块，`KEEL_LOG_LEVEL` 环境变量优先
 
 **数据库与 ORM**
 
@@ -219,7 +220,7 @@ gradlew -p keel-example-hello keelPackage
 
 ```text
 keel-host/build/bin/mingwX64/debugExecutable/keel-host.exe
-keel-example-hello/build/keel/keel-example-hello-0.2.0-SNAPSHOT.keel
+keel-example-hello/build/keel/keel-example-hello-0.3.0-SNAPSHOT.keel
 ```
 
 构建全部独立构建：
@@ -287,7 +288,7 @@ stop
 
 ```powershell
 .\keel-host\build\bin\mingwX64\debugExecutable\keel-host.exe `
-    --inspect .\keel-example-hello\build\keel\keel-example-hello-0.2.0-SNAPSHOT.keel
+    --inspect .\keel-example-hello\build\keel\keel-example-hello-0.3.0-SNAPSHOT.keel
 ```
 
 `--inspect` 读取清单与资源条目，并验证卸载后资源读取立即失效。
@@ -468,7 +469,7 @@ gradlew -p keel-example-hello keelPackage
 产物结构：
 
 ```text
-keel-example-hello-0.2.0-SNAPSHOT.keel
+keel-example-hello-0.3.0-SNAPSHOT.keel
   plugin.json
   lib/mingwX64/keel_example_hello.dll
   resources/hello.txt
@@ -791,7 +792,7 @@ keel/
 
 ## 当前状态
 
-Keel 处于 `0.2.0-SNAPSHOT`。宿主、C ABI、插件加载、HTTP 路由、日志、配置、认证、存储、数据库 / ORM 与打包链路已经可以运行，下表逐项记录状态。
+Keel 处于 `0.3.0-SNAPSHOT`。宿主、C ABI、插件加载、HTTP 路由、日志、配置、认证、存储、数据库 / ORM 与打包链路已经可以运行，下表逐项记录状态。
 
 | 能力 | 状态 | 说明 |
 | --- | --- | --- |
@@ -816,6 +817,7 @@ Keel 处于 `0.2.0-SNAPSHOT`。宿主、C ABI、插件加载、HTTP 路由、日
 | `Context` 数据库扩展 | 可用 | `ctx.database` / `transaction` / `execute` / `query(sql)`；缺包时 503 |
 | JSON 信封与响应头 | 可用 | 生成的控制器会包 JSON 信封；插件响应头已能写到客户端 |
 | 流式响应 | 可用 | `ResponseBody.Stream` 已接入 HTTP 分发，Host 分块回写 |
+| 出站 HTTP / WebSocket | 可用 | `ctx.http`：低层 `request` 返回 `Flow<ByteArray>`；高层 `get/post/eventSource/ws`，`rawResponse` 可切信封；Host 统计 + `outbound` 中间件 |
 | release 宿主 | 可用 | mingwX64 / linuxX64 / linuxArm64 均已冒烟 |
 | 单文件内嵌插件 | 可用 | 预编译 launcher + 内存 bundle；Windows PE 资源与 Linux trailer 均验证 |
 | 发布产物 | 可用 | `gradlew publishAllToMavenLocal`；业务插件应用 `moe.lolosia.keel.publish` |

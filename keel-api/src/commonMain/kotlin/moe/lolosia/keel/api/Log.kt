@@ -2,6 +2,7 @@ package moe.lolosia.keel.api
 
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.transform
+import kotlin.concurrent.Volatile
 import moe.lolosia.keel.api.log.*
 
 /**
@@ -26,9 +27,40 @@ object Log {
     var sink: LogSink = StdoutLogSink
         private set
 
+    /**
+     * 全局最低日志级别。
+     *
+     * 默认 `TRACE`：插件运行时不主动过滤，日志统一交给 Host 的出口按配置过滤；
+     * Host 在安装日志出口时显式设为 `INFO`，再由 `application.yaml` 覆盖。
+     */
+    @Volatile
+    private var minimumLevel: LogLevel = LogLevel.TRACE
+
+    /** 模块级覆盖；key 是日志 tag，`*` 表示默认。不可变快照，整体替换。 */
+    @Volatile
+    private var moduleLevels: Map<String, LogLevel> = emptyMap()
+
     /** 安装日志出口。只应在进程 / 插件运行时启动阶段调用一次。 */
     fun install(sink: LogSink) {
         this.sink = sink
+    }
+
+    /**
+     * 配置日志级别。
+     *
+     * [modules] 的 key 是日志 tag（模块名），`*` 作为默认覆盖；
+     * 传空表表示只使用全局 [level]。
+     */
+    fun configureLevel(level: LogLevel, modules: Map<String, LogLevel> = emptyMap()) {
+        minimumLevel = level
+        moduleLevels = modules.toMap()
+    }
+
+    /** 当前级别是否允许输出；[tag] 为空时按 `Host` 处理。 */
+    fun isEnabled(level: LogLevel, tag: String? = null): Boolean {
+        val module = tag ?: "Host"
+        val threshold = moduleLevels[module] ?: moduleLevels["*"] ?: minimumLevel
+        return level.ordinal >= threshold.ordinal
     }
 
     /** 历史日志来源；未安装时历史为空、没有单条记录。 */
@@ -173,7 +205,10 @@ object Log {
         tag: String?,
         message: String,
         cause: Throwable? = null,
-    ) = sink.log(level, site, tag, message, cause)
+    ) {
+        if (!isEnabled(level, tag)) return
+        sink.log(level, site, tag, message, cause)
+    }
 
     /**
      * 带自定义来源列的日志（HTTP 中间件用）。
@@ -189,5 +224,8 @@ object Log {
         cause: Throwable? = null,
         moduleAnsi: String? = null,
         site: LogSite? = null,
-    ) = sink.logWithSource(level, tag, source, sourceAnsi, message, cause, moduleAnsi, site)
+    ) {
+        if (!isEnabled(level, tag)) return
+        sink.logWithSource(level, tag, source, sourceAnsi, message, cause, moduleAnsi, site)
+    }
 }

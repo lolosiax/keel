@@ -57,5 +57,6 @@ includeBuild("keel-plugin-image")
 includeBuild("keel-plugin-ai")
 includeBuild("keel-database-mariadb")
 includeBuild("keel-database-sqlite")
+includeBuild("keel-plugin-lua")
 // IDEA 插件依赖 IntelliJ 平台，默认不参与 buildAll（见根 build.gradle.kts）
 includeBuild("keel-idea-plugin")

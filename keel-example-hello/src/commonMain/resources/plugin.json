@@ -39,7 +39,33 @@
       "auth": "none"
     }
   ],
-  "requires": [],
+  "requires": ["lua"],
+  "scripts": {
+    "runtime": "lua",
+    "defaults": [
+      {
+        "name": "audit",
+        "entry": "lua/audit.lua",
+        "autoLoad": true,
+        "middleware": {
+          "phase": "preRoute",
+          "scope": "owner",
+          "order": 500
+        }
+      },
+      {
+        "name": "guard",
+        "entry": "lua/guard.lua",
+        "autoLoad": true,
+        "middleware": {
+          "phase": "outbound",
+          "scope": "owner",
+          "order": 100,
+          "onError": "continue"
+        }
+      }
+    ]
+  },
   "authors": ["lolosia"],
   "description": "最小示例插件"
 }

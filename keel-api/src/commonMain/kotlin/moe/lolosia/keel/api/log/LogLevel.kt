@@ -7,5 +7,13 @@ enum class LogLevel {
     INFO,
     WARN,
     ERROR,
-    FATAL,
+    FATAL;
+
+    companion object {
+        /** 解析配置里的级别名（大小写不敏感）；未知值返回 null。 */
+        fun parse(value: String?): LogLevel? {
+            val name = value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            return entries.firstOrNull { it.name.equals(name, ignoreCase = true) }
+        }
+    }
 }

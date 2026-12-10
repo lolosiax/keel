@@ -21,9 +21,10 @@ import moe.lolosia.keel.api.host.CacheDirReply
 import moe.lolosia.keel.api.host.DataDirReply
 import moe.lolosia.keel.api.host.HostSubjects
 import moe.lolosia.keel.api.messaging.Message
+import moe.lolosia.keel.api.messaging.MessageWire
 import moe.lolosia.keel.api.res.ResourceCloseRequest
-import moe.lolosia.keel.api.res.ResourcePullReply
 import moe.lolosia.keel.api.res.ResourcePullRequest
+import moe.lolosia.keel.api.res.ResourcePullWire
 import moe.lolosia.keel.api.res.ResourceResolveRequest
 import moe.lolosia.keel.api.service.ServiceWire
 import moe.lolosia.keel.api.share.GeneratedInjector
@@ -309,10 +310,7 @@ object JvmPluginWorker {
             try {
                 val request = ServiceWire.decode(ResourcePullRequest.serializer(), event.payload)
                 val reply = JvmResources.pull(request)
-                respond(
-                    event.correlation,
-                    ServiceWire.encode(ResourcePullReply.serializer(), reply),
-                )
+                respond(event.correlation, ResourcePullWire.encode(reply))
             } catch (t: Throwable) {
                 fail(event.correlation, t)
             }
@@ -355,7 +353,7 @@ object JvmPluginWorker {
     private fun handleMessage(event: JvmItem.Event) {
         JvmWorker.scope.launch {
             val message = try {
-                ServiceWire.decode(Message.serializer(), event.payload)
+                MessageWire.decode(event.payload)
             } catch (t: Throwable) {
                 return@launch fail(event.correlation, t)
             }

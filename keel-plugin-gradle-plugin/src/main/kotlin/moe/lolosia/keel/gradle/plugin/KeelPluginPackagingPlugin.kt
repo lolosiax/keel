@@ -574,6 +574,7 @@ class KeelPluginPackagingPlugin : Plugin<Project> {
         /** `requires` 里的能力 id → 运行期要加的 `.keel` 工件。 */
         val CAPABILITY_ARTIFACTS = mapOf(
             "database" to CapabilityArtifact("moe.lolosia.keel", "keel-database-mariadb"),
+            "lua" to CapabilityArtifact("moe.lolosia.keel", "keel-plugin-lua"),
             "image" to CapabilityArtifact("moe.lolosia.keel.plugins", "keel-plugin-image"),
             "basic-biz" to CapabilityArtifact("moe.lolosia.keel.plugins", "keel-plugin-basic-biz"),
             "rbac" to CapabilityArtifact("moe.lolosia.keel.plugins", "keel-plugin-basic-rbac"),

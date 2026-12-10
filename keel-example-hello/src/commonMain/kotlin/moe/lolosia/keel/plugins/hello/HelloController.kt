@@ -6,7 +6,11 @@ import kotlin.time.TimeSource
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import moe.lolosia.keel.api.config.*
+import moe.lolosia.keel.api.hostStats
+import moe.lolosia.keel.api.http.*
 import moe.lolosia.keel.api.web.*
 
 /** 探针计数器：HTTP handler 在 compute 上并发执行，只用于冒烟观察。 */
@@ -72,6 +76,124 @@ object HelloController {
     @GET("/plain")
     fun plain(): String = "plain ok"
 
+    /**
+     * `GET /api/hello/fetch?url=...`：出站 HTTP 冒烟。
+     *
+     * 默认请求本机 `/healthz`；`requestBytes` 不按信封解包，适合任意文本 / 二进制响应。
+     * 默认脚本 `guard` 以 outbound 中间件给所有出站请求补 `User-Agent`，
+     * 命中 `/blocked` 的 URL 会被中间件直接拒绝。
+     */
+    @GET("/fetch")
+    suspend fun fetch(ctx: Context, @Query("url") url: String?): Greeting {
+        val port = runCatching { ctx.plugin.server.config.read<Int>("server.port") }.getOrDefault(7191)
+        val target = url?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+            ?: "http://127.0.0.1:$port/healthz"
+        val (status, bytes) = ctx.plugin.http.requestBytes(
+            method = "GET",
+            baseUrl = "",
+            url = target,
+            noLog = true,
+        )
+        return Greeting(
+            "fetch",
+            ctx.userId(),
+            "url=$target status=$status body=${bytes.decodeToString().take(200)}",
+        )
+    }
+
+    /**
+     * `GET /api/hello/upload-out?url=&mb=8&raw=&stream=`：出站请求体对照冒烟。
+     *
+     * 三种请求体形态，目标默认对应能报字节数的入站路由：
+     * - 默认 `HttpBody.Form` → `POST /api/hello/upload`（multipart，文件流式）；
+     * - `raw=1` → `HttpBody.Bytes` → `POST /api/hello/raw`（一次性内存体，只用于对照）；
+     * - `stream=1` → `HttpBody.Chunks` → `POST /api/hello/raw`（单段流式，非 multipart）。
+     *
+     * 三者数据量相同，用来区分「流式写体」与「一次性写体」的差异。
+     */
+    @GET("/upload-out")
+    suspend fun uploadOut(
+        ctx: Context,
+        @Query("url") url: String?,
+        @Query("mb") mb: Int?,
+        @Query("raw") raw: Boolean?,
+        @Query("stream") stream: Boolean?,
+    ): Greeting {
+        val megabytes = (mb ?: 8).coerceIn(1, 16)
+        val total = megabytes * 1024 * 1024
+        val port = runCatching { ctx.plugin.server.config.read<Int>("server.port") }.getOrDefault(7191)
+        val explicit = url?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+        val block = ByteArray(1024 * 1024) { 'k'.code.toByte() }
+
+        if (raw == true || stream == true) {
+            val target = explicit ?: "http://127.0.0.1:$port/api/hello/raw"
+            val body = if (raw == true) {
+                HttpBody.Bytes(ByteArray(total) { 'k'.code.toByte() })
+            } else {
+                HttpBody.Chunks(
+                    flow {
+                        var sent = 0
+                        while (sent < total) {
+                            emit(block)
+                            sent += block.size
+                        }
+                    },
+                )
+            }
+            val (status, bytes) = ctx.plugin.http.requestBytes(
+                method = "POST",
+                baseUrl = "",
+                url = target,
+                body = body,
+                noLog = true,
+            )
+            return Greeting(
+                if (raw == true) "upload-out-raw" else "upload-out-stream",
+                ctx.userId(),
+                "target=$target status=$status reply=${bytes.decodeToString().take(200)}",
+            )
+        }
+
+        val target = explicit ?: "http://127.0.0.1:$port/api/hello/upload"
+        val reply = ctx.plugin.http.post<Greeting>(
+            baseUrl = "",
+            url = target,
+            body = HttpBody.Form(
+                formData {
+                    field("note", "streamed by ctx.http")
+                    file(
+                        name = "file",
+                        fileName = "chunk-$megabytes.bin",
+                        contentType = "application/octet-stream",
+                        chunks = flow {
+                            var sent = 0
+                            while (sent < total) {
+                                emit(block)
+                                sent += block.size
+                            }
+                        },
+                        size = total.toLong(),
+                    )
+                },
+            ),
+            noLog = true,
+        )
+        return Greeting("upload-out", ctx.userId(), "target=$target reply=${reply.echo}")
+    }
+
+    /** `GET /api/hello/stats`：读 Host 统计，确认出站计数与 Top Host 已累加。 */
+    @GET("/stats")
+    suspend fun stats(ctx: Context): Greeting {
+        val snapshot = ctx.plugin.hostStats()
+        val outbound = snapshot.outbound
+        return Greeting(
+            "stats",
+            ctx.userId(),
+            "outbound.total=${outbound.total} errors=${outbound.errors} blocked=${outbound.blocked} " +
+                "hosts=${snapshot.outboundHosts.joinToString { "${it.host}:${it.hits}" }}",
+        )
+    }
+
     /** `GET /api/hello/stream`：验证 `ResponseBody.Stream` 的分块输出。 */
     @GET("/stream")
     fun stream(): HttpResponse = HttpResponse(
@@ -114,6 +236,29 @@ object HelloController {
             "upload",
             ctx.userId(),
             "name=${part.name} file=${part.fileName} bytes=${part.bytes.size} type=${part.contentType}",
+        )
+    }
+
+    /**
+     * `GET /api/hello/lua`：验证内嵌 Lua 的装载与调用。
+     *
+     * 默认脚本由 Host 在 onEnable 前装载；这里列举并调用 `summarize`。
+     * 同一脚本还注册了 `scope=owner` 的 preRoute 中间件，`/api/hello/plain` 会被它返回 403。
+     */
+    @GET("/lua")
+    suspend fun lua(ctx: Context): Greeting {
+        val scripts = ctx.plugin.scripts.list()
+        val audit = scripts.firstOrNull { it.name == "audit" }
+            ?: throw ApiException(503, "audit 脚本未装载")
+        val result = ctx.plugin.scripts.invoke(
+            audit.handle,
+            "summarize",
+            buildJsonObject { put("text", "keel") },
+        )
+        return Greeting(
+            "lua",
+            ctx.userId(),
+            "scripts=${scripts.joinToString { it.name }} result=$result",
         )
     }
 

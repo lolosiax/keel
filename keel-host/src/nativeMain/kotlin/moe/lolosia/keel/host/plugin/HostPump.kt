@@ -4,6 +4,7 @@ import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.pointed
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.decodeFromString
@@ -18,22 +19,27 @@ import moe.lolosia.keel.api.config.*
 import moe.lolosia.keel.api.error.KeelErrorEntry
 import moe.lolosia.keel.api.error.KeelErrorPayload
 import moe.lolosia.keel.api.host.*
+import moe.lolosia.keel.api.http.*
 import moe.lolosia.keel.api.log.*
 import moe.lolosia.keel.api.messaging.*
 import moe.lolosia.keel.api.res.ResourceRegistration
+import moe.lolosia.keel.api.scripts.*
 import moe.lolosia.keel.api.service.ServiceWire
 import moe.lolosia.keel.api.share.*
 import moe.lolosia.keel.api.storage.*
 import moe.lolosia.keel.api.web.RouteRegistration
 import moe.lolosia.keel.host.HostLogSource
+import moe.lolosia.keel.host.HostMetrics
 import moe.lolosia.keel.host.LogArchive
 import moe.lolosia.keel.host.LogHub
 import moe.lolosia.keel.host.auth.HostAuth
 import moe.lolosia.keel.host.config.HostConfigs
 import moe.lolosia.keel.host.console.HostConsole
+import moe.lolosia.keel.host.outbound.HostOutbound
 import moe.lolosia.keel.host.res.HostSites
 import moe.lolosia.keel.host.route.HostPermissionCatalog
 import moe.lolosia.keel.host.route.HostRoutes
+import moe.lolosia.keel.host.script.ScriptHost
 import moe.lolosia.keel.host.shared.HostCalls
 import moe.lolosia.keel.host.shared.HostShared
 import moe.lolosia.keel.host.shared.HostSharedStreams
@@ -343,7 +349,7 @@ internal object HostPump {
      */
     private fun routeMessageRequest(event: HostEvent) {
         val message = try {
-            ServiceWire.decode(Message.serializer(), event.payload ?: ByteArray(0))
+            MessageWire.decode(event.payload ?: ByteArray(0))
         } catch (error: Throwable) {
             replyServiceError(
                 event.source,
@@ -365,8 +371,7 @@ internal object HostPump {
             return
         }
 
-        val wire = ServiceWire.encode(
-            Message.serializer(),
+        val wire = MessageWire.encode(
             message.copy(source = HostPluginIds.nameOf(event.source).orEmpty()),
         )
         val correlation = nextCorrelation()
@@ -399,15 +404,14 @@ internal object HostPump {
 
     /** 插件 → 插件的单向通知：目标不在线只告警，不影响调用方。 */
     private fun routeMessagePost(source: ULong, payload: ByteArray?): ByteArray {
-        val message = decodePayload(Message.serializer(), payload, "插件消息")
+        val message = decodeFramePayload(payload, "插件消息") { MessageWire.decode(it) }
         val target = HostPlugins.find(message.target)?.takeIf { it.enabled }
         if (target == null) {
             warnOnce("message-post:${message.target}", "消息目标不可用：${message.target}")
             return ByteArray(0)
         }
 
-        val wire = ServiceWire.encode(
-            Message.serializer(),
+        val wire = MessageWire.encode(
             message.copy(source = HostPluginIds.nameOf(source).orEmpty()),
         )
         if (!pushToPlugin(
@@ -422,6 +426,20 @@ internal object HostPump {
             warnOnce("message-post-offline:${message.target}", "消息目标离线：${message.target}")
         }
         return ByteArray(0)
+    }
+
+    /**
+     * 脚本 outbox → 插件消息。
+     *
+     * 与插件自己的 `Messenger.post` 走同一条路由：目标缺失 / 队列满时丢弃并告警。
+     */
+    internal fun postScriptMessage(source: ULong, target: String, channel: String, payload: ByteArray) {
+        routeMessagePost(
+            source,
+            MessageWire.encode(
+                Message(target = target, channel = channel, payload = payload),
+            ),
+        )
     }
 
     /**
@@ -911,6 +929,7 @@ internal object HostPump {
             }
         }
         forwards.entries.removeAll { it.value.callerId == pluginId || it.value.providerId == pluginId }
+        HostOutbound.cancelPlugin(pluginId)
     }
 
     /**
@@ -950,6 +969,43 @@ internal object HostPump {
             event.subject == HostSubjects.CALL_RST.toULong()
         ) {
             routeCallSignal(event)
+            return
+        }
+        // 出站拉取是长轮询：回包由 HostOutbound 的协程发出，不能在泵线程上等
+        if (event.subject == HostSubjects.HTTP_UPLOAD_PUSH.toULong()) {
+            HostOutbound.pushUpload(event.source, event.subject, event.correlation, event.payload)
+            return
+        }
+        if (event.subject == HostSubjects.HTTP_FETCH_PULL.toULong()) {
+            val request = runCatching {
+                decodePayload(HttpFetchPullRequest.serializer(), event.payload, "出站拉取")
+            }.getOrNull()
+            if (request == null) {
+                HostOutbound.failFetch(
+                    event.source,
+                    event.subject,
+                    event.correlation,
+                    "出站拉取载荷非法",
+                )
+            } else {
+                HostOutbound.pullFetch(event.source, event.subject, event.correlation, request.streamId)
+            }
+            return
+        }
+        if (event.subject == HostSubjects.HTTP_WS_PULL.toULong()) {
+            val request = runCatching {
+                decodePayload(HttpWsPullRequest.serializer(), event.payload, "出站 WebSocket 拉取")
+            }.getOrNull()
+            if (request == null) {
+                replyTo(
+                    event.source, event.subject, event.correlation,
+                    HttpWsPullWire.encode(
+                        HttpWsPullReply(eof = true, error = true, message = "出站 WebSocket 拉取载荷非法"),
+                    ),
+                )
+            } else {
+                HostOutbound.pullWs(event.source, event.subject, event.correlation, request.streamId)
+            }
             return
         }
 
@@ -995,7 +1051,7 @@ internal object HostPump {
      * 回包不能静默丢：队列满时等 [REPLY_PUSH_TIMEOUT_MS]，仍失败就告警，
      * 调用方会看到超时而不是「已成功」。
      */
-    private fun sendReply(
+    internal fun sendReply(
         pluginId: ULong,
         subject: ULong,
         correlation: ULong,
@@ -1019,6 +1075,37 @@ internal object HostPump {
         }
     }
 
+    /**
+     * 由异步协程回一条 COMPLETE。
+     *
+     * 与 [sendReply] 相同，但显式暴露给长轮询 / 出站网络等非泵线程使用；
+     * 队列推送本身是线程安全的。
+     */
+    internal fun replyTo(
+        pluginId: ULong,
+        subject: ULong,
+        correlation: ULong,
+        payload: ByteArray?,
+        status: Int = KEEL_OK.toInt(),
+    ) {
+        // 调用方可能在任意协程线程：只做线程安全的 push，不碰泵线程的 warnOnce 表
+        val pushed = pushToPlugin(
+            pluginId = pluginId,
+            kind = KEEL_EVENT_COMPLETE.toInt(),
+            subject = subject,
+            correlation = correlation,
+            status = status,
+            payload = payload,
+            timeoutMs = REPLY_PUSH_TIMEOUT_MS,
+        )
+        if (!pushed) {
+            Log.warn(
+                "异步回包未能投递（subject=$subject，${pluginInboxStats(pluginId)}）",
+                tag = "EventBus",
+            )
+        }
+    }
+
     /** 内置 subject 的实现；后续的 Storage 等加在这里。 */
     private fun dispatchHostSubject(source: ULong, subject: ULong, payload: ByteArray?): ByteArray =
         when (subject.toLong()) {
@@ -1038,7 +1125,7 @@ internal object HostPump {
             }
 
             HostSubjects.STORAGE -> {
-                val request = decodePayload(StorageRequest.serializer(), payload, "存储请求")
+                val request = decodeFramePayload(payload, "存储请求") { StorageWire.decodeRequest(it) }
                 val data = when (request.op) {
                     StorageOp.READ -> HostStorage.read(source, request.path)
                     StorageOp.WRITE -> {
@@ -1051,7 +1138,7 @@ internal object HostPump {
                         null
                     }
                 }
-                ServiceWire.encode(StorageReply.serializer(), StorageReply(data))
+                StorageWire.encodeReply(StorageReply(data))
             }
 
             HostSubjects.HTTP_BODY -> {
@@ -1061,7 +1148,7 @@ internal object HostPump {
             }
 
             HostSubjects.WS_SEND -> {
-                val request = decodePayload(WsSendRequest.serializer(), payload, "WebSocket 发送")
+                val request = decodeFramePayload(payload, "WebSocket 发送") { WsSendWire.decode(it) }
                 HostWebSockets.send(request)
                 ByteArray(0)
             }
@@ -1073,6 +1160,42 @@ internal object HostPump {
                     "资源挂载注册",
                 )
                 HostSites.registerProgrammatic(source, registration)
+                ByteArray(0)
+            }
+
+            HostSubjects.HTTP_FETCH_OPEN -> {
+                val request = decodePayload(HttpFetchRequest.serializer(), payload, "出站请求")
+                ServiceWire.encode(
+                    HttpFetchOpenReply.serializer(),
+                    HttpFetchOpenReply(HostOutbound.openFetch(source, request)),
+                )
+            }
+
+            HostSubjects.HTTP_FETCH_CLOSE -> {
+                val request = decodePayload(HttpFetchCloseRequest.serializer(), payload, "出站请求关闭")
+                HostOutbound.closeFetch(source, request.streamId)
+                ByteArray(0)
+            }
+
+            HostSubjects.HTTP_WS_OPEN -> {
+                val request = decodePayload(HttpWsOpenRequest.serializer(), payload, "出站 WebSocket")
+                ServiceWire.encode(
+                    HttpWsOpenReply.serializer(),
+                    HttpWsOpenReply(HostOutbound.openWs(source, request)),
+                )
+            }
+
+            HostSubjects.HTTP_WS_SEND -> {
+                val request = decodeFramePayload(payload, "出站 WebSocket 发送") {
+                    HttpWsSendWire.decode(it)
+                }
+                HostOutbound.sendWs(source, request)
+                ByteArray(0)
+            }
+
+            HostSubjects.HTTP_WS_CLOSE -> {
+                val request = decodePayload(HttpWsCloseRequest.serializer(), payload, "出站 WebSocket 关闭")
+                HostOutbound.closeWs(source, request)
                 ByteArray(0)
             }
 
@@ -1095,8 +1218,7 @@ internal object HostPump {
                     ?: throw IllegalArgumentException("插件 $source 没有登记资源命名空间")
                 val classpath = HostPlugins.classpathOf(namespace)
                     ?: throw IllegalArgumentException("插件资源不存在：$namespace")
-                ServiceWire.encode(
-                    ClasspathReply.serializer(),
+                ClasspathWire.encode(
                     when (request.op) {
                         ClasspathOp.READ -> ClasspathReply(bytes = classpath.read(request.path))
                         ClasspathOp.EXISTS -> ClasspathReply(exists = classpath.exists(request.path))
@@ -1126,6 +1248,19 @@ internal object HostPump {
                 HostPlugins.manifestOf(source)?.toMetadata()
                     ?: throw IllegalStateException("插件 $source 没有对应的 plugin.json"),
             )
+
+            HostSubjects.STATS_SNAPSHOT -> ServiceWire.encode(
+                HostStatsSnapshot.serializer(),
+                runBlocking { HostMetrics.statsSnapshot() },
+            )
+
+            HostSubjects.STATS_SERIES -> {
+                val range = payload?.decodeToString()?.trim().orEmpty().ifEmpty { "1h" }
+                ServiceWire.encode(
+                    HostSeries.serializer(),
+                    runBlocking { HostMetrics.series(range) },
+                )
+            }
 
             HostSubjects.MATERIALIZE -> {
                 val request = decodePayload(MaterializeRequest.serializer(), payload, "资源物化")
@@ -1169,6 +1304,58 @@ internal object HostPump {
             }
 
             HostSubjects.MESSAGE_POST -> routeMessagePost(source, payload)
+
+            HostSubjects.SCRIPT_LOAD -> {
+                val request = decodePayload(ScriptLoadRequest.serializer(), payload, "脚本装载")
+                ServiceWire.encode(
+                    ScriptLoadReply.serializer(),
+                    ScriptHost.load(source, ownerNameOf(source), request),
+                )
+            }
+
+            HostSubjects.SCRIPT_LOAD_MODULE -> {
+                val request = decodePayload(ScriptModuleRequest.serializer(), payload, "脚本模块登记")
+                ScriptHost.loadModule(ownerNameOf(source), request)
+                ByteArray(0)
+            }
+
+            HostSubjects.SCRIPT_LIST -> ServiceWire.encode(
+                ScriptListReply.serializer(),
+                ScriptHost.list(source, ownerNameOf(source)),
+            )
+
+            HostSubjects.SCRIPT_UNLOAD -> {
+                val request = decodePayload(ScriptUnloadRequest.serializer(), payload, "脚本卸载")
+                ScriptHost.unload(source, ownerNameOf(source), request.handle)
+                ByteArray(0)
+            }
+
+            HostSubjects.SCRIPT_MIDDLEWARE_REGISTER -> {
+                val request = decodePayload(
+                    ScriptMiddlewareRequest.serializer(),
+                    payload,
+                    "脚本中间件注册",
+                )
+                val spec = request.spec
+                    ?: throw IllegalArgumentException("脚本中间件注册缺少 spec")
+                ScriptHost.registerMiddleware(
+                    source,
+                    ownerNameOf(source),
+                    request.handle.toULong(),
+                    spec,
+                )
+                ByteArray(0)
+            }
+
+            HostSubjects.SCRIPT_MIDDLEWARE_UNREGISTER -> {
+                val request = decodePayload(
+                    ScriptMiddlewareRequest.serializer(),
+                    payload,
+                    "脚本中间件注销",
+                )
+                ScriptHost.unregisterMiddleware(source, request.handle)
+                ByteArray(0)
+            }
 
             HostSubjects.PUBLIC_API_DECLARE -> {
                 val request = decodePayload(PublicApiDeclareRequest.serializer(), payload, "共享类型声明")
@@ -1224,11 +1411,26 @@ internal object HostPump {
             else -> error("Host 没有该 subject 的处理器：$subject")
         }
 
+    /** 脚本相关 subject 需要一个稳定的 owner 名（manifest id）。 */
+    private fun ownerNameOf(pluginId: ULong): String =
+        HostPluginIds.nameOf(pluginId)
+            ?: throw IllegalStateException("插件 $pluginId 尚未登记 manifest id")
+
     /** 解码业务请求载荷；缺失或格式错误时抛带上下文的异常，由错误信封回给插件。 */
     private fun <T> decodePayload(serializer: KSerializer<T>, payload: ByteArray?, what: String): T {
         val bytes = payload ?: throw IllegalArgumentException("$what 缺少载荷")
         return try {
             ServiceWire.decode(serializer, bytes)
+        } catch (e: Throwable) {
+            throw IllegalArgumentException("$what 载荷无法解码：${e.message}", e)
+        }
+    }
+
+    /** 解码手写帧载荷（CBOR 控制字段 + 原始字节段）；缺失或格式错误时抛带上下文的异常。 */
+    private fun <T> decodeFramePayload(payload: ByteArray?, what: String, decode: (ByteArray) -> T): T {
+        val bytes = payload ?: throw IllegalArgumentException("$what 缺少载荷")
+        return try {
+            decode(bytes)
         } catch (e: Throwable) {
             throw IllegalArgumentException("$what 载荷无法解码：${e.message}", e)
         }

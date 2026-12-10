@@ -225,6 +225,26 @@
       "license": "SQLITE",
       "licenseFiles": ["licenses/sqlite/LICENSE"],
       "patches": []
+    },
+    "lua": {
+      "version": "5.4.7",
+      "revision": 1,
+      "source": {
+        "name": "lua",
+        "url": "https://www.lua.org/ftp/lua-5.4.7.tar.gz",
+        "sha256": "9fbf5e28ef86c69858f6d3d34eccc32e911c1a28b4120ff3e84aaa70cfbf1e30"
+      },
+      "headers": ["lua"],
+      "def": "lua.def",
+      "libs": {
+        "mingwX64": ["liblua.a"],
+        "linuxArm64": ["liblua.a"],
+        "linuxX64": ["liblua.a"]
+      },
+      "link": "static",
+      "license": "MIT",
+      "licenseFiles": ["licenses/lua/LICENSE"],
+      "patches": []
     }
   }
 }

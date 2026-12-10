@@ -9,8 +9,10 @@ import moe.lolosia.keel.api.PluginContext
 import moe.lolosia.keel.api.host.HostSubjects
 import moe.lolosia.keel.api.host.WsCloseRequest
 import moe.lolosia.keel.api.host.WsFrameRequest
+import moe.lolosia.keel.api.host.WsFrameWire
 import moe.lolosia.keel.api.host.WsOpenRequest
 import moe.lolosia.keel.api.host.WsSendRequest
+import moe.lolosia.keel.api.host.WsSendWire
 import moe.lolosia.keel.api.service.ServiceWire
 import moe.lolosia.keel.api.web.HttpRequest
 import moe.lolosia.keel.api.web.UserSnapshot
@@ -85,7 +87,7 @@ internal object JvmWebSockets {
 
     /** Host 转发来的一帧。 */
     fun frame(payload: ByteArray) {
-        val frame = ServiceWire.decode(WsFrameRequest.serializer(), payload)
+        val frame = WsFrameWire.decode(payload)
         val session = sessions[frame.wsId] ?: return
         val result = session.incoming.trySend(WebSocketFrame(frame.type, frame.data))
         if (result.isSuccess) return
@@ -107,10 +109,7 @@ internal object JvmWebSockets {
     /** 主动向 Host 发关闭帧；用于 handler 缺失 / 消费过慢等本地失败。 */
     private fun post(wsId: String, close: Boolean, code: Int, reason: String) {
         val request = WsSendRequest(wsId = wsId, close = close, code = code, reason = reason)
-        JvmHostLink.post(
-            HostSubjects.WS_SEND,
-            ServiceWire.encode(WsSendRequest.serializer(), request),
-        )
+        JvmHostLink.post(HostSubjects.WS_SEND, WsSendWire.encode(request))
     }
 }
 
@@ -154,9 +153,6 @@ internal class JvmWebSocketContext(
     }
 
     private suspend fun send(request: WsSendRequest) {
-        JvmHostLink.requestAsync(
-            HostSubjects.WS_SEND,
-            ServiceWire.encode(WsSendRequest.serializer(), request),
-        )
+        JvmHostLink.requestAsync(HostSubjects.WS_SEND, WsSendWire.encode(request))
     }
 }

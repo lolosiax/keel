@@ -5,6 +5,7 @@ import moe.lolosia.keel.host.plugin.FilePluginPackage
 import moe.lolosia.keel.host.plugin.PluginPackage
 import moe.lolosia.keel.host.plugin.PluginPackageReader
 import moe.lolosia.keel.host.plugin.setHostDatabase
+import moe.lolosia.keel.host.plugin.setHostScript
 
 /**
  * Host 侧已安装能力包的注册表。
@@ -18,6 +19,7 @@ internal object HostCapabilities {
     private val installed = mutableListOf<InstalledCapability>()
     private val active = mutableSetOf<String>()
     private var database: DatabaseCapability? = null
+    private var script: ScriptCapability? = null
 
     /** 依赖不满足、不能激活的能力包 id。 */
     private val unsatisfied = mutableSetOf<String>()
@@ -50,6 +52,9 @@ internal object HostCapabilities {
 
     /** 已打开的数据库连接池指标；未启用 database 或能力包不提供时返回 null。 */
     fun databaseStats(): DbPoolStats? = database?.stats()
+
+    /** 已打开的脚本能力；没有安装 / 打开失败时返回 null。 */
+    fun scriptCapability(): ScriptCapability? = script
 
     /** 已安装能力包声明的全部能力名（不要求已经 open）。 */
     fun installedProvides(): Set<String> =
@@ -114,6 +119,31 @@ internal object HostCapabilities {
         }
     }
 
+    /**
+     * 打开已安装的 Lua 脚本能力。
+     *
+     * 没有安装时静默跳过；打开失败只记录日志，`requires: ["lua"]` 的插件会被拒绝启用。
+     */
+    fun activateScripts() {
+        if (script != null) return
+        val candidate = installed.firstOrNull {
+            "lua" in it.manifest.provides && it.manifest.id !in unsatisfied
+        } ?: return
+        try {
+            val opened = ScriptCapability.open(candidate)
+            script = opened
+            // 必须在启动任何插件之前挂上函数表：插件在 worker_main 里读取一次
+            setHostScript(opened.apiPointer, null)
+            active += "lua"
+            Log.info(
+                "script: ${candidate.manifest.id}（provides=lua）",
+                tag = "Loader",
+            )
+        } catch (e: Exception) {
+            Log.warn("lua 能力打开失败：${candidate.manifest.id}: ${e.message}", tag = "Loader")
+        }
+    }
+
     /** 进程退出时关闭能力包；调用前所有 native 插件必须已停。 */
     fun closeAll() {
         database?.let { opened ->
@@ -122,6 +152,13 @@ internal object HostCapabilities {
         }
         database = null
         setHostDatabase(null, null)
+        // 先清插件可见的函数表，再关闭能力实例，避免插件拿着悬空指针
+        setHostScript(null, null)
+        script?.let { opened ->
+            runCatching { opened.close() }
+                .onFailure { Log.warn("lua close 失败：${it.message}", tag = "Loader") }
+        }
+        script = null
         active.clear()
     }
 

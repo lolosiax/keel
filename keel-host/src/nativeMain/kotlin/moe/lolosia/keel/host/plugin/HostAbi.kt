@@ -1,5 +1,6 @@
 package moe.lolosia.keel.host.plugin
 
+import kotlin.concurrent.Volatile
 import kotlinx.cinterop.*
 import moe.lolosia.keel.abi.c.*
 
@@ -9,15 +10,21 @@ private const val HOST_INBOX_CAPACITY = 256u
 private val hostInbox: CPointer<KeelQueue> =
     keel_queue_create(HOST_INBOX_CAPACITY) ?: error("创建 Host 收件箱失败")
 
-/** plugin_id → 插件 inbox；启动成功后登记，关闭前移除。 */
-private val pluginInboxes = mutableMapOf<ULong, CPointer<KeelQueue>>()
+/**
+ * plugin_id → 插件 inbox；启动成功后登记，关闭前移除。
+ *
+ * 出站 HTTP 等异步协程会从非泵线程读取，所以用不可变快照 + 原子替换，
+ * 避免与启动 / 停用时的写操作发生数据竞争。
+ */
+@Volatile
+private var pluginInboxes: Map<ULong, CPointer<KeelQueue>> = emptyMap()
 
 internal fun registerPluginInbox(pluginId: ULong, inbox: CPointer<KeelQueue>) {
-    pluginInboxes[pluginId] = inbox
+    pluginInboxes = pluginInboxes + (pluginId to inbox)
 }
 
 internal fun unregisterPluginInbox(pluginId: ULong) {
-    pluginInboxes.remove(pluginId)
+    pluginInboxes = pluginInboxes - pluginId
 }
 
 internal fun pluginInbox(pluginId: ULong): CPointer<KeelQueue>? = pluginInboxes[pluginId]
@@ -167,6 +174,9 @@ internal val hostAbi: CPointer<KeelHostApi> = nativeHeap.alloc<KeelHostApi>().al
     api.database_feature_count = 0u
     api.databases = null
     api.database_count = 0u
+    // 脚本能力由 HostCapabilities 在启动时填；没有安装能力包时保持 null
+    api.script_lua = null
+    api.script_js = null
 }.ptr
 
 /** 方言与能力标签的稳定副本：插件运行期间一直有效，撤销时释放。 */
@@ -217,6 +227,17 @@ internal fun setHostDatabase(
 }
 
 /**
+ * 把已打开的脚本能力函数表下发 / 撤销。
+ *
+ * `script_lua` / `script_js` 都是 append-only 字段；插件在 `worker_main` 里读取一次。
+ * 能力包关闭前必须先清空这里的指针。
+ */
+internal fun setHostScript(lua: COpaquePointer?, js: COpaquePointer? = null) {
+    hostAbi.pointed.script_lua = lua
+    hostAbi.pointed.script_js = js
+}
+
+/**
  * 回投事件的标量快照。
  *
  * 载荷在 [popHostEvent] 里就归还了，所以这里不保留指针，避免悬空读取。
@@ -239,7 +260,16 @@ internal class HostEvent(
 internal fun snapshotOf(event: CPointer<KeelEvent>): HostEvent {
     val e = event.pointed
     val payload = if (e.payload_size > 0u) {
-        e.payload?.reinterpret<ByteVar>()?.readBytes(e.payload_size.toInt())
+        val size = e.payload_size.toInt()
+        val source = e.payload
+        if (source == null) {
+            null
+        } else {
+            // 与插件侧 payloadOf 同理：memcpy 而不是逐字节的 readBytes
+            ByteArray(size).also { bytes ->
+                bytes.usePinned { keel_payload_copy(it.addressOf(0), source, size.toUInt()) }
+            }
+        }
     } else {
         null
     }

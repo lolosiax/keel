@@ -139,6 +139,58 @@ object HostSubjects {
     /** 插件元信息：读 `plugin.json` 的 name / version / entry / authors / color。 */
     const val PLUGIN_INFO: Long = 0x1026L
 
+    /** 请求：Host 运行时统计快照；载荷为空，应答是 CBOR 的 [HostStatsSnapshot]。 */
+    const val STATS_SNAPSHOT: Long = 0x1027L
+
+    /** 请求：Host 时间序列；载荷是 range（UTF-8），应答是 CBOR 的 [HostSeries]。 */
+    const val STATS_SERIES: Long = 0x1028L
+
+    /** 请求：装载脚本；载荷 / 应答见 `ScriptLoadRequest` / `ScriptLoadReply`。 */
+    const val SCRIPT_LOAD: Long = 0x1029L
+
+    /** 通知：登记 `require` 模块；载荷见 `ScriptModuleRequest`。 */
+    const val SCRIPT_LOAD_MODULE: Long = 0x102AL
+
+    /** 请求：列出本插件的脚本；应答见 `ScriptListReply`。 */
+    const val SCRIPT_LIST: Long = 0x102BL
+
+    /** 通知：卸载脚本；载荷见 `ScriptUnloadRequest`。 */
+    const val SCRIPT_UNLOAD: Long = 0x102CL
+
+    /** 通知：注册脚本中间件；载荷见 `ScriptMiddlewareRequest`。 */
+    const val SCRIPT_MIDDLEWARE_REGISTER: Long = 0x102DL
+
+    /** 通知：注销脚本中间件；载荷见 `ScriptMiddlewareRequest`（`spec` 为空）。 */
+    const val SCRIPT_MIDDLEWARE_UNREGISTER: Long = 0x102EL
+
+    /** 请求：打开一次出站 HTTP；载荷 / 应答见 `HttpFetchRequest` / `HttpFetchOpenReply`。 */
+    const val HTTP_FETCH_OPEN: Long = 0x102FL
+
+    /** 请求：拉取出站响应；载荷 / 应答见 `HttpFetchPullRequest` / `HttpFetchPullReply`。 */
+    const val HTTP_FETCH_PULL: Long = 0x1030L
+
+    /** 通知：取消出站请求；载荷见 `HttpFetchCloseRequest`。 */
+    const val HTTP_FETCH_CLOSE: Long = 0x1031L
+
+    /** 请求：建立出站 WebSocket；载荷 / 应答见 `HttpWsOpenRequest` / `HttpWsOpenReply`。 */
+    const val HTTP_WS_OPEN: Long = 0x1032L
+
+    /** 请求：拉取出站 WebSocket 下行帧；载荷 / 应答见 `HttpWsPullRequest` / `HttpWsPullReply`。 */
+    const val HTTP_WS_PULL: Long = 0x1033L
+
+    /** 通知：发送出站 WebSocket 帧；载荷见 `HttpWsSendRequest`。 */
+    const val HTTP_WS_SEND: Long = 0x1034L
+
+    /** 通知：关闭出站 WebSocket；载荷见 `HttpWsCloseRequest`。 */
+    const val HTTP_WS_CLOSE: Long = 0x1035L
+
+    /**
+     * 请求：推送一块出站请求体内容；载荷见 `HttpUploadPushRequest`。
+     *
+     * Host 把该块写进连接后才回包，插件因此不会跑到连接前面。
+     */
+    const val HTTP_UPLOAD_PUSH: Long = 0x1036L
+
     /**
      * 通知：上报本插件的资源挂载表；载荷见
      * `moe.lolosia.keel.api.res.ResourceRegistration`。

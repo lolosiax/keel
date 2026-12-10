@@ -333,6 +333,18 @@ gradlew -p keel-thirdparty publishTpSqliteMingwX64PublicationToMavenLocal "-Pkee
   业务时长用自己的 `withTimeout` 决定。长任务 / AI 用 Job + Progress Flow，
   见 [public-api-design.md](doc/public-api-design.md) §8.5。
 - 热路径载荷用 Protobuf / CBOR；结构体只在共享头文件里定义，通过指针传，Kotlin 侧不手写布局。
+  - ⚠️ **大字节不进 CBOR**：kotlinx 的 CBOR 把 `ByteArray` 编成整数数组（编码后约 2 倍大），
+    K/N 上只有 ~1 MB/s，4 MiB 单字段编 + 解要 7 秒以上。凡是可能超过 ~64 KiB 的字节，
+    一律走「`flags + 原始字节`」的手写帧（见 `HttpBodyWire` / `HttpStreamWire` / `BinaryFrame`），
+    CBOR 只放控制字段。已按此修过：出站请求体与响应块、上行推块、资源分块
+    （`ResourcePullReply`）、插件存储（`StorageRequest` / `StorageReply`）、
+    `.keel` 资源读取（`ClasspathReply`）、入站 / 出站 WebSocket 帧
+    （`WsFrameRequest` / `WsSendRequest` / `HttpWsFrame`）、插件间消息（`Message.payload`）。
+    尚未处理：`@PublicApi` 生成的单个 `ByteArray` 参数 / 返回值仍经 CBOR（当前没有契约用到）。
+  - ⚠️ 事件载荷跨边界时会被**整块拷贝**，而 `CPointer.readBytes` 是 Kotlin 逐字节循环：
+    读载荷统一用 `keel_payload_copy`（C 的 memcpy），热路径改成 `readBytes` 会在 debug 下慢一个量级。
+  - ⚠️ **性能结论只能用 release 构建测**：K/N debug 不做优化，同一条路径可以差 2–10 倍。
+    `keelRun` 固定用 debug Host，开发循环里的数字不能当性能指标。
 - 新增 API 时先问三个问题：
   1. 是否需要在两个运行时之间传？需要 → 只留 blittable 面，或改成「句柄 + 事件」。
   2. 是否是 suspend 能力？是 → 在 API 里用本地 `suspend` + 事件桥接，不要暴露到 ABI。
@@ -515,6 +527,7 @@ keel.password=<password>
 - **凭据、内网地址、口令一律不入库**，包括本文档与 `doc/`；用占位符。
 - 构建期工具各自在自己的 `build.gradle.kts` 里配置发布仓库，没有统一入口；功能插件用 `moe.lolosia.keel.publish` 插件，不要在业务构建里手写 `publishing {}`。
 - 发布顺序：`keel-gradle-common` → `keel-*-gradle-plugin` / `keel-router-ksp` / `keel-plugin-ksp` / `keel-ai-ksp` / `keel-orm-ksp` → `keel-abi` → `keel-classpath` / `keel-image` → `keel-api` → `keel-database-api` → `keel-orm` → `keel-classpath-full` → `keel-host` → `keel-plugin-*` → `keel-launcher`；`keel-thirdparty`（sqlite 等原生库）必须先于 `keel-database-*` 驱动发布。改了 `keel-api` 必须确认消费方重新编译。
+- **干净检出或删过 `keel-api/build/` 后不要直接跑 `publishAllToMavenLocal`**：`keel-api` 的 provider 源码（`RequestContextImplProvider` / `WebRequestComponentImplProvider`）由 KSP 在**目标编译**时生成到 `keel-api/build/generated/keel/provider`，而 `compileNativeMainKotlinMetadata` 没有依赖该 KSP 任务，会先执行并报 `Unresolved reference` 导致整条发布失败。先跑一次 `gradlew -p keel-api compileKotlinMingwX64`（任一 native 目标，或先跑 `buildAll`）生成后再发布。
 
 ## 8. Monorepo 与 Sparse Checkout
 

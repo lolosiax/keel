@@ -343,5 +343,9 @@ private fun remoteFailure(subject: ULong, bytes: ByteArray): Throwable {
 private fun readPayload(event: KeelEvent): ByteArray {
     val size = event.payload_size.toInt()
     if (size <= 0) return ByteArray(0)
-    return event.payload?.reinterpret<ByteVar>()?.readBytes(size) ?: ByteArray(0)
+    val source = event.payload ?: return ByteArray(0)
+    // 与 payloadOf 同理：用 C 的 memcpy，不用逐字节的 readBytes
+    return ByteArray(size).also { bytes ->
+        bytes.usePinned { keel_payload_copy(it.addressOf(0), source, size.toUInt()) }
+    }
 }

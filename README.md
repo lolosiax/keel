@@ -72,6 +72,7 @@ Keel is built around a componentized plug-in model. Components ship as independe
 
 - Mainline `application.yaml` and per-plugin `config/plugins/<id>.yaml` are read through `Config`; writes preserve comments and blank lines
 - Each plugin gets an isolated storage namespace (`read` / `write` / `delete`) mediated by the host
+- `application.yaml` `log.level` sets the global minimum (`trace` / `debug` / `info` / `warn` / `error` / `fatal`, default `info`); `log.levels.<module>` overrides a single module, and `KEEL_LOG_LEVEL` takes precedence
 
 **Database and ORM**
 
@@ -218,7 +219,7 @@ Artifact locations:
 
 ```text
 keel-host/build/bin/mingwX64/debugExecutable/keel-host.exe
-keel-example-hello/build/keel/keel-example-hello-0.2.0-SNAPSHOT.keel
+keel-example-hello/build/keel/keel-example-hello-0.3.0-SNAPSHOT.keel
 ```
 
 Build every independent build:
@@ -286,7 +287,7 @@ stop
 
 ```powershell
 .\keel-host\build\bin\mingwX64\debugExecutable\keel-host.exe `
-    --inspect .\keel-example-hello\build\keel\keel-example-hello-0.2.0-SNAPSHOT.keel
+    --inspect .\keel-example-hello\build\keel\keel-example-hello-0.3.0-SNAPSHOT.keel
 ```
 
 `--inspect` reads the manifest and resource entries and verifies that reads fail after unload.
@@ -467,7 +468,7 @@ gradlew -p keel-example-hello keelPackage
 Package layout:
 
 ```text
-keel-example-hello-0.2.0-SNAPSHOT.keel
+keel-example-hello-0.3.0-SNAPSHOT.keel
   plugin.json
   lib/mingwX64/keel_example_hello.dll
   resources/hello.txt
@@ -785,7 +786,7 @@ Every top-level directory is an independent Gradle build. Each directory can be 
 
 ## Current Status
 
-Keel is at `0.2.0-SNAPSHOT`. The host, C ABI, plugin loading, HTTP routing, logging, configuration, authentication, storage, database/ORM, and packaging pipeline are runnable. The following table tracks each capability.
+Keel is at `0.3.0-SNAPSHOT`. The host, C ABI, plugin loading, HTTP routing, logging, configuration, authentication, storage, database/ORM, and packaging pipeline are runnable. The following table tracks each capability.
 
 | Capability | Status | Notes |
 | --- | --- | --- |
@@ -807,6 +808,7 @@ Keel is at `0.2.0-SNAPSHOT`. The host, C ABI, plugin loading, HTTP routing, logg
 | Permission checks | Available | Host middleware with `authn` / `authz` SPI, 401 / 403 / 503; RBAC default implementation |
 | JSON envelope and response headers | Available | Generated controllers envelope business objects; plugin response headers reach the client |
 | Streaming responses | Available | `ResponseBody.Stream` is connected to HTTP dispatch; the host writes chunks |
+| Outbound HTTP / WebSocket | Available | `ctx.http`: low-level `request` yields `Flow<ByteArray>`; high-level `get/post/eventSource/ws` with a `rawResponse` envelope switch; host stats and `outbound` middleware |
 | Database drivers | Available | SQLite plus a real MariaDB Connector/C backend (mingwX64 / linuxX64 / linuxArm64; Linux bundles its OpenSSL runtime) |
 | ORM | Available | `@Table` → `EntityMeta` / typed columns / `OrmMetaBootstrap`; query, CRUD, paging, transactions, associations, object graphs, batch insert, streaming, subqueries |
 | Release host | Available | Plugin HTTP routes smoke-tested on mingwX64, linuxX64, and linuxArm64 |

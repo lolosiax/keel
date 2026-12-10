@@ -23,12 +23,14 @@ import moe.lolosia.keel.api.host.ClasspathNames
 import moe.lolosia.keel.api.host.ClasspathOp
 import moe.lolosia.keel.api.host.ClasspathReply
 import moe.lolosia.keel.api.host.ClasspathRequest
+import moe.lolosia.keel.api.host.ClasspathWire
 import moe.lolosia.keel.api.host.DataDirReply
 import moe.lolosia.keel.api.host.HostLink
 import moe.lolosia.keel.api.host.HostSubjects
 import moe.lolosia.keel.api.host.MaterializeReply
 import moe.lolosia.keel.api.host.MaterializeRequest
 import moe.lolosia.keel.api.messaging.Message
+import moe.lolosia.keel.api.messaging.MessageWire
 import moe.lolosia.keel.api.messaging.Messenger
 import moe.lolosia.keel.api.PluginRegistry
 import moe.lolosia.keel.api.res.Resource
@@ -46,6 +48,7 @@ import moe.lolosia.keel.api.storage.PluginStorage
 import moe.lolosia.keel.api.storage.StorageOp
 import moe.lolosia.keel.api.storage.StorageReply
 import moe.lolosia.keel.api.storage.StorageRequest
+import moe.lolosia.keel.api.storage.StorageWire
 import moe.lolosia.keel.classpath.Classpath
 import moe.lolosia.keel.classpath.ClasspathResource
 
@@ -149,15 +152,8 @@ internal class JvmStorage(private val link: HostLink) : PluginStorage {
     }
 
     private fun request(op: StorageOp, path: String, data: ByteArray?): ByteArray? {
-        val payload = ServiceWire.encode(
-            StorageRequest.serializer(),
-            StorageRequest(op = op, path = path, data = data),
-        )
-        val reply = ServiceWire.decode(
-            StorageReply.serializer(),
-            link.request(HostSubjects.STORAGE, payload),
-        )
-        return reply.data
+        val payload = StorageWire.encodeRequest(StorageRequest(op = op, path = path, data = data))
+        return StorageWire.decodeReply(link.request(HostSubjects.STORAGE, payload)).data
     }
 }
 
@@ -180,8 +176,7 @@ internal class JvmHostClasspathClient(private val namespace: String?) : Classpat
     override fun of(pluginId: String): Classpath = JvmHostClasspathClient(pluginId)
 
     private fun request(op: ClasspathOp, path: String): ClasspathReply =
-        ServiceWire.decode(
-            ClasspathReply.serializer(),
+        ClasspathWire.decode(
             JvmHostLink.request(
                 HostSubjects.CLASSPATH,
                 ServiceWire.encode(
@@ -220,17 +215,11 @@ internal class JvmClasspath : Classpath {
 internal object JvmMessenger : Messenger {
 
     override fun post(message: Message) {
-        JvmHostLink.post(
-            HostSubjects.MESSAGE_POST,
-            ServiceWire.encode(Message.serializer(), message),
-        )
+        JvmHostLink.post(HostSubjects.MESSAGE_POST, MessageWire.encode(message))
     }
 
     override suspend fun request(message: Message, timeoutMs: Long): ByteArray =
-        JvmHostLink.requestAsync(
-            HostSubjects.MESSAGE_REQUEST,
-            ServiceWire.encode(Message.serializer(), message),
-        )
+        JvmHostLink.requestAsync(HostSubjects.MESSAGE_REQUEST, MessageWire.encode(message))
 }
 
 internal class JvmServer(

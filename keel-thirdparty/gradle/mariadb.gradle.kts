@@ -509,7 +509,15 @@ private class MariadbBuild(private val project: Project) {
             }
             val data = tmp.listFiles().orEmpty().firstOrNull { it.name.startsWith("data.tar") }
                 ?: throw GradleException("${deb.name} 里没有 data.tar")
-            run(listOf("tar", "-xf", data.absolutePath, "-C", dest.absolutePath), path, "解开 ${data.name}")
+            // 普通 Windows 权限下 bsdtar 建不了符号链接（deb 里 usr/lib/*/libssl.so、
+            // usr/include/openssl/opensslconf.h 等是链接），但真实文件仍会解出；
+            // 后续 ensureOpenssl 拷贝缺文件时会明确报错，这里不让链接失败中断整个解包。
+            run(
+                listOf("tar", "-xf", data.absolutePath, "-C", dest.absolutePath),
+                path,
+                "解开 ${data.name}",
+                tolerateSymlinkFailure = isWindows,
+            )
         } finally {
             tmp.deleteRecursively()
         }
@@ -570,7 +578,13 @@ private class MariadbBuild(private val project: Project) {
     private fun findNamed(root: File, name: String): File? =
         root.walkTopDown().firstOrNull { it.isFile && it.name == name }
 
-    private fun run(command: List<String>, path: String, label: String, workDir: File? = null) {
+    private fun run(
+        command: List<String>,
+        path: String,
+        label: String,
+        workDir: File? = null,
+        tolerateSymlinkFailure: Boolean = false,
+    ) {
         project.logger.lifecycle("==> $label: ${command.joinToString(" ")}")
         val process = try {
             ProcessBuilder(command)
@@ -585,7 +599,16 @@ private class MariadbBuild(private val project: Project) {
         }
         process.inputStream.use { it.copyTo(System.out) }
         val exit = process.waitFor()
-        if (exit != 0) throw GradleException("$label 失败（exit $exit）")
+        if (exit != 0) {
+            if (tolerateSymlinkFailure) {
+                project.logger.warn(
+                    "!!  $label 有部分条目未能解出（通常是符号链接）；" +
+                        "继续解包，缺失文件会在后续拷贝时明确报错"
+                )
+            } else {
+                throw GradleException("$label 失败（exit $exit）")
+            }
+        }
     }
 
     /** 下载校验用的 sha256。 */

@@ -47,6 +47,7 @@ val publishableBuilds = listOf(
     "keel-orm",
     "keel-database-mariadb",
     "keel-database-sqlite",
+    "keel-plugin-lua",
     "keel-plugin-image",
     "keel-plugin-console",
     "keel-plugin-basic-biz",
@@ -79,6 +80,10 @@ tasks.register("publishAll") {
     dependsOn(publishTasks("publish"))
 }
 
+// 注意：干净检出（或删过 keel-api/build/）时，keel-api 的 KSP provider 源码还没生成，
+// compileNativeMainKotlinMetadata 会先执行并报 Unresolved reference。
+// 先跑一次 `gradlew -p keel-api compileKotlinMingwX64`（或 buildAll），再执行本任务。
+// 详见 doc/记忆/踩坑.md §7.1。
 tasks.register("publishAllToMavenLocal") {
     group = "publishing"
     description = "把所有可发布工件发布到本机 ~/.m2（独立仓库用 mavenLocal() 消费）"

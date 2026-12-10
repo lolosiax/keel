@@ -36,6 +36,21 @@ internal fun remoteInfoOf(call: ApplicationCall): RemoteInfo {
 }
 
 /**
+ * 解析真实来源 IP：代理头优先，兜底 socket 地址。
+ *
+ * 与 backend 的 `AccessStatInterceptor` 保持一致：线上经 Caddy / Nginx 反代时
+ * `remoteHost` 往往是回环地址，必须优先读 `X-Forwarded-For`。
+ */
+internal fun clientIpOf(call: ApplicationCall): String {
+    val headers = call.request.headers
+    val forwarded = headers["X-Forwarded-For"]?.substringBefore(',')?.trim()
+    if (!forwarded.isNullOrEmpty()) return forwarded
+    val real = headers["X-Real-IP"]?.trim()
+    if (!real.isNullOrEmpty()) return real
+    return call.request.origin.remoteHost
+}
+
+/**
  * HTTP 入站 / 出站日志。
  *
  * 模块列固定为 `HTTP IN` / `HTTP OUT [status]`（同一颜色），来源列换成客户端地址。

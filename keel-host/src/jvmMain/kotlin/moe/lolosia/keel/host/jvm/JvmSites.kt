@@ -21,8 +21,8 @@ import moe.lolosia.keel.api.res.ResourceAuth
 import moe.lolosia.keel.api.res.ResourceMeta
 import moe.lolosia.keel.api.res.ResourceMountRegistration
 import moe.lolosia.keel.api.res.ResourcePolicy
-import moe.lolosia.keel.api.res.ResourcePullReply
 import moe.lolosia.keel.api.res.ResourcePullRequest
+import moe.lolosia.keel.api.res.ResourcePullWire
 import moe.lolosia.keel.api.res.ResourceRegistration
 import moe.lolosia.keel.api.res.ResourceResolveRequest
 import moe.lolosia.keel.api.service.ServiceWire
@@ -289,8 +289,7 @@ internal class JvmSites(private val host: JvmHost) {
                         ResourcePullRequest.serializer(),
                         ResourcePullRequest(mountId = mountId, name = name, offset = 0, length = meta.size),
                     )
-                    val pull = ServiceWire.decode(
-                        ResourcePullReply.serializer(),
+                    val pull = ResourcePullWire.decode(
                         host.requestPlugin(moduleId, KeelProtocol.SUBJECT_RESOURCE_PULL, pullPayload),
                     )
                     if (!pull.found) {

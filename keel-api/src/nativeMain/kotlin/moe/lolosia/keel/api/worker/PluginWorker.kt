@@ -98,6 +98,9 @@ object PluginWorker {
         PluginCapabilities.databaseFeatures =
             if (features == null || featureCount <= 0) emptyList()
             else (0 until featureCount).mapNotNull { index -> features[index]?.toKString() }
+        // 脚本函数表由 Host 在启动插件前挂好；插件在整个生命周期里复用同一个实例
+        PluginCapabilities.scriptLua = host?.pointed?.script_lua
+        PluginCapabilities.scriptJs = host?.pointed?.script_js
         val logger = NativePluginLogger(api.pointed.host, pluginId)
         Log.install(logger)
         Log.installHistory(PluginLogSource)
@@ -202,6 +205,8 @@ object PluginWorker {
         PluginCapabilities.databaseHandle = null
         PluginCapabilities.databaseDialect = null
         PluginCapabilities.databaseFeatures = emptyList()
+        PluginCapabilities.scriptLua = null
+        PluginCapabilities.scriptJs = null
         PluginRoutes.reset()
         PluginWebSockets.reset()
         PluginResources.reset()
@@ -324,7 +329,7 @@ private fun dispatchEventBody(e: KeelEvent) {
 /** 处理其它插件经 Host 转来的消息：通知不回包，请求回 COMPLETE。 */
 private fun handleMessage(event: KeelEvent) {
     val message = try {
-        ServiceWire.decode(Message.serializer(), payloadOf(event))
+        MessageWire.decode(payloadOf(event))
     } catch (t: Throwable) {
         if (event.correlation == 0uL) {
             Log.error("插件消息无法解码", cause = t)
@@ -510,10 +515,7 @@ private fun handleResourcePull(event: KeelEvent) {
     WorkerScope.launch {
         try {
             val reply = PluginResources.pull(request)
-            replyCompleteWithPayload(
-                event,
-                ServiceWire.encode(ResourcePullReply.serializer(), reply),
-            )
+            replyCompleteWithPayload(event, ResourcePullWire.encode(reply))
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
@@ -664,12 +666,15 @@ private fun handleAuthz(event: KeelEvent) {
 }
 
 /** 读取事件载荷；无载荷时返回空数组，调用方统一按 CBOR 解码。 */
-internal fun payloadOf(event: KeelEvent): ByteArray =
-    if (event.payload_size > 0u) {
-        event.payload?.reinterpret<ByteVar>()?.readBytes(event.payload_size.toInt()) ?: ByteArray(0)
-    } else {
-        ByteArray(0)
+internal fun payloadOf(event: KeelEvent): ByteArray {
+    val size = event.payload_size.toInt()
+    if (size <= 0) return ByteArray(0)
+    val source = event.payload ?: return ByteArray(0)
+    // CPointer.readBytes 是 Kotlin 逐字节循环，debug 下每字节几百纳秒；这里走 C 的 memcpy
+    return ByteArray(size).also { bytes ->
+        bytes.usePinned { keel_payload_copy(it.addressOf(0), source, size.toUInt()) }
     }
+}
 
 /**
  * 投递到 Host 收件箱的等待上限。

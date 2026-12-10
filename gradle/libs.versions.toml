@@ -1,6 +1,6 @@
 [versions]
 # 仓库自身版本：所有独立构建共用的唯一来源
-keel = "0.2.0-SNAPSHOT"
+keel = "0.3.0-SNAPSHOT"
 
 kotlin = "2.4.20"
 ksp = "2.3.12"
@@ -31,6 +31,7 @@ ktor-server-websockets = { module = "io.ktor:ktor-server-websockets", version.re
 ktor-client-core = { module = "io.ktor:ktor-client-core", version.ref = "ktor" }
 ktor-client-winhttp = { module = "io.ktor:ktor-client-winhttp", version.ref = "ktor" }
 ktor-client-curl = { module = "io.ktor:ktor-client-curl", version.ref = "ktor" }
+ktor-client-websockets = { module = "io.ktor:ktor-client-websockets", version.ref = "ktor" }
 jna-platform = { module = "net.java.dev.jna:jna-platform", version.ref = "jna" }
 zstd-jni = { module = "com.github.luben:zstd-jni", version.ref = "zstd-jni" }
 

@@ -1,11 +1,13 @@
 package moe.lolosia.keel.host.config
 
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import moe.lolosia.keel.api.Log
 import moe.lolosia.keel.api.config.*
+import moe.lolosia.keel.api.log.LogLevel
 import moe.lolosia.keel.host.plugin.HostPluginIds
 import moe.lolosia.keel.host.plugin.mkdirs
 
@@ -31,7 +33,9 @@ internal object HostConfigs {
     private val configs = mutableMapOf<String, YamlConfig>()
 
     fun init(dir: String) {
-        workDir = dir.trimEnd('/', '\\').ifEmpty { "." }
+        val root = dir.trimEnd('/', '\\').ifEmpty { "." }
+        if (workDir == root && mainline != null) return
+        workDir = root
         mainline = YamlConfig("$workDir/application.yaml")
         mkdirs("$workDir/config/plugins")
     }
@@ -100,6 +104,25 @@ internal object HostConfigs {
         return records to bytes
     }
 
+    /**
+     * 日志级别：`log.level` + `log.levels.<module>`。
+     *
+     * 两项都没有时返回 null，沿用 Host 的默认 `INFO`；级别名未知时忽略该项。
+     */
+    fun logSettings(): LogSettings? {
+        val config = mainline ?: return null
+        val level = runCatching {
+            config.read(String.serializer(), "log.level")
+        }.getOrNull()?.let(LogLevel::parse)
+        val modules = runCatching {
+            config.read(MapSerializer(String.serializer(), String.serializer()), "log.levels")
+        }.getOrNull().orEmpty()
+            .mapNotNull { (name, value) -> LogLevel.parse(value)?.let { name to it } }
+            .toMap()
+        if (level == null && modules.isEmpty()) return null
+        return LogSettings(level ?: LogLevel.INFO, modules)
+    }
+
     fun read(pluginId: ULong, request: ConfigReadRequest): ConfigReadReply {
         val config = configFor(pluginId, request.scope)
         return try {
@@ -137,3 +160,9 @@ internal object HostConfigs {
         }
     }
 }
+
+/** `application.yaml` 的日志级别配置。 */
+internal data class LogSettings(
+    val level: LogLevel,
+    val modules: Map<String, LogLevel>,
+)

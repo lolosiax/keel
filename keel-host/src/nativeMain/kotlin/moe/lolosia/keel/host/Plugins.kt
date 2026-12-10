@@ -96,16 +96,17 @@ private fun startHost(
     HostRequestBodies.init(dirs.cacheRoot)
     val result = HostPlugins.loadAll(bundle)
 
-    Log.info("data: ${dirs.dataRoot}", tag = "Loader")
-    Log.info("cache: ${dirs.cacheRoot}", tag = "Loader")
-    Log.info("plugins: $dir", tag = "Loader")
+    Log.debug(
+        "roots: data=${dirs.dataRoot} cache=${dirs.cacheRoot} plugins=$dir",
+        tag = "Loader",
+    )
     Log.info("loaded ${result.loaded.size} plugin(s)", tag = "Loader")
 
     // 最小请求 / 应答回路：确认每个插件都能收到事件并按 correlation 回包
     HostPlugins.enabled().forEach { entry ->
         val ok = HostPump.requestPlugin(entry.pluginId, KEEL_SUBJECT_PING.toULong())
         if (ok) {
-            Log.info("ping ${entry.id} ok", tag = "Loader")
+            Log.debug("ping ${entry.id} ok", tag = "Loader")
         } else {
             Log.warn("ping ${entry.id} 未响应", tag = "Loader")
         }
@@ -121,7 +122,7 @@ private fun startHost(
             Log.warn("  $id${failure.keelPath}: ${failure.reason}", tag = "Loader")
         }
     } else {
-        Log.info("failed: 0", tag = "Loader")
+        Log.debug("failed: 0", tag = "Loader")
     }
 
     // 运行期交给 HostRuntime：HTTP 入口、控制台、事件循环、停机

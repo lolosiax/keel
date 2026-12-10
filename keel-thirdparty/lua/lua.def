@@ -1,0 +1,4 @@
+# Lua 5.4 静态库：由 keel-plugin-lua 能力包静态并入自己的动态库，
+# 不生成 cinterop。保留本文件是为了满足第三方发布工件的统一定义。
+headers = lua.h
+staticLibraries = liblua.a

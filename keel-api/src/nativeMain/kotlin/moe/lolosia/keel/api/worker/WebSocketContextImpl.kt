@@ -4,7 +4,7 @@ import kotlinx.coroutines.channels.Channel
 import moe.lolosia.keel.api.PluginContext
 import moe.lolosia.keel.api.host.HostSubjects
 import moe.lolosia.keel.api.host.WsSendRequest
-import moe.lolosia.keel.api.service.ServiceWire
+import moe.lolosia.keel.api.host.WsSendWire
 import moe.lolosia.keel.api.web.*
 
 /**
@@ -49,7 +49,7 @@ internal class WebSocketContextImpl(
     private suspend fun send(request: WsSendRequest) {
         plugin.host.requestAsync(
             HostSubjects.WS_SEND,
-            ServiceWire.encode(WsSendRequest.serializer(), request),
+            WsSendWire.encode(request),
         )
     }
 }

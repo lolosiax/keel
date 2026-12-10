@@ -10,8 +10,8 @@ import moe.lolosia.keel.abi.c.KEEL_SUBJECT_RESOURCE_PULL
 import moe.lolosia.keel.api.res.Resource
 import moe.lolosia.keel.api.res.ResourceCloseRequest
 import moe.lolosia.keel.api.res.ResourceMeta
-import moe.lolosia.keel.api.res.ResourcePullReply
 import moe.lolosia.keel.api.res.ResourcePullRequest
+import moe.lolosia.keel.api.res.ResourcePullWire
 import moe.lolosia.keel.api.service.ServiceWire
 import moe.lolosia.keel.host.plugin.HostPump
 
@@ -53,10 +53,7 @@ internal class RemoteResource(
                 if (reply.status != KEEL_OK.toInt()) {
                     error("插件资源读取失败：status=${reply.status}")
                 }
-                val chunk = ServiceWire.decode(
-                    ResourcePullReply.serializer(),
-                    reply.payload ?: ByteArray(0),
-                )
+                val chunk = ResourcePullWire.decode(reply.payload ?: ByteArray(0))
                 if (!chunk.found) error("资源不存在：$name")
                 chunk.sessionId?.let { sessionId = it }
                 if (chunk.bytes.isNotEmpty()) emit(chunk.bytes)

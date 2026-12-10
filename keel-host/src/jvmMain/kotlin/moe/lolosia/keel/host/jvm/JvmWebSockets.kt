@@ -16,6 +16,7 @@ import kotlinx.coroutines.launch
 import moe.lolosia.keel.api.host.HostSubjects
 import moe.lolosia.keel.api.host.WsCloseRequest
 import moe.lolosia.keel.api.host.WsFrameRequest
+import moe.lolosia.keel.api.host.WsFrameWire
 import moe.lolosia.keel.api.host.WsOpenRequest
 import moe.lolosia.keel.api.host.WsSendRequest
 import moe.lolosia.keel.api.service.ServiceWire
@@ -226,10 +227,7 @@ internal class JvmWebSockets(private val host: JvmHost) {
         host.deliverOneWay(
             connection.pluginId,
             HostSubjects.WS_FRAME,
-            ServiceWire.encode(
-                WsFrameRequest.serializer(),
-                WsFrameRequest(connection.wsId, type, data),
-            ),
+            WsFrameWire.encode(WsFrameRequest(connection.wsId, type, data)),
         )
         return true
     }
