@@ -198,4 +198,10 @@ object HostSubjects {
      * 与路由注册一样在启用时一次性发送；空表也要发，用于清掉上一轮的旧挂载。
      */
     const val RESOURCE_REGISTER: Long = 0x101BL
+
+    /**
+     * 请求：读取已加载插件列表；应答见
+     * `moe.lolosia.keel.api.PluginListReply`（JVM 调试回路先落地）。
+     */
+    const val PLUGIN_LIST: Long = 0x1037L
 }

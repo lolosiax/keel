@@ -978,6 +978,20 @@ val keelSyncDevPlugins by tasks.registering(Sync::class) {
 
 ## 15. 修订记录
 
+- 2026-12-10（缺口补齐）：出站 HTTP / WebSocket 落地——插件侧 `JvmWebClient` 复用
+  `PluginWebClient` 的线协议，Host 侧 `JvmHostOutbound` 用 Ktor CIO 承载连接 / 并发 /
+  长轮询 / 上行回执；`OutboundEngine.jvm.kt` 不再抛异常。SSE 复用 common 的
+  `HostSse` / `HostSseContent`，JVM `JvmHttpServer` 注册三步协议并接 `SSE_BROADCAST`。
+  新增 `JvmConsole`（help / stop / plugins list|info）、`JvmMetrics`
+  （`STATS_SNAPSHOT` / `STATS_SERIES`）、`server.plugins`（`HostSubjects.PLUGIN_LIST`）、
+  YAML 插件配置（`application.yaml` / `config/plugins/<id>.yaml`）。
+  构建侧新增 `keelJvmDebugJar` / `keelJvmDebugSourcesJar`：fat jar 只带一份 `keel-api`，
+  排除 `keel-abi-jvm` / `kotlin-stdlib`，资源按 `resources/` 前缀入包；已在仅含该 jar 的
+  plugins 目录下加载 hello 并完成 greeting / 站点冒烟。
+  `scripts/smoke-jvm.ps1` 增加出站、统计与 SSE 校验。
+  仍未做：EventBus / CallbackRegistry（Native 同样未实现）、脚本（Lua）、JDBC / ORM、
+  jvm-debug 的 Maven publication、热重载、业务插件上提。
+
 - 2026-12-10（P0 发布隔离）：`keel-abi-jvm` 接入根 composite 与 `publishableBuilds`；
   KMP `jvm` 变体的远程 publication 统一禁用、本地保留；新增 `scripts/smoke-jvm.ps1`
   （运行通过）；`keel-api` / `keel-host` 的 mingwX64 编译回归通过。

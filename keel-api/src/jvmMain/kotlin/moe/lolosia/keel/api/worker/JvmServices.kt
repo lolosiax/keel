@@ -231,7 +231,7 @@ internal class JvmServer(
     override val scheduler: Scheduler get() = JvmScheduler
     override val events: EventBus get() = error("事件总线尚未在 JVM 调试运行时实现")
     override val messenger: Messenger get() = JvmMessenger
-    override val plugins: PluginRegistry get() = error("插件注册表尚未在 JVM 调试运行时实现")
+    override val plugins: PluginRegistry get() = JvmPluginRegistry
 }
 
 /**

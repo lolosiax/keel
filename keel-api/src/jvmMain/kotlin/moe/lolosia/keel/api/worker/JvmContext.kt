@@ -47,8 +47,7 @@ internal class JvmPluginContext(
 
     override val host: HostLink get() = JvmHostLink
 
-    override val http: moe.lolosia.keel.api.http.WebClient
-        get() = error("出站 HTTP 尚未在 JVM 调试运行时实现")
+    override val http: moe.lolosia.keel.api.http.WebClient get() = JvmWebClient
 
     override val scripts: moe.lolosia.keel.api.scripts.Scripts
         get() = error("脚本尚未在 JVM 调试运行时实现")

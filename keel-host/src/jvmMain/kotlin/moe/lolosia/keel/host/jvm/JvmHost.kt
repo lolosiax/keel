@@ -10,6 +10,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.Volatile
+import com.charleskorn.kaml.Yaml
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -30,6 +31,8 @@ import moe.lolosia.keel.api.host.ClasspathReply
 import moe.lolosia.keel.api.host.ClasspathRequest
 import moe.lolosia.keel.api.host.ClasspathWire
 import moe.lolosia.keel.api.host.DataDirReply
+import moe.lolosia.keel.api.host.HostSeries
+import moe.lolosia.keel.api.host.HostStatsSnapshot
 import moe.lolosia.keel.api.host.HostSubjects
 import moe.lolosia.keel.api.host.LogFetchRequest
 import moe.lolosia.keel.api.host.LogGetReply
@@ -38,7 +41,19 @@ import moe.lolosia.keel.api.host.LogSubscribeReply
 import moe.lolosia.keel.api.host.MaterializeReply
 import moe.lolosia.keel.api.host.MaterializeRequest
 import moe.lolosia.keel.api.host.PermissionCatalogReply
+import moe.lolosia.keel.api.host.PluginListEntry
+import moe.lolosia.keel.api.host.PluginListReply
+import moe.lolosia.keel.api.host.SseBroadcastRequest
 import moe.lolosia.keel.api.host.WsSendWire
+import moe.lolosia.keel.api.http.HttpFetchCloseRequest
+import moe.lolosia.keel.api.http.HttpFetchOpenReply
+import moe.lolosia.keel.api.http.HttpFetchPullRequest
+import moe.lolosia.keel.api.http.HttpFetchRequest
+import moe.lolosia.keel.api.http.HttpWsCloseRequest
+import moe.lolosia.keel.api.http.HttpWsOpenReply
+import moe.lolosia.keel.api.http.HttpWsOpenRequest
+import moe.lolosia.keel.api.http.HttpWsPullRequest
+import moe.lolosia.keel.api.http.HttpWsSendWire
 import moe.lolosia.keel.api.log.LogFormat
 import moe.lolosia.keel.api.log.LogLevel
 import moe.lolosia.keel.api.log.LogLine
@@ -84,12 +99,17 @@ import moe.lolosia.keel.classpath.full.CompositeClasspath
 import moe.lolosia.keel.host.HostDirs
 import moe.lolosia.keel.host.LogArchive
 import moe.lolosia.keel.host.currentTimeMillis
+import moe.lolosia.keel.host.outbound.JvmHostOutbound
+import moe.lolosia.keel.host.sse.HostSse
 
 private val json = Json {
     ignoreUnknownKeys = true
     encodeDefaults = true
     prettyPrint = false
 }
+
+/** 插件配置与 Native 共用 YAML 格式。 */
+private val yaml = Yaml.default
 
 /** 开发 / jvm-debug 包的 `plugin.json`（JVM 只关心其中一部分字段）。 */
 @Serializable
@@ -503,6 +523,21 @@ internal class JvmHost(private val dirs: HostDirs) {
                 DataDirReply(plugin.dataDir),
             )
 
+            HostSubjects.PLUGIN_LIST -> ServiceWire.encode(
+                PluginListReply.serializer(),
+                PluginListReply(
+                    plugins.values.sortedBy { it.manifest.id }.map { loaded ->
+                        PluginListEntry(
+                            id = loaded.manifest.id,
+                            name = loaded.manifest.name,
+                            version = loaded.manifest.version,
+                            provides = loaded.manifest.provides,
+                            requires = loaded.manifest.requires,
+                        )
+                    },
+                ),
+            )
+
             HostSubjects.CONFIG_READ -> readConfig(plugin, payload)
             HostSubjects.CONFIG_WRITE -> writeConfig(plugin, payload)
             HostSubjects.STORAGE -> storage(plugin, payload)
@@ -514,6 +549,18 @@ internal class JvmHost(private val dirs: HostDirs) {
             )
 
             HostSubjects.DEBUG_MODULE -> plugin.manifest.id.encodeToByteArray()
+
+            HostSubjects.STATS_SNAPSHOT -> ServiceWire.encode(
+                HostStatsSnapshot.serializer(),
+                JvmMetrics.snapshot(),
+            )
+
+            // JVM 回路没有环形采样器：返回空序列，字段语义与 Native 一致（空 = 无采样）
+            HostSubjects.STATS_SERIES -> ServiceWire.encode(
+                HostSeries.serializer(),
+                HostSeries(stepSeconds = 2),
+            )
+
             HostSubjects.LOG_FETCH -> ServiceWire.encode(
                 LogPage.serializer(),
                 logPage(payload),
@@ -532,9 +579,22 @@ internal class JvmHost(private val dirs: HostDirs) {
             HostSubjects.LOG_UNSUBSCRIBE,
             HostSubjects.AUTH_INVALIDATE,
             HostSubjects.AUTHZ_INVALIDATE,
-            HostSubjects.SSE_BROADCAST,
             HostSubjects.CONSOLE_INPUT,
             -> ByteArray(0)
+
+            HostSubjects.SSE_BROADCAST -> {
+                val request = ServiceWire.decode(SseBroadcastRequest.serializer(), payload)
+                // 授权判定可能反向请求授权插件，必须离开当前线程，否则会自己等自己
+                HostSse.broadcastAsync(
+                    event = request.event,
+                    data = request.data,
+                    toUserId = request.userId,
+                ) { userId ->
+                    val permission = request.permission
+                    permission == null || auth.authorize(userId, listOf(permission))
+                }
+                ByteArray(0)
+            }
 
             HostSubjects.PUBLIC_API_DECLARE -> {
                 val request = ServiceWire.decode(PublicApiDeclareRequest.serializer(), payload)
@@ -568,6 +628,53 @@ internal class JvmHost(private val dirs: HostDirs) {
             HostSubjects.SHARED_STREAM_CLOSE -> forwardToOwner(payload, HostSubjects.SHARED_STREAM_CLOSE)
             HostSubjects.WS_SEND -> {
                 webSockets.send(WsSendWire.decode(payload))
+                ByteArray(0)
+            }
+
+            // ——— 出站 HTTP / WebSocket（ctx.http） ———
+
+            HostSubjects.HTTP_FETCH_OPEN -> {
+                val request = ServiceWire.decode(HttpFetchRequest.serializer(), payload)
+                ServiceWire.encode(
+                    HttpFetchOpenReply.serializer(),
+                    HttpFetchOpenReply(JvmHostOutbound.openFetch(pluginId, request)),
+                )
+            }
+
+            HostSubjects.HTTP_FETCH_PULL -> {
+                val request = ServiceWire.decode(HttpFetchPullRequest.serializer(), payload)
+                JvmHostOutbound.pullFetch(pluginId, request.streamId)
+            }
+
+            HostSubjects.HTTP_FETCH_CLOSE -> {
+                val request = ServiceWire.decode(HttpFetchCloseRequest.serializer(), payload)
+                JvmHostOutbound.closeFetch(pluginId, request.streamId)
+                ByteArray(0)
+            }
+
+            HostSubjects.HTTP_UPLOAD_PUSH -> JvmHostOutbound.pushUpload(pluginId, payload)
+
+            HostSubjects.HTTP_WS_OPEN -> {
+                val request = ServiceWire.decode(HttpWsOpenRequest.serializer(), payload)
+                ServiceWire.encode(
+                    HttpWsOpenReply.serializer(),
+                    HttpWsOpenReply(JvmHostOutbound.openWs(pluginId, request)),
+                )
+            }
+
+            HostSubjects.HTTP_WS_PULL -> {
+                val request = ServiceWire.decode(HttpWsPullRequest.serializer(), payload)
+                JvmHostOutbound.pullWs(pluginId, request.streamId)
+            }
+
+            HostSubjects.HTTP_WS_SEND -> {
+                JvmHostOutbound.sendWs(pluginId, HttpWsSendWire.decode(payload))
+                ByteArray(0)
+            }
+
+            HostSubjects.HTTP_WS_CLOSE -> {
+                val request = ServiceWire.decode(HttpWsCloseRequest.serializer(), payload)
+                JvmHostOutbound.closeWs(pluginId, request)
                 ByteArray(0)
             }
 
@@ -607,15 +714,15 @@ internal class JvmHost(private val dirs: HostDirs) {
 
     private fun configFile(plugin: JvmLoadedPlugin, scope: ConfigScope): File =
         when (scope) {
-            ConfigScope.MAIN -> File(dirs.dataRoot, "application.json")
-            ConfigScope.PLUGIN -> File(dirs.dataRoot, "config/plugins/${plugin.manifest.id}.json")
+            ConfigScope.MAIN -> File(dirs.dataRoot, "application.yaml")
+            ConfigScope.PLUGIN -> File(dirs.dataRoot, "config/plugins/${plugin.manifest.id}.yaml")
         }
 
     private fun readConfig(plugin: JvmLoadedPlugin, payload: ByteArray): ByteArray {
         val request = ServiceWire.decode(ConfigReadRequest.serializer(), payload)
         val file = configFile(plugin, request.scope)
         val root: JsonElement = if (file.isFile) {
-            runCatching { json.parseToJsonElement(file.readText()) }.getOrElse { JsonObject(emptyMap()) }
+            parseConfig(file.readText())
         } else if (request.scope == ConfigScope.MAIN) {
             // 与 Native 的 application.yaml 默认值对齐，避免调试时缺少 server.name
             JsonObject(
@@ -640,8 +747,7 @@ internal class JvmHost(private val dirs: HostDirs) {
         val request = ServiceWire.decode(ConfigWriteRequest.serializer(), payload)
         val file = configFile(plugin, request.scope)
         val current: JsonObject = if (file.isFile) {
-            runCatching { json.parseToJsonElement(file.readText()) as? JsonObject }
-                .getOrNull() ?: JsonObject(emptyMap())
+            parseConfig(file.readText()) as? JsonObject ?: JsonObject(emptyMap())
         } else {
             JsonObject(emptyMap())
         }
@@ -652,9 +758,17 @@ internal class JvmHost(private val dirs: HostDirs) {
             setAt(current, request.path.split('.').filter { it.isNotEmpty() }, value)
         }
         file.parentFile?.mkdirs()
-        file.writeText(merged.toString())
+        file.writeText(renderConfig(merged))
         return ServiceWire.encode(ConfigDocReply.serializer(), ConfigDocReply(merged.toString()))
     }
+
+    /** 插件配置与 Native 一样读写 YAML（`application.yaml` / `config/plugins/<id>.yaml`）。 */
+    private fun parseConfig(text: String): JsonElement =
+        runCatching { yaml.decodeFromString(JsonElement.serializer(), text) }
+            .getOrElse { JsonObject(emptyMap()) }
+
+    private fun renderConfig(element: JsonElement): String =
+        yaml.encodeToString(JsonElement.serializer(), element).trimEnd() + "\n"
 
     private fun navigate(root: JsonElement, path: String): JsonElement? {
         if (path.isBlank()) return root
@@ -826,6 +940,7 @@ internal class JvmHost(private val dirs: HostDirs) {
 
     fun stop() {
         plugins.values.forEach { plugin ->
+            JvmHostOutbound.cancelPlugin(plugin.moduleId)
             webSockets.closeAll(plugin.moduleId)
             sites.removePlugin(plugin.moduleId)
         }
@@ -835,6 +950,7 @@ internal class JvmHost(private val dirs: HostDirs) {
         plugins.values.forEach { plugin ->
             runCatching { plugin.thread?.join(3_000) }
         }
+        JvmHostOutbound.shutdown()
     }
 
     // —— HTTP ——
@@ -1007,17 +1123,25 @@ fun runJvmHost(pluginsDir: String, cacheDir: String?, serveMillis: Long?, httpPo
         return
     }
     val latch = CountDownLatch(1)
-    Runtime.getRuntime().addShutdownHook(Thread {
-        println("[Host] 收到退出信号")
+    val stopping = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    fun stopAll() {
+        if (!stopping.compareAndSet(false, true)) return
         server.stop()
         host.stop()
         latch.countDown()
+    }
+
+    Runtime.getRuntime().addShutdownHook(Thread {
+        println("[Host] 收到退出信号")
+        stopAll()
     })
     if (serveMillis > 0) {
         Thread.sleep(serveMillis)
-        latch.countDown()
+        stopAll()
+    } else {
+        // 常驻模式：stdin 控制台（help / stop / plugins）；非交互管道也能用
+        JvmConsole(host) { stopAll() }.start()
     }
     latch.await()
-    server.stop()
-    host.stop()
 }

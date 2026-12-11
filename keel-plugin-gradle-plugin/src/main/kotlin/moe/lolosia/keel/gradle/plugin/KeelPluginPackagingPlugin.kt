@@ -15,6 +15,7 @@ import org.gradle.api.file.DuplicatesStrategy
 import org.gradle.api.tasks.JavaExec
 import org.gradle.api.tasks.Sync
 import org.gradle.api.tasks.TaskProvider
+import org.gradle.api.tasks.bundling.Jar
 import org.gradle.api.tasks.bundling.Zip
 import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
@@ -490,7 +491,58 @@ class KeelPluginPackagingPlugin : Plugin<Project> {
                         "--http=$port",
                         "--serve",
                     )
+                    // 把 Gradle 的 stdin 转给 Host，`help` / `stop` 等控制台命令才能用
+                    task.standardInput = System.`in`
                     task.workingDir = project.projectDir
+                }
+
+                // jvm-debug fat jar：丢进任一 JVM 调试 Host 的 plugins/ 即可加载。
+                // 与 .keel 共用同一份 plugin.json / 入口 / 资源；排除跨 ClassLoader ABI 与 stdlib。
+                val jvmDebugBase = project.provider {
+                    (extension.packageName?.removeSuffix(".keel") ?: "${project.name}-${project.version}")
+                }
+                project.tasks.register("keelJvmDebugJar", Jar::class.java) { task ->
+                    task.group = "keel"
+                    task.description = "打包可丢进 plugins/ 的 jvm-debug fat jar（供下游插件联调）"
+                    task.dependsOn(devManifest)
+                    task.archiveFileName.set(jvmDebugBase.map { "$it-jvm-debug.jar" })
+                    task.destinationDirectory.set(project.layout.buildDirectory.dir("keel"))
+                    task.duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+                    task.from(devPluginsDir) { it.include("plugin.json") }
+                    task.from(jvmCompilation.output.classesDirs)
+                    // 插件资源按 plugin.json 的 `resources` 前缀放置，与 .keel 包一致；
+                    // 开发目录模式（classpath.txt）则直接用 resources 目录本身作为根。
+                    jvmCompilation.output.resourcesDir?.let { resourcesDir ->
+                        task.from(resourcesDir) {
+                            it.into("resources")
+                            it.exclude("plugin.json")
+                        }
+                    }
+                    val externals = project.provider {
+                        sourceRuntime.files
+                            .filter { file ->
+                                val name = file.name
+                                // parent-first：由 Host 的 App ClassLoader 提供，jar 内不能带副本
+                                !name.startsWith("keel-abi-jvm") && !name.startsWith("kotlin-stdlib")
+                            }
+                            .map { file -> if (file.isDirectory) file else project.zipTree(file) }
+                    }
+                    task.from(externals)
+                    task.exclude(
+                        "META-INF/MANIFEST.MF",
+                        "META-INF/*.SF",
+                        "META-INF/*.DSA",
+                        "META-INF/*.RSA",
+                    )
+                }
+
+                project.tasks.register("keelJvmDebugSourcesJar", Jar::class.java) { task ->
+                    task.group = "keel"
+                    task.description = "打包 jvm-debug 的源码 jar（供下游在 IDE 里进入上游插件源码）"
+                    task.archiveFileName.set(jvmDebugBase.map { "$it-jvm-debug-sources.jar" })
+                    task.destinationDirectory.set(project.layout.buildDirectory.dir("keel"))
+                    task.from("src/commonMain/kotlin")
+                    task.from("src/jvmMain/kotlin")
                 }
             }
         }

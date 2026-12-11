@@ -5,18 +5,13 @@ import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
-import io.ktor.server.application.Application
-import io.ktor.server.application.ApplicationCall
-import io.ktor.server.application.install
+import io.ktor.server.application.*
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.plugins.cors.routing.CORS
-import io.ktor.server.request.httpMethod
-import io.ktor.server.request.path
-import io.ktor.server.request.receive
-import io.ktor.server.response.respondBytes
-import io.ktor.server.response.respondText
+import io.ktor.server.request.*
+import io.ktor.server.response.*
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.patch
@@ -28,9 +23,15 @@ import io.ktor.server.websocket.WebSockets
 import io.ktor.server.websocket.webSocket
 import io.ktor.websocket.CloseReason
 import io.ktor.websocket.close
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import moe.lolosia.keel.api.web.HttpRequest
 import moe.lolosia.keel.api.web.RouteDescriptor
 import moe.lolosia.keel.api.web.UserSnapshot
+import moe.lolosia.keel.host.sse.HostSse
+import moe.lolosia.keel.host.sse.HostSseContent
 
 /** 极简 Ktor HTTP 前端：所有请求按插件路由表分发。 */
 internal class JvmHttpServer(
@@ -49,11 +50,25 @@ internal class JvmHttpServer(
     }
 
     fun stop() {
+        kotlinx.coroutines.runBlocking { HostSse.closeAll() }
         runCatching { engine?.stop(1_000, 5_000) }
         engine = null
     }
 
     private fun Application.configure() {
+        // 请求统计：与 Native 的 Monitoring 阶段一致，覆盖路由、站点与 404
+        intercept(ApplicationCallPipeline.Monitoring) {
+            val started = System.nanoTime()
+            JvmMetrics.beginRequest()
+            try {
+                proceed()
+            } finally {
+                val micros = (System.nanoTime() - started) / 1_000
+                val status = call.response.status()?.value ?: 0
+                val remote = runCatching { call.request.local.remoteHost }.getOrNull()
+                JvmMetrics.finishRequest(status, micros, remote)
+            }
+        }
         install(CORS) {
             anyHost()
             allowHeader("Authorization")
@@ -72,6 +87,48 @@ internal class JvmHttpServer(
         routing {
             webSocket("{...}") {
                 serveWebSocket()
+            }
+            // SSE：POST 换标识 → GET 建流 → POST /sse/registry 补绑登录用户。
+            // 建流请求由浏览器原生 EventSource 发出，带不了自定义头，所以永远是匿名的。
+            post("/api/sse") {
+                if (!call.request.headers[SSE_UPGRADE_HEADER].equals(SSE_UPGRADE_VALUE, ignoreCase = true)) {
+                    call.respondText(
+                        """{"code":400,"msg":"缺少 $SSE_UPGRADE_HEADER: $SSE_UPGRADE_VALUE"}""",
+                        ContentType.Application.Json,
+                        HttpStatusCode.BadRequest,
+                    )
+                    return@post
+                }
+                val id = HostSse.createId()
+                call.respondText(
+                    """{"code":200,"msg":"success","data":"$id"}""",
+                    ContentType.Application.Json,
+                )
+            }
+            get("/api/sse") {
+                val id = call.request.queryParameters[SSE_ID_PARAM]?.trim()
+                if (id.isNullOrEmpty()) {
+                    call.respondText(
+                        """{"code":400,"msg":"缺少查询参数 $SSE_ID_PARAM"}""",
+                        ContentType.Application.Json,
+                        HttpStatusCode.BadRequest,
+                    )
+                    return@get
+                }
+                call.respond(HostSseContent(HostSse.open(id)))
+            }
+            post("/api/sse/registry") {
+                val body = runCatching { call.receive<ByteArray>() }.getOrDefault(ByteArray(0))
+                val id = sseIdOf(body)
+                if (id != null) {
+                    val token = bearerToken(call.request.headers[HttpHeaders.Authorization])
+                    val userId = token?.let { runCatching { host.auth.authenticate(it)?.id }.getOrNull() }
+                    if (userId != null) HostSse.bind(id, userId)
+                }
+                call.respondText(
+                    """{"code":200,"msg":"success","data":{"message":"success"}}""",
+                    ContentType.Application.Json,
+                )
             }
             route("{...}") {
                 get { dispatch(call) }
@@ -277,5 +334,19 @@ internal class JvmHttpServer(
         val trimmed = value.trim()
         if (!trimmed.startsWith("Bearer ", ignoreCase = true)) return null
         return trimmed.substring(7).trim().takeIf { it.isNotEmpty() }
+    }
+
+    /** 从 `/api/sse/registry` 的请求体里取 `sseId`；解析失败按未登记处理。 */
+    private fun sseIdOf(body: ByteArray): String? {
+        if (body.isEmpty()) return null
+        return runCatching {
+            Json.parseToJsonElement(body.decodeToString()).jsonObject["sseId"]?.jsonPrimitive?.contentOrNull
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
+
+    private companion object {
+        private const val SSE_UPGRADE_HEADER = "x-upgrade"
+        private const val SSE_UPGRADE_VALUE = "event-source"
+        private const val SSE_ID_PARAM = "eventSourceId"
     }
 }

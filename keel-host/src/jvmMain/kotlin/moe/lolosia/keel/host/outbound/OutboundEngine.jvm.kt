@@ -1,12 +1,15 @@
 package moe.lolosia.keel.host.outbound
 
 import io.ktor.client.HttpClient
+import io.ktor.client.engine.cio.CIO
 
 /**
  * JVM 调试 Host 的出站客户端。
  *
- * 出站 HTTP 还没接入调试回路（插件侧的 `ctx.http` 也尚未实现）；
- * 真正调用到这里时给明确的错误，而不是静默降级。
+ * Native 各目标用系统引擎（WinHTTP / libcurl），JVM 统一用 Ktor CIO；
+ * 状态码判定与 WebSocket 配置共用 [configureOutbound]。
  */
 internal actual fun createOutboundClient(followRedirects: Boolean): HttpClient =
-    throw UnsupportedOperationException("JVM 调试 Host 尚未接入出站 HTTP")
+    HttpClient(CIO) {
+        configureOutbound(followRedirects)
+    }

@@ -163,6 +163,46 @@ try {
         $cts.Dispose()
     }
 
+    # 出站 HTTP（ctx.http）：Host 代发，插件只拿状态码与字节
+    $target = [uri]::EscapeDataString("$base/hello/")
+    $fetch = (Invoke-RestMethod "$base/api/hello/fetch?url=$target" -Headers $auth).data
+    Write-Host "fetch: $($fetch.echo)"
+    if ($fetch.echo -notmatch 'status=200') { throw "出站请求异常：$($fetch.echo)" }
+
+    # Host 统计：出站计数与 Top Host 已累加；STATS_SERIES 返回空序列
+    $stats = (Invoke-RestMethod "$base/api/hello/stats" -Headers $auth).data
+    Write-Host "stats: $($stats.echo)"
+    if ($stats.echo -notmatch 'outbound\.total=[1-9]\d*') { throw "出站统计未累加：$($stats.echo)" }
+
+    # SSE：POST 换标识 → GET 建流（首帧 status）→ POST /registry 绑定用户
+    $sseId = (Invoke-RestMethod "$base/api/sse" -Method Post -Headers @{ 'x-upgrade' = 'event-source' }).data
+    if (-not $sseId) { throw 'SSE 未返回连接标识' }
+    $registered = Invoke-RestMethod "$base/api/sse/registry" -Method Post -Headers $auth `
+        -ContentType 'application/json' -Body (@{ sseId = $sseId } | ConvertTo-Json -Compress)
+    if ($registered.code -ne 200) { throw "SSE 绑定失败：$($registered | ConvertTo-Json -Compress)" }
+    $sseClient = [System.Net.Http.HttpClient]::new()
+    $sseCts = [System.Threading.CancellationTokenSource]::new(8000)
+    try {
+        $sseRequest = [System.Net.Http.HttpRequestMessage]::new(
+            [System.Net.Http.HttpMethod]::Get,
+            "$base/api/sse?eventSourceId=$sseId"
+        )
+        $sseResponse = $sseClient.SendAsync(
+            $sseRequest,
+            [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead,
+            $sseCts.Token
+        ).GetAwaiter().GetResult()
+        $sseStream = $sseResponse.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+        $sseBuffer = New-Object byte[] 4096
+        $sseRead = $sseStream.ReadAsync($sseBuffer, 0, $sseBuffer.Length, $sseCts.Token).GetAwaiter().GetResult()
+        $sseHead = [Text.Encoding]::UTF8.GetString($sseBuffer, 0, $sseRead)
+        Write-Host "sse: $($sseHead.Trim())"
+        if ($sseHead -notmatch 'connect successful') { throw "SSE 首帧异常：$sseHead" }
+    } finally {
+        $sseClient.Dispose()
+        $sseCts.Dispose()
+    }
+
     Write-Host "JVM 调试回路冒烟通过（$base）"
 } finally {
     if ($hostProcess -and -not $hostProcess.HasExited) {

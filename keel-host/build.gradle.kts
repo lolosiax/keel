@@ -122,6 +122,8 @@ kotlin {
         jvmMain.dependencies {
             // Host ↔ 插件的唯一跨 ClassLoader ABI（parent-first）
             implementation("moe.lolosia.keel:keel-abi-jvm:${libs.versions.keel.get()}")
+            // JVM 调试回路的出站 HTTP / WebSocket 引擎（Native 用 WinHTTP / libcurl）
+            implementation(libs.ktor.client.cio)
         }
         commonMain.dependencies {
             // 独立构建时从 Maven 取；在根 composite 下由本地构建替换
