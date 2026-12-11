@@ -20,6 +20,9 @@ interface ImageCodecProvider {
     /** 本实现负责的格式；[ImageCodec.encode] 按此分派。 */
     val formats: List<ImageFormat>
 
+    /** 是否支持编码；只解不编的格式（GIF）返回 false。 */
+    val canEncode: Boolean get() = true
+
     /**
      * 只读头部，不分配像素。
      *

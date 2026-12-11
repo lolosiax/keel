@@ -126,7 +126,7 @@ internal class ImageStore(
             val directory = "$thumbs/$hashDir"
             for (name in ImageFs.listNames(directory).orEmpty()) {
                 val path = "$directory/$name"
-                add(ThumbFile(path, ImageFs.fileSize(path), fileModifiedMillis(path)))
+                add(ThumbFile(path, ImageFs.fileSize(path), ImageFs.modifiedMillis(path)))
             }
         }
     }

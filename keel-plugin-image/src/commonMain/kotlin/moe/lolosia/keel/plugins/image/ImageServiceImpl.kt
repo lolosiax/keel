@@ -68,7 +68,7 @@ class ImageServiceImpl(private val context: PluginContext) : ImageService {
         ImageCodecInfo(
             id = provider.id,
             formats = provider.formats.map { it.mime },
-            canEncode = provider.id != "gif",
+            canEncode = provider.canEncode,
         )
     }
 

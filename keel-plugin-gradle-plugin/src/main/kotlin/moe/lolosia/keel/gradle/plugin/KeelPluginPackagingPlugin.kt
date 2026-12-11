@@ -225,8 +225,9 @@ class KeelPluginPackagingPlugin : Plugin<Project> {
                     STANDARD_OPT_INS.forEach { sourceSet.languageSettings.optIn(it) }
                 }
                 // plugin.json 声明 requires: ["database"] 时补数据库门面依赖
+                // （门面在 commonMain，Native 与 JVM 调试回路共用同一份 API）
                 if (readRequires(manifest).contains("database")) {
-                    kotlin.sourceSets.getByName("nativeMain").dependencies {
+                    kotlin.sourceSets.getByName("commonMain").dependencies {
                         api("moe.lolosia.keel:keel-database-api:$version")
                     }
                 }

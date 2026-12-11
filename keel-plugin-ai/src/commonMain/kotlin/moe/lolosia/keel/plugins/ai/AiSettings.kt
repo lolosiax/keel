@@ -1,11 +1,8 @@
 package moe.lolosia.keel.plugins.ai
 
-import kotlinx.cinterop.ExperimentalForeignApi
-import kotlinx.cinterop.toKString
 import moe.lolosia.keel.api.PluginContext
 import moe.lolosia.keel.api.config.read
 import moe.lolosia.keel.plugins.ai.llm.LlmSettings
-import platform.posix.getenv
 
 /**
  * 插件配置读取 + 凭据解析。
@@ -25,7 +22,6 @@ internal class AiSettings(private val context: PluginContext) {
         return llm.copy(apiKey = key)
     }
 
-    @OptIn(ExperimentalForeignApi::class)
     private fun envOf(name: String): String? =
-        name.takeIf { it.isNotBlank() }?.let { getenv(it)?.toKString() }
+        name.takeIf { it.isNotBlank() }?.let { environmentVariable(it) }
 }

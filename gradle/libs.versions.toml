@@ -17,6 +17,8 @@ sqlite-jdbc = "3.47.1.0"
 mariadb-java-client = "3.5.1"
 # JVM 调试回路的 bcrypt（Native 用 keel-thirdparty 的 crypt_blowfish）
 favre-bcrypt = "0.10.2"
+# JVM 调试回路的 WebP 编解码（JNI 绑定 libwebp，自带各平台原生库）
+webp-imageio = "0.11.0"
 
 [libraries]
 kotlin-gradle-plugin = { module = "org.jetbrains.kotlin:kotlin-gradle-plugin", version.ref = "kotlin" }
@@ -43,6 +45,7 @@ zstd-jni = { module = "com.github.luben:zstd-jni", version.ref = "zstd-jni" }
 sqlite-jdbc = { module = "org.xerial:sqlite-jdbc", version.ref = "sqlite-jdbc" }
 mariadb-java-client = { module = "org.mariadb.jdbc:mariadb-java-client", version.ref = "mariadb-java-client" }
 favre-bcrypt = { module = "at.favre.lib:bcrypt", version.ref = "favre-bcrypt" }
+webp-imageio = { module = "com.github.usefulness:webp-imageio", version.ref = "webp-imageio" }
 
 [plugins]
 kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }

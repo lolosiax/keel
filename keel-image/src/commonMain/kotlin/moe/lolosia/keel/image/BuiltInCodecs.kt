@@ -65,6 +65,7 @@ internal object WebpCodec : ImageCodecProvider {
 internal object GifCodec : ImageCodecProvider {
     override val id = "gif"
     override val formats = listOf(ImageFormat.GIF)
+    override val canEncode: Boolean = false
 
     override fun probe(bytes: ByteArray): ImageInfo? = probeGif(bytes)
 
