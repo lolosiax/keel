@@ -126,6 +126,8 @@ gradlew -p keel-example-hello keelRunJvm
 pwsh scripts/smoke-jvm.ps1
 # 多插件（basic-biz + rbac + image + ai）：注册/登录、权限、WebP 往返、AI 接口
 pwsh scripts/smoke-jvm-plugins.ps1
+# 只重发某插件的 jvm-debug jar（不触发 Native 打包）
+gradlew -p keel-plugin-ai "-Pkeel.jvmDebug=true" publishJvmDebugToMavenLocal
 
 # api 生成物在 build/generated/keel/api（不入库）；需要时单独重新生成
 gradlew -p keel-example-animal keelApiGenerate

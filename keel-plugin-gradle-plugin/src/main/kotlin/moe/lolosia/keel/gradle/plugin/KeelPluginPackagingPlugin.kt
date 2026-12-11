@@ -12,6 +12,8 @@ import org.gradle.api.Plugin
 import org.gradle.api.Project
 import org.gradle.api.file.CopySpec
 import org.gradle.api.file.DuplicatesStrategy
+import org.gradle.api.publish.PublishingExtension
+import org.gradle.api.publish.maven.MavenPublication
 import org.gradle.api.tasks.JavaExec
 import org.gradle.api.tasks.Sync
 import org.gradle.api.tasks.TaskProvider
@@ -544,6 +546,49 @@ class KeelPluginPackagingPlugin : Plugin<Project> {
                     task.destinationDirectory.set(project.layout.buildDirectory.dir("keel"))
                     task.from("src/commonMain/kotlin")
                     task.from("src/jvmMain/kotlin")
+                }
+
+                // 发布接线：调试 jar 以 classifier 挂在 `.keel` publication 上随正常发布一起走；
+                // 另建一个只含调试 jar 的 publication，提供 publishJvmDebug*，重发调试包不触发 Native 打包。
+                val debugJar = project.tasks.named("keelJvmDebugJar")
+                val debugSourcesJar = project.tasks.named("keelJvmDebugSourcesJar")
+                project.plugins.withId("maven-publish") {
+                    val publishing = project.extensions.getByType(PublishingExtension::class.java)
+                    val keelPublication = publishing.publications.findByName("keel")
+                    if (keelPublication is MavenPublication) {
+                        keelPublication.artifact(debugJar) { artifact ->
+                            artifact.classifier = "jvm-debug"
+                            artifact.extension = "jar"
+                        }
+                        keelPublication.artifact(debugSourcesJar) { artifact ->
+                            artifact.classifier = "jvm-debug-sources"
+                            artifact.extension = "jar"
+                        }
+
+                        publishing.publications.create("jvmDebug", MavenPublication::class.java) { publication ->
+                            publication.groupId = keelPublication.groupId
+                            publication.artifactId = keelPublication.artifactId
+                            publication.version = keelPublication.version
+                            publication.artifact(debugJar) { artifact ->
+                                artifact.classifier = "jvm-debug"
+                                artifact.extension = "jar"
+                            }
+                            publication.artifact(debugSourcesJar) { artifact ->
+                                artifact.classifier = "jvm-debug-sources"
+                                artifact.extension = "jar"
+                            }
+                        }
+                        project.tasks.register("publishJvmDebug") { task ->
+                            task.group = "keel"
+                            task.description = "只发布 jvm-debug 工件（不触发 Native 打包）"
+                            task.dependsOn("publishJvmDebugPublication")
+                        }
+                        project.tasks.register("publishJvmDebugToMavenLocal") { task ->
+                            task.group = "keel"
+                            task.description = "只把 jvm-debug 工件发到本机 ~/.m2（不触发 Native 打包）"
+                            task.dependsOn("publishJvmDebugPublicationToMavenLocal")
+                        }
+                    }
                 }
             }
         }
