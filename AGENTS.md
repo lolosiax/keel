@@ -124,6 +124,8 @@ pwsh scripts/smoke-linux.ps1 -SingleFile
 gradlew :keel-abi-jvm:publishToMavenLocal :keel-api:publishJvmPublicationToMavenLocal :keel-host:publishJvmPublicationToMavenLocal
 gradlew -p keel-example-hello keelRunJvm
 pwsh scripts/smoke-jvm.ps1
+# 多插件（basic-biz + rbac + image + ai）：注册/登录、权限、WebP 往返、AI 接口
+pwsh scripts/smoke-jvm-plugins.ps1
 
 # api 生成物在 build/generated/keel/api（不入库）；需要时单独重新生成
 gradlew -p keel-example-animal keelApiGenerate
@@ -784,4 +786,5 @@ doc/                                   设计与计划
 scripts/
   smoke-linux.ps1                      Linux 冒烟：linuxX64 走 WSL，linuxArm64 产出可上传目录
   smoke-jvm.ps1                        JVM 调试回路冒烟：发布 jvm 变体 → keelRunJvm → hello 接口
+  smoke-jvm-plugins.ps1                JVM 多插件冒烟：basic-biz / rbac / image（WebP 往返）/ ai
 ```
