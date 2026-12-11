@@ -8,8 +8,7 @@ import moe.lolosia.keel.host.build.BuildInfo
  * JVM 调试 Host 的 stdin 控制台。
  *
  * 与 Native 的 `HostConsole` 对齐的是命令形态（`help` / `stop` / `plugins`），
- * 但 JVM 没有 C 侧控制台能力，也不支持热卸载，所以命令集只保留只读查询与停机。
- *
+ * JVM 侧额外提供 `reload <id>`：丢弃插件 ClassLoader 后按原来源重新加载。
  * 非交互模式（管道 / 重定向）同样可用；读线程遇到 EOF 自行退出，不影响 Host。
  */
 internal class JvmConsole(
@@ -56,6 +55,7 @@ internal class JvmConsole(
             }
 
             "plugins", "plugin", "pl" -> plugins(args)
+            "reload", "rl" -> reload(args)
             "version", "ver" -> println("${BuildInfo.BUILD_ID} (Kotlin ${BuildInfo.KOTLIN_VERSION})")
             else -> host.info("未知命令：$label（help 查看可用命令）")
         }
@@ -68,10 +68,20 @@ internal class JvmConsole(
               help | ?                显示本帮助
               plugins list            列出已加载插件
               plugins info <id>       查看插件详情
+              reload <id>             整包热重载插件（丢弃 ClassLoader）
               version                 显示 Host 版本
               stop | shutdown | exit  优雅停机
             """.trimIndent(),
         )
+    }
+
+    private fun reload(args: List<String>) {
+        val id = args.firstOrNull()?.takeIf { it.isNotBlank() }
+        if (id == null) {
+            host.info("用法：reload <插件 id>")
+            return
+        }
+        host.reloadPlugin(id)
     }
 
     private fun plugins(args: List<String>) {

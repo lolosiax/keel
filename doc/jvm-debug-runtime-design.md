@@ -519,7 +519,7 @@ class HandleTable {
 - IDE 使用 Remote JVM Debug 连接。
 - `KEEL_DEBUG_PORT` / `Debug.attach` 在 JVM 上忽略；`Debug.poll` no-op。
 - `Log.site()` 由 `keel-logger-compiler-plugin` 在 JVM IR 阶段改写；未挂该插件的模块退化为 `null`。
-- HotSwap 限制：只支持方法体；改类结构后使用 `keelReload <id>`（或 IDE 动作）丢弃 ClassLoader 重新加载。
+- HotSwap 限制：只支持方法体；改类结构后在 JVM 控制台执行 `reload <id>`（重新编译后）丢弃 ClassLoader 重新加载。
 - 整包重载会丢失插件静态状态；调试期接受，生产 Native 仍按“不可卸载”处理。
 
 ### 6.7 日志调用点实现：复用 IR 编译器插件，不用 ASM

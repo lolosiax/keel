@@ -22,8 +22,8 @@ internal class JvmAuthUnavailableException(message: String) : IllegalStateExcept
  * 实现不在 Host 里：`plugin.json` 声明 `provides: ["authn"]` / `["authz"]` 的插件
  * 各提供一个 SPI，Host 只按能力名找提供者并经事件请求调用。
  *
- * 缓存策略与 Native 一致：认证缓存 `token → 用户`、授权缓存 `userId → 快照`，
- * 插件停用后随进程重启失效（JVM 调试回路暂不支持热重载）。
+ * 缓存策略与 Native 一致：认证缓存 `token → 用户`、授权缓存 `userId → 快照`；
+ * 插件热重载时由 [invalidate] 主动清空（快照里带着旧提供者的 moduleId）。
  */
 internal class JvmAuth(private val host: JvmHost) {
 
@@ -122,6 +122,12 @@ internal class JvmAuth(private val host: JvmHost) {
         }
         authzCache[userId] = CachedAuthz(provider.moduleId, snapshot, now() + cacheTtlMs)
         return snapshot
+    }
+
+    /** 插件热重载后清空缓存：里面的 `providerId` 已经指向被丢弃的 module。 */
+    fun invalidate() {
+        authnCache.clear()
+        authzCache.clear()
     }
 
     private fun providerOf(spi: String): JvmLoadedPlugin? =

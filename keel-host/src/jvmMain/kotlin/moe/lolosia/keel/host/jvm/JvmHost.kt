@@ -155,6 +155,8 @@ internal class JvmLoadedPlugin(
     val classpath: Classpath,
     val cacheDir: String,
     val dataDir: String,
+    /** 加载来源：开发清单目录或 `jvm-debug` jar；热重载按它重新读取。 */
+    val source: File,
 ) {
     @Volatile
     private var runtime: KeelPluginRuntime? = null
@@ -299,7 +301,7 @@ internal class JvmHost(private val dirs: HostDirs) {
         }
         val urls = entries.map { it.toURI().toURL() }.toTypedArray()
         val classpath = buildClasspath(entries, manifest)
-        loadPlugin(manifest, urls, classpath)
+        loadPlugin(manifest, urls, classpath, dir)
     }
 
     private fun loadJar(jar: File) {
@@ -314,7 +316,7 @@ internal class JvmHost(private val dirs: HostDirs) {
         val classpath = runCatching {
             classpathFromZipFile(jar.absolutePath, manifest.resources)
         }.getOrElse { EmptyClasspath }
-        loadPlugin(manifest, urls, classpath)
+        loadPlugin(manifest, urls, classpath, jar)
     }
 
     private fun buildClasspath(entries: List<File>, manifest: JvmManifest): Classpath {
@@ -329,7 +331,7 @@ internal class JvmHost(private val dirs: HostDirs) {
         return cp
     }
 
-    private fun loadPlugin(manifest: JvmManifest, urls: Array<URL>, classpath: Classpath) {
+    private fun loadPlugin(manifest: JvmManifest, urls: Array<URL>, classpath: Classpath, source: File) {
         if (byManifestId.containsKey(manifest.id)) {
             warn("忽略重复插件 id=${manifest.id}")
             return
@@ -348,6 +350,7 @@ internal class JvmHost(private val dirs: HostDirs) {
             classpath = classpath,
             cacheDir = cacheDir.absolutePath,
             dataDir = dataDir.absolutePath,
+            source = source,
         )
         val bridge = JvmHostBridgeImpl(moduleId, this)
 
@@ -409,6 +412,57 @@ internal class JvmHost(private val dirs: HostDirs) {
             val clazz = Class.forName(name, true, loader)
             clazz.getField("INSTANCE").get(null)
         }.getOrNull()
+
+    /**
+     * 整包热重载：丢弃插件 ClassLoader，按原来源（开发目录 / jar）重新加载。
+     *
+     * 只用于调试回路：插件静态状态会丢，`moduleId` 会变，跨插件共享句柄随之失效。
+     * 新代码需要先用 `gradlew -p <plugin> classes`（或 IDE 编译）落到 classpath 里。
+     */
+    fun reloadPlugin(id: String): Boolean {
+        val plugin = byManifestId[id] ?: run {
+            warn("插件不存在：$id")
+            return false
+        }
+        val source = plugin.source
+        info("重新加载插件 $id（来源 ${source.name}）")
+        unloadPlugin(plugin)
+        return try {
+            if (source.isDirectory) loadDirectory(source) else loadJar(source)
+            true
+        } catch (t: Throwable) {
+            error("插件 $id 重新加载失败：${t.message}")
+            t.printStackTrace()
+            false
+        }
+    }
+
+    /** 卸载单个插件：先停运行时与外部会话，再摘掉 Host 侧登记与 ClassLoader。 */
+    private fun unloadPlugin(plugin: JvmLoadedPlugin) {
+        val moduleId = plugin.moduleId
+        JvmHostOutbound.cancelPlugin(moduleId)
+        webSockets.closeAll(moduleId)
+        sites.removePlugin(moduleId)
+        runCatching { plugin.shutdown() }
+            .onFailure { warn("插件 ${plugin.manifest.id} 停止失败：${it.message}") }
+        plugin.thread?.let { thread ->
+            thread.join(3_000)
+            if (thread.isAlive) warn("插件 ${plugin.manifest.id} 未在 3s 内退出，继续卸载")
+        }
+
+        plugins.remove(moduleId)
+        byManifestId.remove(plugin.manifest.id, plugin)
+        val handles = shared.filterValues { it.owner == moduleId }.keys.toSet()
+        handles.forEach { shared.remove(it) }
+        singletons.entries.removeIf { it.value in handles }
+        declarations.entries.removeIf { it.value.pluginId == moduleId }
+        // 认证 / 授权缓存里可能还留着旧 moduleId，重载后必须让它重新问新实例
+        auth.invalidate()
+
+        runCatching { (plugin.loader as? java.io.Closeable)?.close() }
+            .onFailure { warn("插件 ${plugin.manifest.id} ClassLoader 关闭失败：${it.message}") }
+        info("插件 ${plugin.manifest.id} 已卸载（module=$moduleId）")
+    }
 
     // —— Host → 插件 ——
 
@@ -954,6 +1008,9 @@ internal class JvmHost(private val dirs: HostDirs) {
         }
         plugins.values.forEach { plugin ->
             runCatching { plugin.thread?.join(3_000) }
+        }
+        plugins.values.forEach { plugin ->
+            runCatching { (plugin.loader as? java.io.Closeable)?.close() }
         }
         JvmHostOutbound.shutdown()
     }
