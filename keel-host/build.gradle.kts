@@ -127,6 +127,8 @@ kotlin {
             // JVM 调试回路的数据库能力：只在 Host 侧加载驱动，插件经 parent-first 桥共享
             implementation(libs.sqlite.jdbc)
             implementation(libs.mariadb.java.client)
+            // JVM 调试回路的 Lua 运行时：Host 内嵌 LuaJ，插件经 parent-first 桥调用
+            implementation(libs.luaj.jvm)
         }
         commonMain.dependencies {
             // 独立构建时从 Maven 取；在根 composite 下由本地构建替换

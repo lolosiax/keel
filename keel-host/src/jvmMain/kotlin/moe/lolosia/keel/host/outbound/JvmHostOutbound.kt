@@ -10,6 +10,8 @@ import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.readAvailable
 import io.ktor.utils.io.writeFully
 import io.ktor.websocket.*
+import java.net.URI
+import java.net.URLDecoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.Volatile
@@ -25,6 +27,9 @@ import moe.lolosia.keel.api.http.*
 import moe.lolosia.keel.api.service.ServiceWire
 import moe.lolosia.keel.api.wire.BinaryFrame
 import moe.lolosia.keel.host.jvm.JvmMetrics
+import moe.lolosia.keel.host.middleware.MiddlewarePhase
+import moe.lolosia.keel.host.middleware.MiddlewarePipeline
+import moe.lolosia.keel.host.middleware.MiddlewareRequest
 
 /**
  * JVM 调试 Host 的出站 HTTP / WebSocket 中枢。
@@ -218,13 +223,46 @@ internal object JvmHostOutbound {
         val started = System.nanoTime()
         var status = 0
         var error = false
+        var blocked = false
         try {
-            val timeout = request.timeoutMillis.takeIf { it > 0 }
-                ?.coerceIn(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
-            status = if (timeout == null) {
-                permitOf(session.pluginId).withPermit { execute(session) }
-            } else {
-                withTimeout(timeout) { permitOf(session.pluginId).withPermit { execute(session) } }
+            when (val decision = middleware(request.url, request.method, request.headers, session.pluginId, session.id)) {
+                is MiddlewarePipeline.OutboundOutcome.Reject -> {
+                    blocked = true
+                    status = decision.status
+                    session.failUploads("出站请求被中间件拒绝")
+                    session.offer(
+                        pullFrame(
+                            status = status,
+                            error = true,
+                            eof = true,
+                            message = decision.message,
+                        ),
+                    )
+                    return
+                }
+
+                is MiddlewarePipeline.OutboundOutcome.Respond -> {
+                    status = decision.status
+                    session.failUploads("出站请求被中间件短路")
+                    session.offer(pullFrame(head = true, status = status, headers = decision.headers))
+                    if (decision.body.isNotEmpty()) session.offer(pullFrame(body = decision.body))
+                    session.offer(pullFrame(eof = true))
+                    return
+                }
+
+                is MiddlewarePipeline.OutboundOutcome.Continue -> {
+                    val merged = LinkedHashMap(request.headers)
+                    merged.putAll(decision.headers)
+                    val timeout = request.timeoutMillis.takeIf { it > 0 }
+                        ?.coerceIn(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
+                    status = if (timeout == null) {
+                        permitOf(session.pluginId).withPermit { execute(session, merged) }
+                    } else {
+                        withTimeout(timeout) {
+                            permitOf(session.pluginId).withPermit { execute(session, merged) }
+                        }
+                    }
+                }
             }
             if (status == 0) {
                 error = true
@@ -243,7 +281,7 @@ internal object JvmHostOutbound {
                 pullFrame(status = 502, error = true, eof = true, message = e.message ?: "出站请求失败"),
             )
         } finally {
-            JvmMetrics.finishOutbound(host, status, (System.nanoTime() - started) / 1_000, blocked = false, error = error)
+            JvmMetrics.finishOutbound(host, status, (System.nanoTime() - started) / 1_000, blocked = blocked, error = error)
             // 连接已结束：还在等回执的上行块要立刻失败，不能让它挂到插件的超时
             session.failUploads("出站请求已结束")
             session.uploads.forEach { (uploadId, _) ->
@@ -254,7 +292,7 @@ internal object JvmHostOutbound {
     }
 
     /** 真正发请求并逐块回投；返回状态码。 */
-    private suspend fun execute(session: FetchSession): Int {
+    private suspend fun execute(session: FetchSession, headers: Map<String, String>): Int {
         val request = session.request
         val maxBytes = if (request.maxBytes <= 0) Long.MAX_VALUE
         else request.maxBytes.coerceIn(1L, MAX_BYTES_LIMIT)
@@ -265,15 +303,15 @@ internal object JvmHostOutbound {
         val http = if (request.followRedirects) client else clientNoRedirect
         val response = http.request(request.url) {
             method = HttpMethod.parse(request.method.uppercase())
-            request.headers.forEach { (name, value) ->
+            headers.forEach { (name, value) ->
                 if (!isForbiddenHeader(name)) header(name, value)
             }
             // 请求体按段流式写出：字面量直接写，流式段边拉边写，
             // 整包不会进内存，也不会在 Host 侧形成无界缓冲。
             if (request.bodySegments.isNotEmpty()) {
-                val body = StreamBody(session, request.headers, request.contentType)
+                val body = StreamBody(session, headers, request.contentType)
                 // 引擎不保证读 OutgoingContent.contentType，这里显式补上
-                if (!request.headers.keys.any { it.equals("Content-Type", true) }) {
+                if (!headers.keys.any { it.equals("Content-Type", true) }) {
                     header(HttpHeaders.ContentType, body.contentType.toString())
                 }
                 setBody(body)
@@ -318,17 +356,37 @@ internal object JvmHostOutbound {
         val started = System.nanoTime()
         var status = 0
         var error = false
+        var blocked = false
         try {
-            val timeout = session.request.timeoutMillis.takeIf { it > 0 }
-                ?.coerceIn(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
-            val ws = if (timeout == null) {
-                connect(session)
-            } else {
-                withTimeout(timeout) { connect(session) }
+            when (val decision = middleware(session.request.url, "GET", session.request.headers, session.pluginId, session.id)) {
+                is MiddlewarePipeline.OutboundOutcome.Reject -> {
+                    blocked = true
+                    status = decision.status
+                    session.offer(HttpWsPullReply(eof = true, error = true, message = decision.message))
+                    return
+                }
+
+                is MiddlewarePipeline.OutboundOutcome.Respond -> {
+                    status = decision.status
+                    session.offer(HttpWsPullReply(eof = true))
+                    return
+                }
+
+                is MiddlewarePipeline.OutboundOutcome.Continue -> {
+                    val merged = LinkedHashMap(session.request.headers)
+                    merged.putAll(decision.headers)
+                    val timeout = session.request.timeoutMillis.takeIf { it > 0 }
+                        ?.coerceIn(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
+                    val ws = if (timeout == null) {
+                        connect(session, merged)
+                    } else {
+                        withTimeout(timeout) { connect(session, merged) }
+                    }
+                    session.socket = ws
+                    status = 101
+                    pumpWs(session, ws)
+                }
             }
-            session.socket = ws
-            status = 101
-            pumpWs(session, ws)
         } catch (e: TimeoutCancellationException) {
             error = true
             status = 504
@@ -342,16 +400,19 @@ internal object JvmHostOutbound {
                 HttpWsPullReply(eof = true, error = true, message = e.message ?: "出站 WebSocket 失败"),
             )
         } finally {
-            JvmMetrics.finishOutbound(host, status, (System.nanoTime() - started) / 1_000, blocked = false, error = error)
+            JvmMetrics.finishOutbound(host, status, (System.nanoTime() - started) / 1_000, blocked = blocked, error = error)
             runCatching { session.socket?.close() }
             session.finish()
         }
     }
 
-    private suspend fun connect(session: WsSession): DefaultClientWebSocketSession =
+    private suspend fun connect(
+        session: WsSession,
+        headers: Map<String, String> = session.request.headers,
+    ): DefaultClientWebSocketSession =
         client.webSocketSession {
             url(session.request.url)
-            session.request.headers.forEach { (name, value) ->
+            headers.forEach { (name, value) ->
                 if (!isForbiddenWsHeader(name)) header(name, value)
             }
         }
@@ -583,6 +644,46 @@ internal object JvmHostOutbound {
 
     private fun isForbiddenWsHeader(name: String): Boolean =
         isForbiddenHeader(name) || name.lowercase().startsWith("sec-websocket-")
+
+    /** 出站中间件决策：可改请求头、短路合成响应或拒绝。 */
+    private suspend fun middleware(
+        url: String,
+        method: String,
+        headers: Map<String, String>,
+        pluginId: Long,
+        traceId: String,
+    ): MiddlewarePipeline.OutboundOutcome = MiddlewarePipeline.outbound(
+        MiddlewareRequest(
+            phase = MiddlewarePhase.OUTBOUND,
+            method = method,
+            path = pathOf(url),
+            query = queryOf(url),
+            headers = headers,
+            host = hostOf(url),
+            traceId = traceId,
+            pluginId = pluginId.toULong(),
+            url = url,
+        ),
+    )
+
+    private fun pathOf(url: String): String {
+        val raw = runCatching { URI(url).rawPath }.getOrNull()
+        return raw?.takeIf { it.isNotEmpty() } ?: "/"
+    }
+
+    private fun queryOf(url: String): Map<String, List<String>> {
+        val raw = runCatching { URI(url).rawQuery }.getOrNull()
+        if (raw.isNullOrEmpty()) return emptyMap()
+        return raw.split('&')
+            .filter { it.isNotEmpty() }
+            .groupBy(
+                keySelector = { it.substringBefore('=') },
+                valueTransform = { part ->
+                    val value = if (part.contains('=')) part.substringAfter('=') else ""
+                    runCatching { URLDecoder.decode(value, "UTF-8") }.getOrDefault(value)
+                },
+            )
+    }
 
     private fun hostOf(url: String): String =
         url.substringAfter("://", url).substringBefore('/').substringBefore('?')

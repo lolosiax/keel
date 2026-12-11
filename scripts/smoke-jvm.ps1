@@ -205,6 +205,26 @@ try {
     Write-Host "fetch: $($fetch.echo)"
     if ($fetch.echo -notmatch 'status=200') { throw "出站请求异常：$($fetch.echo)" }
 
+    # 内嵌 Lua：默认脚本装载、列出并调用 summarize
+    $lua = (Invoke-RestMethod "$base/api/hello/lua" -Headers $auth).data
+    Write-Host "lua: $($lua.echo)"
+    if ($lua.echo -notmatch 'scripts=audit,\s*guard') { throw "Lua 默认脚本未装载：$($lua.echo)" }
+    if ($lua.echo -notmatch 'lua:keel') { throw "Lua 调用结果异常：$($lua.echo)" }
+
+    # 脚本 preRoute 中间件：/api/hello/plain 被 audit 拦成 403
+    $plain = Invoke-WebRequest "$base/api/hello/plain" -Headers $auth -UseBasicParsing -SkipHttpErrorCheck
+    Write-Host "lua preRoute: $($plain.StatusCode) $($plain.Content)"
+    if ($plain.StatusCode -ne 403 -or $plain.Content -notmatch 'blocked by lua') {
+        throw "脚本 preRoute 中间件未生效：$($plain.StatusCode) $($plain.Content)"
+    }
+
+    # 脚本 outbound 中间件：命中 /blocked 的 URL 不发出网络请求
+    $guardTarget = [uri]::EscapeDataString("$base/api/hello/blocked")
+    $guarded = Invoke-WebRequest "$base/api/hello/fetch?url=$guardTarget" -Headers $auth `
+        -UseBasicParsing -SkipHttpErrorCheck
+    Write-Host "lua outbound: $($guarded.StatusCode)"
+    if ($guarded.StatusCode -ne 403) { throw "脚本 outbound 中间件未生效：$($guarded.StatusCode)" }
+
     # Host 统计：出站计数与 Top Host 已累加；STATS_SERIES 返回空序列
     $stats = (Invoke-RestMethod "$base/api/hello/stats" -Headers $auth).data
     Write-Host "stats: $($stats.echo)"

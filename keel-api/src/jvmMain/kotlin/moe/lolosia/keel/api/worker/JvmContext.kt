@@ -49,8 +49,7 @@ internal class JvmPluginContext(
 
     override val http: moe.lolosia.keel.api.http.WebClient get() = JvmWebClient
 
-    override val scripts: moe.lolosia.keel.api.scripts.Scripts
-        get() = error("脚本尚未在 JVM 调试运行时实现")
+    override val scripts: moe.lolosia.keel.api.scripts.Scripts get() = JvmScripts
 
     override val callbacks: CallbackRegistry get() = error("回调尚未在 JVM 调试运行时实现")
 

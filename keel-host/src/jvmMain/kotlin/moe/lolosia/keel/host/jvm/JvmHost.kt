@@ -61,8 +61,16 @@ import moe.lolosia.keel.api.log.LogPage
 import moe.lolosia.keel.api.log.LogRecordFormat
 import moe.lolosia.keel.api.log.LogSiteCodec
 import moe.lolosia.keel.api.log.LogTextFormat
+import moe.lolosia.keel.api.messaging.Message
 import moe.lolosia.keel.api.messaging.MessageWire
 import moe.lolosia.keel.api.res.ResourceRegistration
+import moe.lolosia.keel.api.scripts.ScriptLoadReply
+import moe.lolosia.keel.api.scripts.ScriptLoadRequest
+import moe.lolosia.keel.api.scripts.ScriptListReply
+import moe.lolosia.keel.api.scripts.ScriptMiddlewareRequest
+import moe.lolosia.keel.api.scripts.ScriptMiddlewareSpec
+import moe.lolosia.keel.api.scripts.ScriptModuleRequest
+import moe.lolosia.keel.api.scripts.ScriptUnloadRequest
 import moe.lolosia.keel.api.service.ServiceWire
 import moe.lolosia.keel.api.share.PublicApiDeclareRequest
 import moe.lolosia.keel.api.share.PublicApiType
@@ -91,6 +99,7 @@ import moe.lolosia.keel.api.web.UserSnapshot
 import moe.lolosia.keel.abi.jvm.KeelHostBridge
 import moe.lolosia.keel.abi.jvm.KeelPluginRuntime
 import moe.lolosia.keel.abi.jvm.KeelProtocol
+import moe.lolosia.keel.abi.jvm.KeelScriptBridge
 import moe.lolosia.keel.classpath.Classpath
 import moe.lolosia.keel.classpath.EmptyClasspath
 import moe.lolosia.keel.classpath.classpathFromDirectory
@@ -100,6 +109,8 @@ import moe.lolosia.keel.host.HostDirs
 import moe.lolosia.keel.host.LogArchive
 import moe.lolosia.keel.host.currentTimeMillis
 import moe.lolosia.keel.host.outbound.JvmHostOutbound
+import moe.lolosia.keel.host.script.JvmScriptEngine
+import moe.lolosia.keel.host.script.JvmScriptHost
 import moe.lolosia.keel.host.sse.HostSse
 
 private val json = Json {
@@ -129,9 +140,26 @@ internal data class JvmManifest(
     val color: String? = null,
     val rootRedirect: String? = null,
     val mounts: List<JvmMountSpec> = emptyList(),
+    val scripts: JvmScriptManifest? = null,
 ) {
     val logName: String get() = logTag?.takeIf { it.isNotBlank() } ?: name.ifBlank { id }
 }
+
+/** `plugin.json.scripts`：插件内嵌脚本的默认装载声明。 */
+@Serializable
+internal data class JvmScriptManifest(
+    val runtime: String = "lua",
+    val defaults: List<JvmScriptDefault> = emptyList(),
+)
+
+/** 一条默认脚本声明；[entry] 相对插件资源根（如 `lua/audit.lua`）。 */
+@Serializable
+internal data class JvmScriptDefault(
+    val name: String,
+    val entry: String,
+    val autoLoad: Boolean = true,
+    val middleware: ScriptMiddlewareSpec? = null,
+)
 
 /** `plugin.json.mounts` 的一项；字段与 Native 的 `ResourceMountSpec` 对齐。 */
 @Serializable
@@ -238,9 +266,15 @@ private class SharedEntry(
  */
 internal class JvmHost(private val dirs: HostDirs) {
 
+    /** 脚本生命周期表；引擎实例经 [KeelScriptBridge] 暴露给插件。 */
+    internal val scripts = JvmScriptHost(this)
+
     init {
         // 插件 onLoad 里的迁移会立刻用到数据库，必须在 loadAll 之前注册
         JvmDatabaseCapability.install(dirs)
+        // JVM 内嵌 Lua：插件与 Host 共享同一个引擎对象
+        KeelScriptBridge.provider = JvmScriptEngine
+        scripts.start()
     }
 
     val plugins = ConcurrentHashMap<Long, JvmLoadedPlugin>()
@@ -366,6 +400,9 @@ internal class JvmHost(private val dirs: HostDirs) {
         plugins[moduleId] = plugin
         byManifestId[manifest.id] = plugin
         sites.registerDeclarative(plugin)
+        // 默认脚本必须在插件 onEnable 之前装载，中间件才能在首个请求前生效
+        runCatching { scripts.prepare(plugin) }
+            .onFailure { warn("插件 ${manifest.id} 的脚本准备失败：${it.message}") }
 
         val started = CompletableFuture<KeelPluginRuntime>()
         val thread = Thread({
@@ -440,6 +477,7 @@ internal class JvmHost(private val dirs: HostDirs) {
     /** 卸载单个插件：先停运行时与外部会话，再摘掉 Host 侧登记与 ClassLoader。 */
     private fun unloadPlugin(plugin: JvmLoadedPlugin) {
         val moduleId = plugin.moduleId
+        scripts.unloadOwner(moduleId, plugin.manifest.id)
         JvmHostOutbound.cancelPlugin(moduleId)
         webSockets.closeAll(moduleId)
         sites.removePlugin(moduleId)
@@ -562,6 +600,49 @@ internal class JvmHost(private val dirs: HostDirs) {
 
             else -> Unit
         }
+    }
+
+    /**
+     * 脚本 outbox 的一条消息：按 manifest id 解析收发双方后转成插件事件。
+     *
+     * `target = "owner"` 在 [JvmScriptHost] 里已经解析成 owner 自己的 id。
+     */
+    fun postScriptMessage(source: String, target: String, channel: String, payload: ByteArray) {
+        if (!byManifestId.containsKey(source)) {
+            warn("脚本消息的来源插件不可用：$source")
+            return
+        }
+        val receiver = byManifestId[target] ?: run {
+            warn("脚本消息的目标插件不可用：$target")
+            return
+        }
+        deliverOneWay(
+            receiver.moduleId,
+            KeelProtocol.SUBJECT_MESSAGE,
+            MessageWire.encode(
+                Message(
+                    target = receiver.manifest.id,
+                    channel = channel,
+                    payload = payload,
+                    source = source,
+                ),
+            ),
+        )
+    }
+
+    /** 脚本文本日志走 Host 日志归档；level 与 Native 的 0..4 一致。 */
+    fun scriptLog(owner: String, level: Int, message: String) {
+        LogArchive.append(
+            level = LogLevel.entries.getOrElse(level) { LogLevel.INFO },
+            module = "Script",
+            site = null,
+            source = owner,
+            moduleAnsi = null,
+            sourceAnsi = null,
+            message = message,
+            error = null,
+        )
+        println("[Script][$owner] $message")
     }
 
     fun onRequest(pluginId: Long, subject: Long, payload: ByteArray): ByteArray {
@@ -740,6 +821,52 @@ internal class JvmHost(private val dirs: HostDirs) {
             HostSubjects.MESSAGE_REQUEST -> messageRequest(plugin, payload)
             HostSubjects.MESSAGE_POST -> {
                 onPluginNotification(plugin, HostSubjects.MESSAGE_POST, payload)
+                ByteArray(0)
+            }
+
+            // ——— 内嵌脚本（ctx.scripts） ———
+
+            HostSubjects.SCRIPT_LOAD -> {
+                val request = ServiceWire.decode(ScriptLoadRequest.serializer(), payload)
+                ServiceWire.encode(
+                    ScriptLoadReply.serializer(),
+                    scripts.load(pluginId, plugin.manifest.id, request),
+                )
+            }
+
+            HostSubjects.SCRIPT_LOAD_MODULE -> {
+                scripts.loadModule(
+                    plugin.manifest.id,
+                    ServiceWire.decode(ScriptModuleRequest.serializer(), payload),
+                )
+                ByteArray(0)
+            }
+
+            HostSubjects.SCRIPT_LIST -> ServiceWire.encode(
+                ScriptListReply.serializer(),
+                scripts.list(pluginId, plugin.manifest.id),
+            )
+
+            HostSubjects.SCRIPT_UNLOAD -> {
+                val request = ServiceWire.decode(ScriptUnloadRequest.serializer(), payload)
+                scripts.unload(pluginId, plugin.manifest.id, request.handle)
+                ByteArray(0)
+            }
+
+            HostSubjects.SCRIPT_MIDDLEWARE_REGISTER -> {
+                val request = ServiceWire.decode(ScriptMiddlewareRequest.serializer(), payload)
+                scripts.registerMiddleware(
+                    pluginId = pluginId,
+                    owner = plugin.manifest.id,
+                    handle = request.handle,
+                    spec = request.spec ?: throw IllegalArgumentException("缺少中间件声明"),
+                )
+                ByteArray(0)
+            }
+
+            HostSubjects.SCRIPT_MIDDLEWARE_UNREGISTER -> {
+                val request = ServiceWire.decode(ScriptMiddlewareRequest.serializer(), payload)
+                scripts.unregisterMiddleware(pluginId, request.handle)
                 ByteArray(0)
             }
 
@@ -998,6 +1125,8 @@ internal class JvmHost(private val dirs: HostDirs) {
     }
 
     fun stop() {
+        scripts.stop()
+        KeelScriptBridge.provider = null
         plugins.values.forEach { plugin ->
             JvmHostOutbound.cancelPlugin(plugin.moduleId)
             webSockets.closeAll(plugin.moduleId)

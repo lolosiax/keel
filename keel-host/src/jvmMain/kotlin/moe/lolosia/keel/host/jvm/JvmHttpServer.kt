@@ -30,6 +30,10 @@ import kotlinx.serialization.json.contentOrNull
 import moe.lolosia.keel.api.web.HttpRequest
 import moe.lolosia.keel.api.web.RouteDescriptor
 import moe.lolosia.keel.api.web.UserSnapshot
+import moe.lolosia.keel.host.middleware.MiddlewarePhase
+import moe.lolosia.keel.host.middleware.MiddlewarePipeline
+import moe.lolosia.keel.host.middleware.MiddlewareRequest
+import moe.lolosia.keel.host.middleware.MiddlewareResult
 import moe.lolosia.keel.host.sse.HostSse
 import moe.lolosia.keel.host.sse.HostSseContent
 
@@ -171,6 +175,13 @@ internal class JvmHttpServer(
         val method = call.request.httpMethod.value
         val path = call.request.path()
 
+        // ingress：在读请求体之前；限流 / 拒绝可以完全不碰 body
+        val ingress = MiddlewarePipeline.ingress(middlewareRequest(MiddlewarePhase.INGRESS, call))
+        if (ingress is MiddlewareResult.Respond || ingress is MiddlewareResult.Reject) {
+            respondMiddleware(call, ingress)
+            return
+        }
+
         if (method.equals("OPTIONS", ignoreCase = true)) {
             call.respondText("", status = HttpStatusCode.NoContent)
             return
@@ -211,6 +222,23 @@ internal class JvmHttpServer(
         }
         val user = (auth as AuthOutcome.Allowed).user
 
+        // preRoute：鉴权之后、插件 handler 之前；脚本只能更严格，不能绕过 Host 的认证
+        val preRoute = MiddlewarePipeline.preRoute(
+            middlewareRequest(
+                phase = MiddlewarePhase.PRE_ROUTE,
+                call = call,
+                userId = user?.id,
+                pluginId = plugin.moduleId.toULong(),
+                routeId = route.routeId,
+                method = method,
+                path = path,
+            ),
+        )
+        if (preRoute is MiddlewareResult.Respond || preRoute is MiddlewareResult.Reject) {
+            respondMiddleware(call, preRoute)
+            return
+        }
+
         val body = runCatching { call.receive<ByteArray>() }.getOrDefault(ByteArray(0))
         val headers = call.request.headers.entries()
             .associate { it.key to it.value.joinToString(",") }
@@ -247,8 +275,35 @@ internal class JvmHttpServer(
             response.body
         }
 
+        // egress：插件响应写回之前；只允许改状态码与响应头，不能改 body
+        val egress = MiddlewarePipeline.egress(
+            middlewareRequest(
+                phase = MiddlewarePhase.EGRESS,
+                call = call,
+                status = response.status,
+                userId = user?.id,
+                pluginId = plugin.moduleId.toULong(),
+                routeId = route.routeId,
+                method = method,
+                path = path,
+            ),
+        )
+        // 中间件头优先于插件头：同名时插件那一份直接丢弃，避免重复头
+        val egressNames = egress.headers.keys.map { it.lowercase() }.toSet()
+        egress.headers.forEach { (name, value) ->
+            if (!name.equals(HttpHeaders.ContentType, ignoreCase = true) &&
+                !name.equals(HttpHeaders.ContentLength, ignoreCase = true)
+            ) {
+                runCatching { call.response.headers.append(name, value) }
+            }
+        }
         response.headers.forEach { (name, value) ->
-            runCatching { call.response.headers.append(name, value) }
+            if (!name.equals(HttpHeaders.ContentType, ignoreCase = true) &&
+                !name.equals(HttpHeaders.ContentLength, ignoreCase = true) &&
+                name.lowercase() !in egressNames
+            ) {
+                runCatching { call.response.headers.append(name, value) }
+            }
         }
         val contentType = runCatching {
             ContentType.parse(response.contentType)
@@ -256,8 +311,60 @@ internal class JvmHttpServer(
         call.respondBytes(
             bytes,
             contentType,
-            HttpStatusCode.fromValue(response.status),
+            HttpStatusCode.fromValue(egress.status ?: response.status),
         )
+    }
+
+    /** 构造中间件请求快照；body 不传给中间件。 */
+    private fun middlewareRequest(
+        phase: MiddlewarePhase,
+        call: ApplicationCall,
+        status: Int? = null,
+        userId: String? = null,
+        pluginId: ULong? = null,
+        routeId: String? = null,
+        method: String? = null,
+        path: String? = null,
+    ): MiddlewareRequest = MiddlewareRequest(
+        phase = phase,
+        method = method ?: call.request.httpMethod.value,
+        path = path ?: call.request.path(),
+        query = call.request.queryParameters.entries().associate { it.key to it.value },
+        headers = call.request.headers.entries().associate { it.key to it.value.joinToString(",") },
+        clientIp = runCatching { call.request.local.remoteHost }.getOrNull().orEmpty(),
+        host = call.request.headers[HttpHeaders.Host].orEmpty(),
+        traceId = "",
+        userId = userId,
+        pluginId = pluginId,
+        routeId = routeId,
+        status = status,
+    )
+
+    /** 中间件短路：Respond 直接写响应，Reject 走统一错误文本。 */
+    private suspend fun respondMiddleware(call: ApplicationCall, result: MiddlewareResult) {
+        when (result) {
+            is MiddlewareResult.Respond -> {
+                result.headers.forEach { (name, value) ->
+                    runCatching { call.response.headers.append(name, value) }
+                }
+                val contentType = runCatching { ContentType.parse(result.contentType) }
+                    .getOrElse { ContentType.Text.Plain }
+                call.respondBytes(
+                    result.body,
+                    contentType,
+                    HttpStatusCode.fromValue(result.status ?: 200),
+                )
+            }
+
+            is MiddlewareResult.Reject -> call.respondText(
+                result.message,
+                status = HttpStatusCode.fromValue(result.status),
+            )
+
+            MiddlewareResult.Continue -> Unit
+
+            is MiddlewareResult.Patch -> Unit
+        }
     }
 
     private sealed interface AuthOutcome {
