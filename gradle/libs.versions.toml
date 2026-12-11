@@ -12,6 +12,11 @@ kaml = "0.97.0"
 ktor = "3.4.2"
 jna = "5.14.0"
 zstd-jni = "1.5.6-8"
+# JVM 调试回路的 JDBC 驱动
+sqlite-jdbc = "3.47.1.0"
+mariadb-java-client = "3.5.1"
+# JVM 调试回路的 bcrypt（Native 用 keel-thirdparty 的 crypt_blowfish）
+favre-bcrypt = "0.10.2"
 
 [libraries]
 kotlin-gradle-plugin = { module = "org.jetbrains.kotlin:kotlin-gradle-plugin", version.ref = "kotlin" }
@@ -35,6 +40,9 @@ ktor-client-curl = { module = "io.ktor:ktor-client-curl", version.ref = "ktor" }
 ktor-client-websockets = { module = "io.ktor:ktor-client-websockets", version.ref = "ktor" }
 jna-platform = { module = "net.java.dev.jna:jna-platform", version.ref = "jna" }
 zstd-jni = { module = "com.github.luben:zstd-jni", version.ref = "zstd-jni" }
+sqlite-jdbc = { module = "org.xerial:sqlite-jdbc", version.ref = "sqlite-jdbc" }
+mariadb-java-client = { module = "org.mariadb.jdbc:mariadb-java-client", version.ref = "mariadb-java-client" }
+favre-bcrypt = { module = "at.favre.lib:bcrypt", version.ref = "favre-bcrypt" }
 
 [plugins]
 kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }

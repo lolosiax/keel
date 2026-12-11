@@ -6,7 +6,7 @@ import moe.lolosia.keel.database.*
 /**
  * 取当前插件的数据库；没有安装 database 能力包时按 503 处理。
  */
-internal fun database(): KeelDatabase =
+internal fun database(): Database =
     currentDatabase() ?: throw ApiException(503, "数据库不可用：请安装 database 能力包")
 
 /** 查询并逐行映射；结果集由本函数负责关闭。 */

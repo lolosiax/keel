@@ -121,6 +121,17 @@ object JvmPluginWorker {
         val instance = pluginClass.getDeclaredConstructor().newInstance() as Plugin
         JvmWorker.plugin = instance
 
+        // Native 的 Worker 入口由 KSP 写入 OrmMetaBootstrap.install()；JVM 没有 C 入口，
+        // 这里按类名反射触发同一份登记。没有实体时生成物不存在，忽略即可。
+        val ormBootstrap = runCatching {
+            Class.forName("moe.lolosia.keel.orm.generated.OrmMetaBootstrap", true, loader)
+        }.getOrNull()
+        if (ormBootstrap != null) {
+            // Kotlin `object`：install() 是实例方法，入口在静态 INSTANCE 字段上
+            val target = ormBootstrap.getField("INSTANCE").get(null)
+            ormBootstrap.getMethod("install").invoke(target)
+        }
+
         instance.onLoad(context)
 
         val generatedPublicApi = (publicApi as? GeneratedPublicApi) ?: GeneratedPublicApi.Empty

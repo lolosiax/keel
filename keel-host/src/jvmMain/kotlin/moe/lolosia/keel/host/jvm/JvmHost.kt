@@ -236,6 +236,11 @@ private class SharedEntry(
  */
 internal class JvmHost(private val dirs: HostDirs) {
 
+    init {
+        // 插件 onLoad 里的迁移会立刻用到数据库，必须在 loadAll 之前注册
+        JvmDatabaseCapability.install(dirs)
+    }
+
     val plugins = ConcurrentHashMap<Long, JvmLoadedPlugin>()
     private val byManifestId = ConcurrentHashMap<String, JvmLoadedPlugin>()
 

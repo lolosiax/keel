@@ -50,6 +50,10 @@ if (-not $SkipBuild) {
         ':keel-classpath-full:publishJvmPublicationToMavenLocal',
         ':keel-api:publishKotlinMultiplatformPublicationToMavenLocal',
         ':keel-api:publishJvmPublicationToMavenLocal',
+        ':keel-database-api:publishKotlinMultiplatformPublicationToMavenLocal',
+        ':keel-database-api:publishJvmPublicationToMavenLocal',
+        ':keel-orm:publishKotlinMultiplatformPublicationToMavenLocal',
+        ':keel-orm:publishJvmPublicationToMavenLocal',
         ':keel-host:publishKotlinMultiplatformPublicationToMavenLocal',
         ':keel-host:publishJvmPublicationToMavenLocal'
     )
@@ -61,6 +65,12 @@ if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyCon
 
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 Remove-Item $log, $errLog -ErrorAction SilentlyContinue
+
+# JVM 数据库能力：用临时 SQLite 文件跑一次 exec / query / 事务自检
+$dbFile = Join-Path $logDir 'hello.db'
+Remove-Item "$dbFile", "$dbFile-wal", "$dbFile-shm" -ErrorAction SilentlyContinue
+$previousDbUrl = $env:KEEL_DB_URL
+$env:KEEL_DB_URL = "sqlite://$($dbFile -replace '\\','/')"
 
 $hostProcess = Start-Process -FilePath $gradlew -WorkingDirectory $repo -PassThru `
     -ArgumentList (@('-p', 'keel-example-hello', 'keelRunJvm', '--no-daemon') + $gradleArgs) `
@@ -87,6 +97,32 @@ try {
     Write-Host "greeting: $($greeting | ConvertTo-Json -Compress)"
     if ($greeting.message -notmatch 'hello') { throw "greeting 响应异常：$($response.Content)" }
     if ($greeting.user -ne 'hello') { throw "鉴权后 user 未注入：$($response.Content)" }
+
+    # JVM 数据库能力：hello 在 onLoad 里跑 exec / query / 参数绑定 / 事务回滚
+    $dbDeadline = (Get-Date).AddSeconds(30)
+    $dbLine = $null
+    while (-not $dbLine -and (Get-Date) -lt $dbDeadline) {
+        Start-Sleep -Milliseconds 300
+        if (Test-Path $log) {
+            $dbLine = Get-Content $log -ErrorAction SilentlyContinue |
+                Where-Object { $_ -match 'database-jvm\[' } | Select-Object -Last 1
+        }
+    }
+    Write-Host "database: $dbLine"
+    if (-not $dbLine) { throw "JVM 数据库自检未通过，日志：$log" }
+    $dbFailure = Select-String -Path $log -Pattern 'database-jvm: 自检失败' -ErrorAction SilentlyContinue
+    if ($dbFailure) { throw "JVM 数据库自检失败：$($dbFailure.Line)" }
+
+    # ORM 垂直切片（EntityMetas 注册 / insert / 条件 / 分页 / 软删除 / 事务）
+    $ormLine = $null
+    $ormDeadline = (Get-Date).AddSeconds(30)
+    while (-not $ormLine -and (Get-Date) -lt $ormDeadline) {
+        $ormLine = Get-Content $log -ErrorAction SilentlyContinue |
+            Where-Object { $_ -match 'orm-jvm\[' } | Select-Object -Last 1
+        if (-not $ormLine) { Start-Sleep -Milliseconds 300 }
+    }
+    Write-Host "orm: $ormLine"
+    if (-not $ormLine) { throw "JVM ORM 自检未通过，日志：$log" }
 
     # 未登录 / 无权限：/api/ 下必须 401 / 403
     $anonymous = Invoke-WebRequest "$base/api/hello/greeting" -UseBasicParsing -SkipHttpErrorCheck
@@ -207,5 +243,10 @@ try {
 } finally {
     if ($hostProcess -and -not $hostProcess.HasExited) {
         & taskkill /T /F /PID $hostProcess.Id | Out-Null
+    }
+    if ($null -eq $previousDbUrl) {
+        Remove-Item Env:KEEL_DB_URL -ErrorAction SilentlyContinue
+    } else {
+        $env:KEEL_DB_URL = $previousDbUrl
     }
 }

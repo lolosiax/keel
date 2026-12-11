@@ -124,6 +124,9 @@ kotlin {
             implementation("moe.lolosia.keel:keel-abi-jvm:${libs.versions.keel.get()}")
             // JVM 调试回路的出站 HTTP / WebSocket 引擎（Native 用 WinHTTP / libcurl）
             implementation(libs.ktor.client.cio)
+            // JVM 调试回路的数据库能力：只在 Host 侧加载驱动，插件经 parent-first 桥共享
+            implementation(libs.sqlite.jdbc)
+            implementation(libs.mariadb.java.client)
         }
         commonMain.dependencies {
             // 独立构建时从 Maven 取；在根 composite 下由本地构建替换

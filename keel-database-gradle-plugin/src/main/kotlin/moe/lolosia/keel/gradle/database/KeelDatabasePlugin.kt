@@ -64,30 +64,24 @@ class KeelDatabasePlugin : Plugin<Project> {
                 validateDialect(extension.dialect)
 
                 val version = extension.keelVersion ?: project.version.toString()
-                val configuration = project.configurations.findByName("nativeMainImplementation")
-                if (configuration == null) {
-                    project.logger.warn(
-                        "未找到 nativeMainImplementation，跳过自动添加 keel-orm / keel-database-api"
-                    )
-                } else {
-                    project.dependencies.add(configuration.name, "moe.lolosia.keel:keel-orm:$version")
-                    project.dependencies.add(
-                        configuration.name,
-                        "moe.lolosia.keel:keel-database-api:$version",
-                    )
+                val kotlin = project.extensions.getByType(KotlinMultiplatformExtension::class.java)
+                // 业务插件的 ORM 代码在 commonMain；依赖必须挂 common，才能被各目标看到
+                kotlin.sourceSets.getByName("commonMain").dependencies {
+                    api("moe.lolosia.keel:keel-orm:$version")
+                    api("moe.lolosia.keel:keel-database-api:$version")
                 }
 
                 val target = generationTarget(project) ?: return@afterEvaluate
                 val generated = project.layout.buildDirectory.dir(GENERATED_DIR)
-                val kotlin = project.extensions.getByType(KotlinMultiplatformExtension::class.java)
-                kotlin.sourceSets.getByName("nativeMain").kotlin.srcDir(generated)
+                // 生成的列访问器（QueryScope<T>.id 等）要被 commonMain 的业务代码直接引用
+                kotlin.sourceSets.getByName("commonMain").kotlin.srcDir(generated)
 
-                // metadata 编译与其它目标看不到生成目标的 KSP 输出，必须显式排序
+                // metadata 编译与各目标都看不到生成目标的 KSP 输出，必须显式排序
                 val kspTask = "kspKotlin${target.capitalized()}"
                 project.tasks.configureEach { task ->
                     val name = task.name
                     if (name == kspTask) return@configureEach
-                    if (name == "compileNativeMainKotlinMetadata" || name.startsWith("compileKotlin")) {
+                    if (name.startsWith("compile") && name.contains("Kotlin")) {
                         task.dependsOn(kspTask)
                     }
                 }

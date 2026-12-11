@@ -30,6 +30,8 @@ publishing {
 // 目标 / sharedLib / keel-api 依赖 / opt-in 由 moe.lolosia.keel.plugin 自动补齐
 keel {
     plugin {
+        // JVM 调试回路通过反射加载这个类（plugin.json.mainClass）
+        jvmMainClass = "moe.lolosia.keel.plugins.basic.biz.BasicBizPlugin"
         // 默认三目标一起出包：Linux 部署（RK3566 / x64）直接用同一个 .keel，
         // 无需再显式 `-Pkeel.targets=linuxArm64,linuxX64` 重打包
         target("mingwX64")
@@ -50,6 +52,13 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             implementation(libs.kotlinx.datetime)
+        }
+    }
+    // jvm 目标只在 `-Pkeel.jvmDebug=true` 时存在，用 matching 避免访问未注册的源集
+    sourceSets.matching { it.name == "jvmMain" }.configureEach {
+        dependencies {
+            // bcrypt：Native 用 crypt_blowfish（keel-thirdparty），JVM 调试用纯 Java 实现
+            implementation(libs.favre.bcrypt)
         }
     }
 }

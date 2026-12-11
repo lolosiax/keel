@@ -4,19 +4,7 @@ import kotlinx.cinterop.*
 import moe.lolosia.keel.database.c.*
 
 /**
- * 连接池指标快照。
- */
-data class DbPoolStats(
-    val maxConnections: Int,
-    val openConnections: Int,
-    val inUse: Int,
-    val totalConnections: Long,
-    val reconnects: Long,
-    val waitTimeouts: Long,
-)
-
-/**
- * 一个已打开的数据库连接池。
+ * 一个已打开的数据库连接池（Native C 指针实现）。
  *
  * 由 `currentDatabase()` 从 Host 下发的能力句柄构造；同一个实例可在插件的任意
  * Worker 线程使用，能力包内部负责连接池与互斥。
@@ -24,7 +12,7 @@ data class DbPoolStats(
 class KeelDatabase internal constructor(
     private val api: CPointer<KeelDbApi>,
     private val handle: CPointer<KeelDbHandle>,
-) {
+) : Database {
 
     /**
      * 执行不返回结果集的语句。
@@ -32,7 +20,7 @@ class KeelDatabase internal constructor(
      * @return 受影响行数
      * @throws DatabaseException 能力包返回错误
      */
-    fun exec(sql: String, params: List<DbValue> = emptyList()): Long = memScoped {
+    override fun exec(sql: String, params: List<DbValue>): Long = memScoped {
         val encoded = encodeParams(params)
         val affected = alloc<ULongVar>()
         val status = bridgeExec(
@@ -53,7 +41,7 @@ class KeelDatabase internal constructor(
      *
      * @throws DatabaseException 能力包返回错误
      */
-    fun query(sql: String, params: List<DbValue> = emptyList()): QueryResult = memScoped {
+    override fun query(sql: String, params: List<DbValue>): QueryResult = memScoped {
         val encoded = encodeParams(params)
         val out = alloc<CPointerVar<KeelDbResult>>()
         val status = bridgeQuery(
@@ -66,7 +54,7 @@ class KeelDatabase internal constructor(
             out.ptr,
         )
         if (status != STATUS_OK) throw failure(status.toInt(), "query")
-        QueryResult(
+        NativeQueryResult(
             api = api,
             handle = out.value ?: throw DatabaseException("query 成功但没有返回结果集"),
             database = this@KeelDatabase,
@@ -78,7 +66,7 @@ class KeelDatabase internal constructor(
      *
      * 事务句柄独占一条连接，传给 [block] 的实例只能在本次调用内使用。
      */
-    fun <T> transaction(block: (KeelDatabase) -> T): T {
+    override fun <T> transaction(block: (Database) -> T): T {
         val tx = memScoped {
             val out = alloc<CPointerVar<KeelDbHandle>>()
             val status = bridgeBegin(api, handle, out.ptr)
@@ -102,7 +90,7 @@ class KeelDatabase internal constructor(
      * 以当前线程的最近一次 `exec` 为准；连接池下不要再用
      * `select last_insert_id()` 回查，那条语句可能落到另一条连接上。
      */
-    fun lastInsertId(): Long = memScoped {
+    override fun lastInsertId(): Long = memScoped {
         val out = alloc<ULongVar>()
         val status = bridgeLastInsertId(api, handle, out.ptr)
         if (status != STATUS_OK) throw failure(status.toInt(), "last_insert_id")
@@ -114,7 +102,7 @@ class KeelDatabase internal constructor(
      *
      * @throws DatabaseException 连接不可用
      */
-    fun ping() {
+    override fun ping() {
         val status = bridgePing(api, handle)
         if (status != STATUS_OK) throw failure(status.toInt(), "ping")
     }
@@ -122,7 +110,7 @@ class KeelDatabase internal constructor(
     /**
      * 连接池指标；能力包不提供时返回 null。
      */
-    fun poolStats(): DbPoolStats? = memScoped {
+    override fun poolStats(): DbPoolStats? = memScoped {
         val out = alloc<KeelDbStats>()
         out.size = sizeOf<KeelDbStats>().toUInt()
         val status = bridgeStats(api, handle, out.ptr)
@@ -144,7 +132,7 @@ class KeelDatabase internal constructor(
         if (status == STATUS_OK) buffer.toKString() else ""
     }
 
-    /** 把 C 状态码与 `last_error` 合成异常；供 [QueryResult] 复用。 */
+    /** 把 C 状态码与 `last_error` 合成异常；供 [NativeQueryResult] 复用。 */
     internal fun failure(status: Int, action: String): DatabaseException {
         val detail = runCatching { lastError }.getOrDefault("")
         val text = if (detail.isBlank()) "status=$status" else "status=$status: $detail"
