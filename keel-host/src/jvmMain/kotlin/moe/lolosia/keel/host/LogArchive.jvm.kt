@@ -50,6 +50,8 @@ internal actual object LogArchive {
         )
         records.addLast(record)
         trim()
+        // 合并唤醒：只置标记，正文由订阅方按游标拉取
+        LogWake.mark()
         record
     }
 

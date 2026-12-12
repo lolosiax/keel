@@ -21,8 +21,11 @@ import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
 import io.ktor.server.websocket.WebSockets
 import io.ktor.server.websocket.webSocket
+import io.ktor.utils.io.writeFully
 import io.ktor.websocket.CloseReason
 import io.ktor.websocket.close
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -65,8 +68,12 @@ internal class JvmHttpServer(
             val started = System.nanoTime()
             JvmMetrics.beginRequest()
             try {
-                proceed()
+                // 请求体只在这里读一次；小请求体留内存，大请求体交给在途队列。
+                // 超过 1 GiB 硬上限时 capture 已经回了 413，不再进入路由。
+                val storedBody = JvmRequestBodies.capture(call, call.request.httpMethod.value)
+                if (storedBody != null) proceed()
             } finally {
+                JvmRequestBodies.release(call)
                 val micros = (System.nanoTime() - started) / 1_000
                 val status = call.response.status()?.value ?: 0
                 val remote = runCatching { call.request.local.remoteHost }.getOrNull()
@@ -122,7 +129,8 @@ internal class JvmHttpServer(
                 call.respond(HostSseContent(HostSse.open(id)))
             }
             post("/api/sse/registry") {
-                val body = runCatching { call.receive<ByteArray>() }.getOrDefault(ByteArray(0))
+                // 请求体已在 Monitoring 阶段读过，这里直接复用
+                val body = JvmRequestBodies.get(call)?.memoryBytes() ?: ByteArray(0)
                 val id = sseIdOf(body)
                 if (id != null) {
                     val token = bearerToken(call.request.headers[HttpHeaders.Authorization])
@@ -239,7 +247,8 @@ internal class JvmHttpServer(
             return
         }
 
-        val body = runCatching { call.receive<ByteArray>() }.getOrDefault(ByteArray(0))
+        // 请求体已在 Monitoring 阶段读过，这里直接复用，避免二次读流
+        val storedBody = JvmRequestBodies.get(call) ?: JvmRequestBodies.memory(ByteArray(0))
         val headers = call.request.headers.entries()
             .associate { it.key to it.value.joinToString(",") }
         val query = call.request.queryParameters.entries()
@@ -250,13 +259,17 @@ internal class JvmHttpServer(
             path = path,
             query = query,
             headers = headers,
-            body = body,
-            bodyLength = body.size.toLong(),
+            body = storedBody.memoryBytes(),
+            streaming = storedBody.streaming,
+            bodyStreamId = storedBody.id,
+            bodyLength = storedBody.length,
             remoteAddress = runCatching { call.request.local.remoteHost }.getOrNull(),
         )
 
         val response = try {
-            host.handleHttp(plugin, route, request, params, user)
+            // 在途请求体：插件要等上传完成才可能应答，用更长的等待上限
+            val timeout = if (storedBody.streaming) STREAMING_REQUEST_TIMEOUT_MS else REQUEST_TIMEOUT_MS
+            host.handleHttp(plugin, route, request, params, user, timeout)
         } catch (t: Throwable) {
             host.error("HTTP 分发失败 $method $path：${t.message}")
             call.respondText(
@@ -264,15 +277,6 @@ internal class JvmHttpServer(
                 status = HttpStatusCode.InternalServerError,
             )
             return
-        }
-
-        val streamId = response.streamId
-        val bytes = if (streamId != null) {
-            val chunks = host.pullHttpStream(plugin, streamId)
-            host.closeHttpStream(plugin, streamId)
-            chunks.chunks.fold(ByteArray(0)) { acc, chunk -> acc + chunk }
-        } else {
-            response.body
         }
 
         // egress：插件响应写回之前；只允许改状态码与响应头，不能改 body
@@ -305,14 +309,62 @@ internal class JvmHttpServer(
                 runCatching { call.response.headers.append(name, value) }
             }
         }
+
+        val streamId = response.streamId
+        val finalStatus = HttpStatusCode.fromValue(egress.status ?: response.status)
         val contentType = runCatching {
             ContentType.parse(response.contentType)
         }.getOrElse { ContentType.Text.Plain }
-        call.respondBytes(
-            bytes,
-            contentType,
-            HttpStatusCode.fromValue(egress.status ?: response.status),
-        )
+        val isHead = method.equals("HEAD", ignoreCase = true)
+
+        // 流式响应：边拉边写，客户端断开时 finally 会让插件释放 Flow
+        if (streamId != null && !isHead) {
+            writeStream(call, plugin, streamId, contentType, finalStatus)
+            return
+        }
+        if (streamId != null) {
+            // HEAD 不写 body，但插件已经登记了流；显式关闭，避免 Flow 挂在插件里
+            host.closeHttpStream(plugin, streamId)
+        }
+        if (isHead) {
+            // HEAD 只回首部：插件可以给 Content-Length（不必把整个文件读进内存），
+            // 没给时退回 body 的长度
+            val length = response.headers.entries
+                .firstOrNull { it.key.equals(HttpHeaders.ContentLength, ignoreCase = true) }
+                ?.value
+                ?: response.body.size.toString()
+            call.response.headers.append(HttpHeaders.ContentLength, length)
+            call.respondBytes(ByteArray(0), contentType, finalStatus)
+        } else {
+            call.respondBytes(response.body, contentType, finalStatus)
+        }
+    }
+
+    /**
+     * 把插件的流式响应写进 Ktor。
+     *
+     * 每次拉取都是一次跨运行时请求：Host 只负责转发与配对，等待发生在 Ktor 协程上；
+     * 客户端断开时 `respondBytesWriter` 抛异常，finally 会发 CLOSE 让插件释放 Flow。
+     */
+    private suspend fun writeStream(
+        call: ApplicationCall,
+        plugin: JvmLoadedPlugin,
+        streamId: String,
+        contentType: ContentType,
+        status: HttpStatusCode,
+    ) {
+        call.respondBytesWriter(contentType, status) {
+            try {
+                while (true) {
+                    val chunk = host.pullHttpStreamChunk(plugin, streamId) ?: break
+                    if (chunk.bytes.isNotEmpty()) writeFully(chunk.bytes)
+                    if (chunk.eof) break
+                }
+            } finally {
+                // 客户端断开时当前协程已取消；CLOSE 必须送出去，插件才能释放 Flow
+                withContext(NonCancellable) { host.closeHttpStream(plugin, streamId) }
+            }
+        }
     }
 
     /** 构造中间件请求快照；body 不传给中间件。 */
@@ -455,5 +507,11 @@ internal class JvmHttpServer(
         private const val SSE_UPGRADE_HEADER = "x-upgrade"
         private const val SSE_UPGRADE_VALUE = "event-source"
         private const val SSE_ID_PARAM = "eventSourceId"
+
+        /** 普通请求等待插件应答的上限；与 Native 一致。 */
+        private const val REQUEST_TIMEOUT_MS = 30_000L
+
+        /** 在途请求体：插件要等上传完成才可能应答，用更长的等待上限。 */
+        private const val STREAMING_REQUEST_TIMEOUT_MS = 10 * 60 * 1000L
     }
 }

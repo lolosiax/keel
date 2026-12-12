@@ -222,6 +222,7 @@ object JvmPluginWorker {
         JvmWebSockets.reset()
         SharedStreams.reset()
         JvmPublicApi.reset()
+        JvmLogSubscriptions.reset()
     }
 
     private fun dispatch(event: JvmItem.Event) {
@@ -251,6 +252,8 @@ object JvmPluginWorker {
             HostSubjects.SHARED_STREAM_PULL -> handleSharedStreamPull(event)
             HostSubjects.SHARED_STREAM_CLOSE -> handleSharedStreamClose(event)
             HostSubjects.INJECT_REFRESH -> handleInjectRefresh(event)
+            // 日志订阅唤醒：无载荷，correlation 是订阅 id；只恢复挂起，正文由 Flow 拉取
+            KeelProtocol.SUBJECT_LOG_WAKE -> JvmLogSubscriptions.signal(event.correlation)
             else -> Log.warn("JVM 插件暂不处理 subject=${event.subject}，已忽略")
         }
     }

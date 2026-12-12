@@ -23,26 +23,28 @@ import moe.lolosia.keel.host.HostDirs
  */
 internal object JvmDatabaseCapability {
 
-    fun install(dirs: HostDirs) {
+    /** @return true 表示 JDBC 能力已就绪；`requires: ["database"]` 的插件据此决定能否启用 */
+    fun install(dirs: HostDirs): Boolean {
         val settings = DatabaseConfig.load(File(dirs.dataRoot, "application.yaml"))
         if (settings == null) {
             println("[database] 未配置 database.url / KEEL_DB_URL，跳过 JDBC 能力")
-            return
+            return false
         }
         val driver = when (settings.scheme) {
             "sqlite" -> "org.sqlite.JDBC"
             "mysql", "mariadb" -> "org.mariadb.jdbc.Driver"
             else -> {
                 println("[database] scheme=${settings.scheme} 没有 JVM 实现，跳过")
-                return
+                return false
             }
         }
         runCatching { Class.forName(driver) }.onFailure {
             println("[database] 驱动 $driver 加载失败：${it.message}")
-            return
+            return false
         }
         KeelDatabaseBridge.provider = JdbcProvider(settings)
         println("[database] JDBC 能力已启用：${settings.displayUrl}")
+        return true
     }
 }
 

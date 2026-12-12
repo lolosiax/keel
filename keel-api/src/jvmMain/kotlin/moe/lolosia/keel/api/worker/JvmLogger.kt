@@ -3,10 +3,6 @@ package moe.lolosia.keel.api.worker
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import moe.lolosia.keel.api.PluginLogger
-import moe.lolosia.keel.api.host.HostSubjects
-import moe.lolosia.keel.api.host.LogFetchRequest
-import moe.lolosia.keel.api.host.LogGetReply
-import moe.lolosia.keel.api.host.LogGetRequest
 import moe.lolosia.keel.api.log.LogFormat
 import moe.lolosia.keel.api.log.LogHistory
 import moe.lolosia.keel.api.log.LogLevel
@@ -16,7 +12,6 @@ import moe.lolosia.keel.api.log.LogSite
 import moe.lolosia.keel.api.log.LogSiteCodec
 import moe.lolosia.keel.api.log.LogSink
 import moe.lolosia.keel.api.log.StackTraceFormat
-import moe.lolosia.keel.api.service.ServiceWire
 import moe.lolosia.keel.abi.jvm.KeelProtocol
 
 /**
@@ -54,36 +49,41 @@ internal class JvmPluginLogger : PluginLogger, LogSink {
     }
 }
 
-/** 插件侧日志历史：经事件泵向 Host 拉取。 */
+/** 每页最多拉取多少条；与 Host 的默认值一致。 */
+private const val PAGE_ENTRIES = 256
+
+/** 插件侧日志历史：经事件通道向 Host 拉取。 */
 internal object JvmLogSource : LogHistory {
 
     override fun page(cursor: Long, limit: Int, format: LogFormat): LogPage =
-        ServiceWire.decode(
-            LogPage.serializer(),
-            JvmHostLink.request(
-                HostSubjects.LOG_FETCH,
-                ServiceWire.encode(
-                    LogFetchRequest.serializer(),
-                    LogFetchRequest(cursor = cursor, format = format, maxEntries = limit),
-                ),
-            ),
-        )
+        JvmLogSubscriptions.page(subscriptionId = 0, cursor = cursor, limit = limit, format = format)
 
-    override fun get(id: Long): LogRecord? =
-        ServiceWire.decode(
-            LogGetReply.serializer(),
-            JvmHostLink.request(
-                HostSubjects.LOG_GET,
-                ServiceWire.encode(LogGetRequest.serializer(), LogGetRequest(id)),
-            ),
-        ).record
+    override fun get(id: Long): LogRecord? = JvmLogSubscriptions.get(id)
 
     /**
-     * JVM 调试回路暂不实现持续订阅；先给出一页历史后结束。
+     * 持续订阅：Host 写入日志后只投一条 `LOG_WAKE`，这里按游标拉取一页。
      *
-     * 业务代码通常只在管理界面使用 `observe`，调试回路里有一个可用快照即可。
+     * 与 Native 的 `PluginLogSource.observe` 一致；插件停用 / Host 不再应答时安静结束。
      */
     override fun observe(cursor: Long, format: LogFormat): Flow<LogPage> = flow {
-        emit(page(cursor, 256, format))
+        val handle = JvmLogSubscriptions.open(cursor)
+        try {
+            var current = handle.cursor
+            while (true) {
+                while (true) {
+                    val page = try {
+                        JvmLogSubscriptions.page(handle.id, current, PAGE_ENTRIES, format)
+                    } catch (_: Exception) {
+                        return@flow
+                    }
+                    if (page.lines.isEmpty() && page.records.isEmpty()) break
+                    emit(page)
+                    current = page.nextId - 1
+                }
+                handle.awaitWake()
+            }
+        } finally {
+            JvmLogSubscriptions.close(handle)
+        }
     }
 }

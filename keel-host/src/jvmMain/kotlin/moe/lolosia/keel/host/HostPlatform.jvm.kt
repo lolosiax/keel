@@ -112,18 +112,11 @@ internal actual fun appendLogFile(line: String) {
 
 // —— 本地日志唤醒登记 ——
 
-private val localWakeChannels = mutableMapOf<Long, kotlinx.coroutines.channels.Channel<Unit>>()
-private var nextWakeId: Long = 1
-
 internal actual fun registerLocalLogWake(channel: kotlinx.coroutines.channels.Channel<Unit>): Long =
-    synchronized(localWakeChannels) {
-        val id = nextWakeId++
-        localWakeChannels[id] = channel
-        id
-    }
+    JvmLogHub.registerLocal(channel)
 
 internal actual fun unregisterLocalLogWake(subscriptionId: Long) {
-    synchronized(localWakeChannels) { localWakeChannels.remove(subscriptionId) }
+    JvmLogHub.unregisterLocal(subscriptionId)
 }
 
 internal object JvmHostPlatform

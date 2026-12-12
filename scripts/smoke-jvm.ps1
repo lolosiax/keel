@@ -225,6 +225,31 @@ try {
     Write-Host "lua outbound: $($guarded.StatusCode)"
     if ($guarded.StatusCode -ne 403) { throw "脚本 outbound 中间件未生效：$($guarded.StatusCode)" }
 
+    # 流式请求体：小请求体随事件下发，大请求体走 Host 在途队列分块拉取
+    $smallBody = [byte[]]::new(1024)
+    for ($i = 0; $i -lt $smallBody.Length; $i++) { $smallBody[$i] = $i -band 0xFF }
+    $smallRaw = (Invoke-RestMethod "$base/api/hello/raw" -Method Post -Headers $auth `
+            -ContentType 'application/octet-stream' -Body $smallBody).data
+    Write-Host "raw(small): $($smallRaw.echo)"
+    if ($smallRaw.echo -notmatch 'bytes=1024 chunks=1') {
+        throw "小请求体读取异常：$($smallRaw.echo)"
+    }
+
+    $largeBody = [byte[]]::new(200 * 1024)
+    for ($i = 0; $i -lt $largeBody.Length; $i++) { $largeBody[$i] = $i -band 0xFF }
+    $largeRaw = (Invoke-RestMethod "$base/api/hello/raw" -Method Post -Headers $auth `
+            -ContentType 'application/octet-stream' -Body $largeBody).data
+    Write-Host "raw(large): $($largeRaw.echo)"
+    if ($largeRaw.echo -notmatch 'bytes=204800') { throw "大请求体字节数异常：$($largeRaw.echo)" }
+    if ($largeRaw.echo -notmatch 'streaming=true') { throw "大请求体未走流式读取：$($largeRaw.echo)" }
+
+    # 流式响应：应分块写出，而不是先整包拼好
+    $stream = (Invoke-WebRequest "$base/api/hello/stream" -Headers $auth -UseBasicParsing).Content
+    Write-Host "stream: $($stream.Length) bytes"
+    if ($stream -notmatch 'chunk-1' -or $stream -notmatch 'chunk-3') {
+        throw "流式响应内容异常：$stream"
+    }
+
     # Host 统计：出站计数与 Top Host 已累加；STATS_SERIES 返回空序列
     $stats = (Invoke-RestMethod "$base/api/hello/stats" -Headers $auth).data
     Write-Host "stats: $($stats.echo)"

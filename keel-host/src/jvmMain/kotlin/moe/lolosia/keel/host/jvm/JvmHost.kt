@@ -34,10 +34,14 @@ import moe.lolosia.keel.api.host.DataDirReply
 import moe.lolosia.keel.api.host.HostSeries
 import moe.lolosia.keel.api.host.HostStatsSnapshot
 import moe.lolosia.keel.api.host.HostSubjects
+import moe.lolosia.keel.api.host.HttpBodyRequest
+import moe.lolosia.keel.api.host.HttpBodyWire
 import moe.lolosia.keel.api.host.LogFetchRequest
 import moe.lolosia.keel.api.host.LogGetReply
 import moe.lolosia.keel.api.host.LogGetRequest
 import moe.lolosia.keel.api.host.LogSubscribeReply
+import moe.lolosia.keel.api.host.LogSubscribeRequest
+import moe.lolosia.keel.api.host.LogUnsubscribeRequest
 import moe.lolosia.keel.api.host.MaterializeReply
 import moe.lolosia.keel.api.host.MaterializeRequest
 import moe.lolosia.keel.api.host.PermissionCatalogReply
@@ -90,6 +94,7 @@ import moe.lolosia.keel.api.storage.StorageWire
 import moe.lolosia.keel.api.web.HttpRequest
 import moe.lolosia.keel.api.web.HttpRouteRequest
 import moe.lolosia.keel.api.web.HttpRouteResponse
+import moe.lolosia.keel.api.web.HttpStreamChunk
 import moe.lolosia.keel.api.web.HttpStreamPull
 import moe.lolosia.keel.api.web.HttpStreamWire
 import moe.lolosia.keel.api.web.PermissionNode
@@ -106,6 +111,7 @@ import moe.lolosia.keel.classpath.classpathFromDirectory
 import moe.lolosia.keel.classpath.classpathFromZipFile
 import moe.lolosia.keel.classpath.full.CompositeClasspath
 import moe.lolosia.keel.host.HostDirs
+import moe.lolosia.keel.host.JvmLogHub
 import moe.lolosia.keel.host.LogArchive
 import moe.lolosia.keel.host.currentTimeMillis
 import moe.lolosia.keel.host.outbound.JvmHostOutbound
@@ -269,12 +275,15 @@ internal class JvmHost(private val dirs: HostDirs) {
     /** 脚本生命周期表；引擎实例经 [KeelScriptBridge] 暴露给插件。 */
     internal val scripts = JvmScriptHost(this)
 
+    /** 内置能力：`lua` 恒有，`database` 取决于 JDBC 能力是否装好。 */
+    private val databaseAvailable: Boolean = JvmDatabaseCapability.install(dirs)
+
     init {
-        // 插件 onLoad 里的迁移会立刻用到数据库，必须在 loadAll 之前注册
-        JvmDatabaseCapability.install(dirs)
         // JVM 内嵌 Lua：插件与 Host 共享同一个引擎对象
         KeelScriptBridge.provider = JvmScriptEngine
         scripts.start()
+        // 日志唤醒：日志写入只置标记，后台线程每轮为每个订阅投一条无载荷 LOG_WAKE
+        JvmLogHub.start(::deliverLogWake)
     }
 
     val plugins = ConcurrentHashMap<Long, JvmLoadedPlugin>()
@@ -306,26 +315,116 @@ internal class JvmHost(private val dirs: HostDirs) {
 
     fun loadAll(root: File) {
         val entries = root.listFiles()?.sortedBy { it.name }.orEmpty()
+        val candidates = mutableListOf<JvmCandidate>()
         for (entry in entries) {
             try {
-                when {
-                    entry.isDirectory -> loadDirectory(entry)
-                    entry.name.endsWith(".jar") -> loadJar(entry)
-                    entry.name.endsWith(".keel") ->
+                val candidate = when {
+                    entry.isDirectory -> readDirectory(entry)
+                    entry.name.endsWith(".jar") -> readJar(entry)
+                    entry.name.endsWith(".keel") -> {
                         warn("JVM 调试 Host 不加载 .keel（${entry.name}），请使用 jvm-debug jar")
-                    else -> Unit
+                        null
+                    }
+
+                    else -> null
                 }
+                if (candidate != null) candidates += candidate
             } catch (t: Throwable) {
-                error("插件加载失败：${entry.name}：${t.message}")
+                error("插件清单读取失败：${entry.name}：${t.message}")
+                t.printStackTrace()
+            }
+        }
+
+        val unique = mutableListOf<JvmCandidate>()
+        for (candidate in candidates) {
+            if (unique.any { it.manifest.id == candidate.manifest.id }) {
+                warn("忽略重复插件 id=${candidate.manifest.id}")
+                continue
+            }
+            unique += candidate
+        }
+
+        // 与 Native 一致：按 requires 拓扑启动，被依赖的插件先进入 onEnable。
+        // 能力名（lua / database）不参与排序；缺依赖的插件跳过并记录。
+        for (candidate in orderByRequires(unique)) {
+            val missing = missingRequires(candidate.manifest)
+            if (missing.isNotEmpty()) {
+                val caps = capabilities()
+                error(
+                    "插件 ${candidate.manifest.id} 缺少依赖 " +
+                        missing.joinToString { name ->
+                            if (name in caps) "$name（能力未就绪）" else "$name（插件未启用）"
+                        } + "，已跳过",
+                )
+                continue
+            }
+            try {
+                loadPlugin(candidate)
+            } catch (t: Throwable) {
+                error("插件加载失败：${candidate.source.name}：${t.message}")
                 t.printStackTrace()
             }
         }
         info("已加载 ${plugins.size} 个插件：${plugins.values.joinToString { it.manifest.id }}")
     }
 
-    private fun loadDirectory(dir: File) {
+    /** 扫描阶段读到的插件清单；真正的加载 / 启动在 [loadPlugin]。 */
+    private class JvmCandidate(
+        val manifest: JvmManifest,
+        val urls: Array<URL>,
+        val classpath: Classpath,
+        val source: File,
+    )
+
+    private fun capabilities(): Map<String, Boolean> = mapOf(
+        "lua" to true,
+        "database" to databaseAvailable,
+    )
+
+    /**
+     * `requires` 里未满足的依赖。
+     *
+     * 名字先按内置能力解释（`lua` 恒有、`database` 取决于 JDBC），否则当作插件 id（必须已启用）。
+     */
+    private fun missingRequires(manifest: JvmManifest): List<String> {
+        val caps = capabilities()
+        return manifest.requires.filter { name ->
+            val capability = caps[name]
+            if (capability != null) !capability else !byManifestId.containsKey(name)
+        }
+    }
+
+    /**
+     * 按 `requires` 拓扑排序；只把「需要另一个候选插件」的条目当作依赖边，
+     * 能力名不参与排序。成环时保留原顺序，让加载阶段报缺失依赖。
+     */
+    private fun orderByRequires(all: List<JvmCandidate>): List<JvmCandidate> {
+        val byId = all.associateBy { it.manifest.id }
+        val placed = mutableSetOf<String>()
+        val ordered = mutableListOf<JvmCandidate>()
+        val remaining = all.toMutableList()
+
+        while (remaining.isNotEmpty()) {
+            val ready = remaining.filter { entry ->
+                entry.manifest.requires.none { it in byId && it !in placed && it != entry.manifest.id }
+            }
+            if (ready.isEmpty()) {
+                warn("插件依赖成环：${remaining.joinToString { it.manifest.id }}")
+                ordered += remaining
+                break
+            }
+            ready.forEach {
+                placed += it.manifest.id
+                ordered += it
+            }
+            remaining.removeAll(ready)
+        }
+        return ordered
+    }
+
+    private fun readDirectory(dir: File): JvmCandidate? {
         val manifestFile = File(dir, "plugin.json")
-        if (!manifestFile.isFile) return
+        if (!manifestFile.isFile) return null
         val manifest = json.decodeFromString<JvmManifest>(manifestFile.readText())
         val classpathFile = File(dir, "classpath.txt")
         val entries = if (classpathFile.isFile) {
@@ -335,22 +434,22 @@ internal class JvmHost(private val dirs: HostDirs) {
         }
         val urls = entries.map { it.toURI().toURL() }.toTypedArray()
         val classpath = buildClasspath(entries, manifest)
-        loadPlugin(manifest, urls, classpath, dir)
+        return JvmCandidate(manifest, urls, classpath, dir)
     }
 
-    private fun loadJar(jar: File) {
+    private fun readJar(jar: File): JvmCandidate? {
         val manifestText = runCatching {
             java.util.zip.ZipFile(jar).use { zip ->
                 val entry = zip.getEntry("plugin.json") ?: return@use null
                 zip.getInputStream(entry).use { it.readBytes().decodeToString() }
             }
-        }.getOrNull() ?: return
+        }.getOrNull() ?: return null
         val manifest = json.decodeFromString<JvmManifest>(manifestText)
         val urls = arrayOf<URL>(jar.toURI().toURL())
         val classpath = runCatching {
             classpathFromZipFile(jar.absolutePath, manifest.resources)
         }.getOrElse { EmptyClasspath }
-        loadPlugin(manifest, urls, classpath, jar)
+        return JvmCandidate(manifest, urls, classpath, jar)
     }
 
     private fun buildClasspath(entries: List<File>, manifest: JvmManifest): Classpath {
@@ -365,7 +464,11 @@ internal class JvmHost(private val dirs: HostDirs) {
         return cp
     }
 
-    private fun loadPlugin(manifest: JvmManifest, urls: Array<URL>, classpath: Classpath, source: File) {
+    private fun loadPlugin(candidate: JvmCandidate) {
+        val manifest = candidate.manifest
+        val urls = candidate.urls
+        val classpath = candidate.classpath
+        val source = candidate.source
         if (byManifestId.containsKey(manifest.id)) {
             warn("忽略重复插件 id=${manifest.id}")
             return
@@ -465,7 +568,14 @@ internal class JvmHost(private val dirs: HostDirs) {
         info("重新加载插件 $id（来源 ${source.name}）")
         unloadPlugin(plugin)
         return try {
-            if (source.isDirectory) loadDirectory(source) else loadJar(source)
+            val candidate = (if (source.isDirectory) readDirectory(source) else readJar(source))
+                ?: throw IllegalStateException("插件清单不存在：${source.name}")
+            val missing = missingRequires(candidate.manifest)
+            if (missing.isNotEmpty()) {
+                error("插件 $id 重新加载失败：缺少依赖 ${missing.joinToString()}，已跳过")
+                return false
+            }
+            loadPlugin(candidate)
             true
         } catch (t: Throwable) {
             error("插件 $id 重新加载失败：${t.message}")
@@ -479,6 +589,7 @@ internal class JvmHost(private val dirs: HostDirs) {
         val moduleId = plugin.moduleId
         scripts.unloadOwner(moduleId, plugin.manifest.id)
         JvmHostOutbound.cancelPlugin(moduleId)
+        JvmLogHub.dropPlugin(moduleId)
         webSockets.closeAll(moduleId)
         sites.removePlugin(moduleId)
         runCatching { plugin.shutdown() }
@@ -526,6 +637,24 @@ internal class JvmHost(private val dirs: HostDirs) {
             0,
             payload,
         )
+    }
+
+    /**
+     * 日志订阅唤醒：无载荷，`correlation` 是订阅 id。
+     *
+     * @return false 表示插件已离线，订阅应被丢弃
+     */
+    private fun deliverLogWake(pluginId: Long, subscriptionId: Long): Boolean {
+        val plugin = plugins[pluginId] ?: return false
+        plugin.deliver(
+            KeelProtocol.EVENT_COMMAND,
+            KeelProtocol.SUBJECT_LOG_WAKE,
+            subscriptionId,
+            KeelProtocol.STATUS_OK,
+            0,
+            ByteArray(0),
+        )
+        return true
     }
 
     // —— KeelHostBridge 回调 ——
@@ -596,6 +725,12 @@ internal class JvmHost(private val dirs: HostDirs) {
                     KeelProtocol.SUBJECT_MESSAGE,
                     MessageWire.encode(message.copy(source = plugin.manifest.id)),
                 )
+            }
+
+            HostSubjects.LOG_UNSUBSCRIBE -> {
+                // 插件侧退订是单向通知（correlation=0），与 Native 的 postToHost 一致
+                runCatching { ServiceWire.decode(LogUnsubscribeRequest.serializer(), payload) }
+                    .onSuccess { JvmLogHub.unsubscribe(it.subscriptionId) }
             }
 
             else -> Unit
@@ -683,6 +818,11 @@ internal class JvmHost(private val dirs: HostDirs) {
             HostSubjects.STORAGE -> storage(plugin, payload)
             HostSubjects.CLASSPATH -> classpath(plugin, payload)
             HostSubjects.MATERIALIZE -> materialize(plugin, payload)
+            HostSubjects.HTTP_BODY -> {
+                val request = ServiceWire.decode(HttpBodyRequest.serializer(), payload)
+                val chunk = JvmRequestBodies.read(pluginId, request.streamId)
+                HttpBodyWire.encode(chunk.bytes, chunk.eof, chunk.pending)
+            }
             HostSubjects.PERMISSION_CATALOG -> ServiceWire.encode(
                 PermissionCatalogReply.serializer(),
                 PermissionCatalogReply(plugins.values.flatMap { it.permissions }),
@@ -701,22 +841,35 @@ internal class JvmHost(private val dirs: HostDirs) {
                 HostSeries(stepSeconds = 2),
             )
 
-            HostSubjects.LOG_FETCH -> ServiceWire.encode(
-                LogPage.serializer(),
-                logPage(payload),
-            )
+            HostSubjects.LOG_FETCH -> {
+                val request = ServiceWire.decode(LogFetchRequest.serializer(), payload)
+                if (!JvmLogHub.owns(pluginId, request.subscriptionId)) {
+                    throw IllegalArgumentException(
+                        "日志订阅 ${request.subscriptionId} 不属于插件 $pluginId",
+                    )
+                }
+                ServiceWire.encode(LogPage.serializer(), logPage(request))
+            }
 
             HostSubjects.LOG_GET -> {
                 val request = ServiceWire.decode(LogGetRequest.serializer(), payload)
                 ServiceWire.encode(LogGetReply.serializer(), LogGetReply(LogArchive.get(request.id)))
             }
 
-            HostSubjects.LOG_SUBSCRIBE -> ServiceWire.encode(
-                LogSubscribeReply.serializer(),
-                LogSubscribeReply(0, 0, LogArchive.firstId(), LogArchive.nextId()),
-            )
+            HostSubjects.LOG_SUBSCRIBE -> {
+                val request = ServiceWire.decode(LogSubscribeRequest.serializer(), payload)
+                ServiceWire.encode(
+                    LogSubscribeReply.serializer(),
+                    JvmLogHub.subscribe(pluginId, request.startId),
+                )
+            }
 
-            HostSubjects.LOG_UNSUBSCRIBE,
+            HostSubjects.LOG_UNSUBSCRIBE -> {
+                val request = ServiceWire.decode(LogUnsubscribeRequest.serializer(), payload)
+                JvmLogHub.unsubscribe(request.subscriptionId)
+                ByteArray(0)
+            }
+
             HostSubjects.AUTH_INVALIDATE,
             HostSubjects.AUTHZ_INVALIDATE,
             HostSubjects.CONSOLE_INPUT,
@@ -879,8 +1032,7 @@ internal class JvmHost(private val dirs: HostDirs) {
      *
      * 与 Native Host 的 `LOG_FETCH` 语义一致：`nextId` 是本页之后的游标。
      */
-    private fun logPage(payload: ByteArray): LogPage {
-        val request = ServiceWire.decode(LogFetchRequest.serializer(), payload)
+    private fun logPage(request: LogFetchRequest): LogPage {
         val records = LogArchive.page(request.cursor, request.maxEntries.coerceAtLeast(1))
         val next = records.lastOrNull()?.id?.plus(1) ?: LogArchive.nextId()
         val textFormat = if (request.format == LogFormat.ANSI) LogTextFormat.ANSI else LogTextFormat.PLAIN
@@ -1125,6 +1277,7 @@ internal class JvmHost(private val dirs: HostDirs) {
     }
 
     fun stop() {
+        JvmLogHub.stop()
         scripts.stop()
         KeelScriptBridge.provider = null
         plugins.values.forEach { plugin ->
@@ -1199,6 +1352,7 @@ internal class JvmHost(private val dirs: HostDirs) {
         request: HttpRequest,
         pathParameters: Map<String, String>,
         user: UserSnapshot?,
+        timeoutMs: Long = 30_000,
     ): HttpRouteResponse {
         val wire = HttpRouteRequest(
             routeId = route.routeId,
@@ -1207,29 +1361,21 @@ internal class JvmHost(private val dirs: HostDirs) {
             user = user,
         )
         val payload = json.encodeToString(HttpRouteRequest.serializer(), wire).encodeToByteArray()
-        val reply = requestPlugin(plugin.moduleId, KeelProtocol.SUBJECT_HTTP, payload, 30_000)
+        val reply = requestPlugin(plugin.moduleId, KeelProtocol.SUBJECT_HTTP, payload, timeoutMs)
         return json.decodeFromString(HttpRouteResponse.serializer(), reply.decodeToString())
     }
 
-    fun pullHttpStream(plugin: JvmLoadedPlugin, streamId: String): HttpStreamWireChunks {
-        val chunks = mutableListOf<ByteArray>()
-        var eof = false
-        while (!eof) {
-            val payload = ServiceWire.encode(HttpStreamPull.serializer(), HttpStreamPull(streamId))
-            val reply = requestPlugin(
-                plugin.moduleId,
-                KeelProtocol.SUBJECT_HTTP_STREAM_PULL,
-                payload,
-                30_000,
-            )
-            val chunk = HttpStreamWire.decode(reply)
-            if (chunk.bytes.isNotEmpty()) chunks += chunk.bytes
-            eof = chunk.eof
-            if (chunk.pending) continue
-            if (chunk.bytes.isEmpty() && !chunk.eof) continue
-        }
-        return HttpStreamWireChunks(chunks)
-    }
+    /** 拉取流式响应的下一块；插件离线或应答异常时返回 null，调用方结束写流。 */
+    fun pullHttpStreamChunk(plugin: JvmLoadedPlugin, streamId: String): HttpStreamChunk? = runCatching {
+        val payload = ServiceWire.encode(HttpStreamPull.serializer(), HttpStreamPull(streamId))
+        val reply = requestPlugin(
+            plugin.moduleId,
+            KeelProtocol.SUBJECT_HTTP_STREAM_PULL,
+            payload,
+            30_000,
+        )
+        HttpStreamWire.decode(reply)
+    }.getOrNull()
 
     fun closeHttpStream(plugin: JvmLoadedPlugin, streamId: String) {
         runCatching {
@@ -1242,8 +1388,6 @@ internal class JvmHost(private val dirs: HostDirs) {
         }
     }
 }
-
-internal class HttpStreamWireChunks(val chunks: List<ByteArray>)
 
 /** 一个插件的 Host 侧字节通道。 */
 private class JvmHostBridgeImpl(
