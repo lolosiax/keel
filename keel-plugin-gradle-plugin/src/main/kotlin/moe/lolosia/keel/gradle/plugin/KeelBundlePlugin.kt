@@ -54,6 +54,14 @@ class KeelBundlePlugin : Plugin<Project> {
             if (appId.toByteArray(Charsets.UTF_8).size > 255) {
                 throw GradleException("keelPlugin.executable.appId 过长（UTF-8 上限 255 字节）：$appId")
             }
+            if (executable.http.port !in 0..65535) {
+                throw GradleException(
+                    "keelPlugin.executable.http.port 必须在 0..65535 之间：${executable.http.port}"
+                )
+            }
+            if (executable.http.host.isBlank()) {
+                throw GradleException("keelPlugin.executable.http.host 不能为空")
+            }
 
             // launcher 按 keel 框架版本解析，exe 的版本资源用工程自己的 version
             val keelVersion = keelPlugin.keelVersion ?: project.version.toString()
@@ -114,6 +122,9 @@ class KeelBundlePlugin : Plugin<Project> {
                     task.target.set(target.name)
                     task.compression.set(executable.compression)
                     task.compressionLevel.set(executable.compressionLevel)
+                    task.httpMode.set(executable.http.mode())
+                    task.httpPort.set(executable.http.port)
+                    task.httpHost.set(executable.http.host)
                     task.outputFile.set(
                         project.layout.buildDirectory.file(
                             "generated/keel/bundle/${target.name}/keel-bundle.bin"

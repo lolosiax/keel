@@ -43,8 +43,9 @@ abstract class KeelRunTask : DefaultTask() {
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val runDirectory: DirectoryProperty
 
+    /** `0..65535` 或 `off`（显式关闭 HTTP）。 */
     @get:Input
-    abstract val port: Property<Int>
+    abstract val port: Property<String>
 
     @get:Input
     @get:Optional

@@ -8,11 +8,14 @@ import moe.lolosia.keel.classpath.EmptyClasspath
 import moe.lolosia.keel.host.build.BuildInfo
 import moe.lolosia.keel.host.classpath.HostClasspath
 import moe.lolosia.keel.host.config.HostConfigs
+import moe.lolosia.keel.host.plugin.BundleHttpConfig
 import moe.lolosia.keel.host.plugin.HostPlugins
 import moe.lolosia.keel.host.plugin.HostPump
 import moe.lolosia.keel.host.plugin.HostRequestBodies
 import moe.lolosia.keel.host.plugin.PluginBundle
 import moe.lolosia.keel.host.plugin.mkdirs
+import moe.lolosia.keel.host.res.HostSites
+import moe.lolosia.keel.host.route.HostRoutes
 import platform.posix.getenv
 
 /**
@@ -26,14 +29,14 @@ internal actual fun loadPluginsFromCli(
     pluginsDir: String,
     cacheDir: String?,
     serveMillis: Long?,
-    httpPort: Int?,
+    http: HttpOption,
 ) {
     startHost(
         pluginsDir = pluginsDir,
         dirs = resolveHostDirs(pluginsDir, cacheDir),
         bundle = null,
         serveMillis = serveMillis,
-        httpPort = httpPort,
+        http = http,
     )
 }
 
@@ -49,7 +52,7 @@ internal actual fun hasEmbeddedPluginBundle(): Boolean =
  * `dataRoot` 默认是可执行文件所在目录（`KEEL_DATA_HOME` / `KEEL_HOME` 可重定向），
  * 不可写时回退到用户目录；外部 `plugins/` 始终参与扫描，可覆盖同 id 的内嵌包。
  */
-internal actual fun runEmbeddedPlugins(serveMillis: Long?, httpPort: Int?) {
+internal actual fun runEmbeddedPlugins(serveMillis: Long?, http: HttpOption) {
     val executable = executablePath()
     val bundle = PluginBundle.openEmbedded(executable)
     if (bundle == null) {
@@ -65,7 +68,7 @@ internal actual fun runEmbeddedPlugins(serveMillis: Long?, httpPort: Int?) {
         dirs = dirs,
         bundle = bundle,
         serveMillis = serveMillis,
-        httpPort = httpPort,
+        http = http,
     )
 }
 
@@ -80,7 +83,7 @@ private fun startHost(
     dirs: HostDirs,
     bundle: PluginBundle?,
     serveMillis: Long?,
-    httpPort: Int?,
+    http: HttpOption,
 ) {
     val dir = pluginsDir.trimEnd('/', '\\')
 
@@ -126,19 +129,94 @@ private fun startHost(
     }
 
     // 运行期交给 HostRuntime：HTTP 入口、控制台、事件循环、停机
-    HostRuntime.run(serveMillis, resolveHttpPort(httpPort, bundle != null))
+    HostRuntime.run(serveMillis, resolveHttp(http, bundle))
 }
 
 /**
- * HTTP 端口优先级：`--http` > `KEEL_HTTP_PORT` > `application.yaml` 的 `server.port` > 默认 7191。
+ * 解析出的 HTTP 监听方案；[HostRuntime] 用它启动 Ktor。
  *
- * `--plugins` 模式不带任何端口来源时不启动 HTTP；内嵌 bundle 模式默认监听 7191。
+ * @property port 首选端口；`0` 表示由系统分配
+ * @property host 监听地址
+ * @property strict 端口显式来自命令行 / 环境变量：被占用时直接报错，不自动换端口
+ * @property persist 把实际端口回写 `application.yaml` 的 `server.port`
  */
-private fun resolveHttpPort(explicit: Int?, bundled: Boolean): Int? {
-    explicit?.let { return it }
-    getenv("KEEL_HTTP_PORT")?.toKString()?.trim()?.toIntOrNull()?.let { return it }
-    HostConfigs.serverPort()?.let { return it }
-    return if (bundled) DEFAULT_HTTP_PORT else null
+internal class HttpListen(
+    val port: Int,
+    val host: String,
+    val strict: Boolean,
+    val persist: Boolean,
+)
+
+/**
+ * 决定是否启动 HTTP 与监听端口，优先级从高到低：
+ *
+ * 1. 命令行 `--http=<端口>` / `--http=off` / `--no-http`（显式，端口被占用时报错）
+ * 2. 环境变量 `KEEL_HTTP_PORT=<端口>|off`（显式）
+ * 3. `application.yaml` 的 `server.port`（`<端口>|off`）
+ * 4. 插件声明需要端口（`plugin.json` 的 `"http": true`）—— 绕过 bundle 的关闭 / AUTO 默认
+ * 5. bundle 的 `http` 配置：`on` 总是启动；`auto` 仅当插件注册了路由 / 站点挂载时启动；`off` 关闭
+ * 6. 其余情况（含 `--plugins` 模式未指定端口）不启动
+ *
+ * 非显式来源（3/4/5）遇到端口被占用时由 [HostRuntime] 自动换端口并回写配置。
+ */
+private fun resolveHttp(explicit: HttpOption, bundle: PluginBundle?): HttpListen? {
+    val defaultHost = bundle?.http?.host?.takeIf { it.isNotBlank() }
+        ?: if (bundle != null) DEFAULT_BUNDLE_HOST else DEFAULT_CLI_HOST
+    val host = HostConfigs.serverHost() ?: defaultHost
+
+    // 1. 命令行
+    when (explicit) {
+        HttpOption.Off -> return disableHttp("--http=off")
+        is HttpOption.Port -> return HttpListen(explicit.port, host, strict = true, persist = false)
+        HttpOption.Unspecified -> Unit
+    }
+
+    // 2. 环境变量
+    getenv("KEEL_HTTP_PORT")?.toKString()?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+        if (raw.equals("off", ignoreCase = true)) return disableHttp("KEEL_HTTP_PORT=off")
+        val port = raw.toIntOrNull()?.takeIf { it in 0..65535 }
+        if (port != null) return HttpListen(port, host, strict = true, persist = false)
+        Log.warn("忽略无效的 KEEL_HTTP_PORT=$raw（需要 0..65535 或 off）", tag = "Loader")
+    }
+
+    // 3. 程序配置文件 application.yaml
+    HostConfigs.serverPortSpec()?.let { raw ->
+        if (raw.equals("off", ignoreCase = true)) return disableHttp("application.yaml server.port=off")
+        val port = raw.toIntOrNull()?.takeIf { it in 0..65535 }
+        if (port != null) return HttpListen(port, host, strict = false, persist = true)
+        Log.warn("忽略无效的 application.yaml server.port=$raw（需要 0..65535 或 off）", tag = "Loader")
+    }
+
+    // 4. 插件声明需要端口：绕过 bundle 的默认关闭 / AUTO
+    if (requiresHttp()) {
+        val port = bundle?.http?.port ?: FALLBACK_HTTP_PORT
+        Log.info("插件声明需要 HTTP（plugin.json: http=true），启用 HTTP 入口（首选端口 $port）", tag = "Loader")
+        return HttpListen(port, host, strict = false, persist = true)
+    }
+
+    // 5. bundle 默认配置
+    val bundleHttp = bundle?.http ?: return null
+    return when (bundleHttp.mode.lowercase()) {
+        BundleHttpConfig.MODE_ON -> HttpListen(bundleHttp.port, host, strict = false, persist = true)
+        BundleHttpConfig.MODE_AUTO ->
+            if (hasHttpSurfaces()) HttpListen(bundleHttp.port, host, strict = false, persist = true) else null
+
+        else -> null
+    }
+}
+
+/** 是否有插件声明需要 HTTP（`plugin.json` 的 `"http": true`）。 */
+private fun requiresHttp(): Boolean = HostPlugins.enabled().any { it.loaded.manifest.http }
+
+/** 插件是否真的注册了 HTTP 能力（路由 / WebSocket 路由 / 站点挂载 / 根跳转）。 */
+private fun hasHttpSurfaces(): Boolean = HostRoutes.hasAny() || HostSites.hasAny()
+
+/** 显式关闭 HTTP；仍有插件声明需要时给出告警（显式配置优先）。 */
+private fun disableHttp(source: String): HttpListen? {
+    if (requiresHttp()) {
+        Log.warn("HTTP 已被显式关闭（$source），但仍有插件声明需要 HTTP（plugin.json: http=true）", tag = "Loader")
+    }
+    return null
 }
 
 /**
@@ -151,5 +229,11 @@ private fun attachDebugAgent() {
     Debug.attach(port, "keel-host", BuildInfo.BUILD_ID)
 }
 
-/** 内嵌 bundle 模式默认端口。 */
-private const val DEFAULT_HTTP_PORT = 7191
+/** 内嵌 bundle 未声明监听地址时的默认值：桌面应用默认只绑本机。 */
+private const val DEFAULT_BUNDLE_HOST = "127.0.0.1"
+
+/** `--plugins` 模式没有 bundle 配置，沿用旧行为绑定全部网卡。 */
+private const val DEFAULT_CLI_HOST = "0.0.0.0"
+
+/** 没有 bundle 端口配置时的回落端口。 */
+private const val FALLBACK_HTTP_PORT = 7191

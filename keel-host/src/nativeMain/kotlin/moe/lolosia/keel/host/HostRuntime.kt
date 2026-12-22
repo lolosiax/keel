@@ -8,6 +8,7 @@ import moe.lolosia.keel.abi.c.keel_shutdown_requested
 import moe.lolosia.keel.api.Log
 import moe.lolosia.keel.api.debug.Debug
 import moe.lolosia.keel.host.capability.HostCapabilities
+import moe.lolosia.keel.host.config.HostConfigs
 import moe.lolosia.keel.host.console.ConsolePrompt
 import moe.lolosia.keel.host.console.HostConsole
 import moe.lolosia.keel.host.outbound.HostOutbound
@@ -24,12 +25,12 @@ import moe.lolosia.keel.host.sse.HostSse
  */
 internal object HostRuntime {
 
-    fun run(serveMillis: Long?, httpPort: Int?) {
+    fun run(serveMillis: Long?, listen: HttpListen?) {
         // 中断标志由 HostBootstrap 在启动时就装好；这里只轮询
         // 有 HTTP 但没有显式 serve 选项时常驻，否则服务一启动就退出
-        val effectiveServe = serveMillis ?: if (httpPort != null) 0L else null
-        httpPort?.let {
-            HostHttp.start(it, HostPlugins.enabled().firstOrNull()?.pluginId)
+        val effectiveServe = serveMillis ?: if (listen != null) 0L else null
+        listen?.let {
+            startHttp(it)
             // Ktor 的 native 网络层启动时会安装自己的 SIGINT / SIGTERM 处理器，
             // 覆盖启动阶段装的那个；这里重装回来，`systemd stop` / Ctrl+C 才能走优雅停机。
             HostBootstrap.installShutdownHook()
@@ -98,5 +99,37 @@ internal object HostRuntime {
         HostPlugins.shutdownAll()
         HostPump.drain()
         HostOutbound.shutdown()
+    }
+
+    /**
+     * 启动 HTTP：首选端口被占用时自动换一个可用端口（显式指定端口除外），
+     * 并把实际端口写回 `application.yaml` / `http-endpoint.json`。
+     *
+     * 绑定失败只记录错误、不拖垮进程：桌面应用的窗口插件在 HTTP 之前就已启用，
+     * 端口冲突不该让整个应用退出。
+     */
+    private fun startHttp(listen: HttpListen) {
+        val pingPluginId = HostPlugins.enabled().firstOrNull()?.pluginId
+        val preferredFree = HostHttp.canBind(listen.host, listen.port)
+        val startPort = when {
+            preferredFree -> listen.port
+            listen.strict -> {
+                Log.error("HTTP 端口 ${listen.host}:${listen.port} 已被占用", tag = "Http")
+                return
+            }
+
+            else -> {
+                Log.warn("HTTP 端口 ${listen.port} 已被占用，自动分配新端口", tag = "Http")
+                0
+            }
+        }
+        val actualPort = try {
+            HostHttp.start(startPort, listen.host, pingPluginId)
+        } catch (e: Throwable) {
+            Log.error("HTTP 启动失败（$listen.host:$startPort）：${e.message}", tag = "Http")
+            return
+        }
+        if (listen.persist) HostConfigs.setServerPort(actualPort)
+        HostConfigs.writeHttpEndpoint(listen.host, actualPort)
     }
 }

@@ -57,9 +57,9 @@ internal actual fun loadPluginsFromCli(
     pluginsDir: String,
     cacheDir: String?,
     serveMillis: Long?,
-    httpPort: Int?,
+    http: HttpOption,
 ) {
-    moe.lolosia.keel.host.jvm.runJvmHost(pluginsDir, cacheDir, serveMillis, httpPort)
+    moe.lolosia.keel.host.jvm.runJvmHost(pluginsDir, cacheDir, serveMillis, http)
 }
 
 internal actual fun embeddedResource(path: String): String? =
@@ -69,7 +69,7 @@ internal actual fun embeddedResource(path: String): String? =
 
 internal actual fun hasEmbeddedPluginBundle(): Boolean = false
 
-internal actual fun runEmbeddedPlugins(serveMillis: Long?, httpPort: Int?) {
+internal actual fun runEmbeddedPlugins(serveMillis: Long?, http: HttpOption) {
     error("JVM 调试运行时没有单文件 bundle 模式")
 }
 

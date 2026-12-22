@@ -1,5 +1,6 @@
 package moe.lolosia.keel.host.jvm
 
+import moe.lolosia.keel.host.HttpOption
 import java.io.File
 import java.net.URL
 import java.net.URLClassLoader
@@ -147,6 +148,7 @@ internal data class JvmManifest(
     val rootRedirect: String? = null,
     val mounts: List<JvmMountSpec> = emptyList(),
     val scripts: JvmScriptManifest? = null,
+    val http: Boolean = false,
 ) {
     val logName: String get() = logTag?.takeIf { it.isNotBlank() } ?: name.ifBlank { id }
 }
@@ -1442,18 +1444,26 @@ internal class JvmPluginClassLoader(
  *
  * @param serveMillis null 表示启动、体检后退出；0 表示一直服务；其它值表示服务时长
  */
-fun runJvmHost(pluginsDir: String, cacheDir: String?, serveMillis: Long?, httpPort: Int?) {
+internal fun runJvmHost(pluginsDir: String, cacheDir: String?, serveMillis: Long?, http: HttpOption) {
     val dirs = moe.lolosia.keel.host.resolveHostDirs(pluginsDir, cacheDir)
     val host = JvmHost(dirs)
     host.loadAll(File(pluginsDir))
 
-    val port = httpPort ?: 7191
-    val server = JvmHttpServer(host, port)
-    server.start()
-    println("[Host] HTTP 监听 http://127.0.0.1:$port （${host.routeCount()} 条路由）")
+    val port: Int? = when (http) {
+        HttpOption.Off -> null
+        HttpOption.Unspecified -> 7191
+        is HttpOption.Port -> http.port
+    }
+    val server = port?.let { chosen ->
+        JvmHttpServer(host, chosen).also { s ->
+            s.start()
+            println("[Host] HTTP 监听 http://127.0.0.1:$chosen （${host.routeCount()} 条路由）")
+        }
+    }
+    if (server == null) println("[Host] HTTP 已关闭")
 
     if (serveMillis == null) {
-        server.stop()
+        server?.stop()
         host.stop()
         return
     }
@@ -1462,7 +1472,7 @@ fun runJvmHost(pluginsDir: String, cacheDir: String?, serveMillis: Long?, httpPo
 
     fun stopAll() {
         if (!stopping.compareAndSet(false, true)) return
-        server.stop()
+        server?.stop()
         host.stop()
         latch.countDown()
     }

@@ -45,6 +45,9 @@ internal object HostRoutes {
         Log.debug("registered ${accepted.size} route(s) for plugin $pluginId", tag = "Router")
     }
 
+    /** 是否注册过任何路由（AUTO 模式判断插件是否用到 HTTP）。 */
+    fun hasAny(): Boolean = entries.isNotEmpty()
+
     /** 插件停用 / 卸载时清掉它的全部路由。 */
     fun remove(pluginId: ULong) {
         val snapshot = entries

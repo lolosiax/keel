@@ -5,6 +5,11 @@ import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
 import moe.lolosia.keel.api.Log
 import moe.lolosia.keel.api.config.*
 import moe.lolosia.keel.api.log.LogLevel
@@ -50,17 +55,60 @@ internal object HostConfigs {
     }
 
     /**
-     * 主线 `application.yaml` 的 `server.port`；没配或不是整数时返回 null。
+     * 主线 `application.yaml` 的 `server.port` 原始文本；没配时返回 null。
      *
-     * 只在启动阶段读一次，用于决定 HTTP 绑定端口。
+     * 可能是端口号（`7191`、`0`）或 `off`（显式关闭 HTTP）。只在启动阶段读一次，
+     * 用于决定 HTTP 绑定端口。
      */
-    fun serverPort(): Int? {
-        val config = mainline ?: return null
-        return try {
-            config.read(Int.serializer(), "server.port")
-        } catch (_: Exception) {
-            null
+    fun serverPortSpec(): String? = mainlineScalar("server.port")
+
+    /** 主线 `application.yaml` 的 `server.host`；没配时返回 null。 */
+    fun serverHost(): String? = mainlineScalar("server.host")
+
+    /**
+     * 把解析后的实际端口写回 `server.port`；值没变时不碰文件。
+     *
+     * Host 在端口冲突自动换端口、或按 `port: 0` 随机绑定后调用，
+     * 插件与外部工具之后都能从主线配置读到真实端口。
+     */
+    fun setServerPort(port: Int) {
+        if (serverPortSpec() == port.toString()) return
+        val config = mainline ?: return
+        config.write(Int.serializer(), port, "server.port")
+        Log.info("HTTP 端口 $port 已写入 application.yaml（server.port）", tag = "Config")
+    }
+
+    /**
+     * 把当前 HTTP 入口写到 `<dataRoot>/http-endpoint.json`，供外部工具读取真实端口。
+     *
+     * 内容是 `{ "host": "...", "port": 7191, "url": "http://127.0.0.1:7191" }`；
+     * 监听 `0.0.0.0` 时 `url` 里的主机名回填为 `127.0.0.1`。
+     */
+    fun writeHttpEndpoint(host: String, port: Int) {
+        val file = "$workDir/http-endpoint.json"
+        val urlHost = when (host) {
+            "0.0.0.0" -> "127.0.0.1"
+            "::" -> "[::1]"
+            else -> host
         }
+        val endpoint = buildJsonObject {
+            put("host", host)
+            put("port", port)
+            put("url", "http://$urlHost:$port")
+        }
+        runCatching {
+            ConfigFs.writeText(file, Json.encodeToString(JsonObject.serializer(), endpoint) + "\n")
+        }.onFailure {
+            Log.warn("写入 $file 失败：${it.message}", tag = "Config")
+        }
+    }
+
+    /** 读主线配置里某个标量节点的文本；对象 / 数组或读取失败返回 null。 */
+    private fun mainlineScalar(path: String): String? {
+        val config = mainline ?: return null
+        return runCatching {
+            (config.read(JsonElement.serializer(), path) as? JsonPrimitive)?.contentOrNull
+        }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
     }
 
     /**

@@ -8,6 +8,7 @@ import moe.lolosia.keel.gradle.common.KeelExtension
 import moe.lolosia.keel.gradle.logger.KeelLoggerExtension
 import moe.lolosia.keel.gradle.logger.KeelLoggerGradlePlugin
 import org.gradle.api.Action
+import org.gradle.api.GradleException
 import org.gradle.api.Plugin
 import org.gradle.api.Project
 import org.gradle.api.file.CopySpec
@@ -363,8 +364,12 @@ class KeelPluginPackagingPlugin : Plugin<Project> {
                 )
             }
 
-            val port = (project.findProperty("keel.run.port") as String?)?.toIntOrNull()
-                ?: extension.runPort
+            val port = (project.findProperty("keel.run.port") as String?)?.trim()?.ifEmpty { null }
+                ?: extension.runPort?.toString()
+                ?: "off"
+            if (port != "off" && port.toIntOrNull()?.let { it in 0..65535 } != true) {
+                throw GradleException("keel.run.port 只支持 0..65535 或 off，当前：$port")
+            }
             val serveMillis = (project.findProperty("keel.run.serveMs") as String?)?.toLongOrNull()
                 ?: extension.runServeMillis
 

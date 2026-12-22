@@ -79,8 +79,12 @@ open class KeelPluginExtension(private val project: Project) {
      */
     var jvmMainClass: String? = null
 
-    /** `keelRun` 的 HTTP 端口；命令行 `-Pkeel.run.port=` 优先。 */
-    var runPort: Int = 7191
+    /**
+     * `keelRun` 的 HTTP 端口；`null` 表示关闭 HTTP（传 `--http=off`）。
+     *
+     * 命令行 `-Pkeel.run.port=` 优先，取值 `0..65535` 或 `off`。
+     */
+    var runPort: Int? = 7191
 
     /** `keelRun` 的 `--serve-ms`；为空表示常驻，命令行 `-Pkeel.run.serveMs=` 优先。 */
     var runServeMillis: Long? = null

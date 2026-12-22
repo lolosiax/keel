@@ -147,3 +147,71 @@ keel {
 - `lolosia-live` 覆盖层地址是否需要稳定固定端口（供 LiveHime 场景长期引用），还是接受随机端口 +
   每次写场景时自动更新地址？
 - 桌面应用绑定失败时默认「降级继续」还是「提示后退出」？是否需要按应用配置严格模式？
+
+## 7. 已落地（HTTP 端口部分）
+
+### 7.1 Gradle 配置
+
+不需要端口的桌面应用（如 `kigers-live-helper`）：
+
+```kotlin
+keel {
+    plugin {
+        executable {
+            http { enabled = false }
+        }
+    }
+}
+```
+
+需要固定端口的应用（如 `lolosia-live`）：
+
+```kotlin
+keel {
+    plugin {
+        executable {
+            http {
+                enabled = true
+                port = 7192
+                host = "127.0.0.1"
+            }
+        }
+    }
+}
+```
+
+不写 `http {}` 时默认 `enabled = null`（AUTO：只有加载的插件真的注册了路由 / 站点挂载，
+或插件在 `plugin.json` 声明 `"http": true` 时才启动 HTTP；默认只绑 `127.0.0.1`）。
+配置会写进 `bundle.json.http`（`mode` = `auto`/`on`/`off`，`port`，`host`）。
+
+`keelRun` 的 `runPort` 支持 `null`（或 `-Pkeel.run.port=off`）关闭 HTTP（传 `--http=off`）；
+`keelRunJvm` 同样支持 `--http=off`。
+
+### 7.2 运行期端口决策
+
+优先级从高到低：
+
+1. 命令行 `--http=<端口>` / `--http=off` / `--no-http`
+2. 环境变量 `KEEL_HTTP_PORT=<端口>|off`
+3. `application.yaml` 的 `server.port`（`<端口>|off`）与 `server.host`
+4. 插件声明需要端口：`plugin.json` 的 `"http": true` —— 会**绕过 bundle 的关闭 / AUTO 默认**
+5. bundle 的 `http` 配置：`on` 总是启动；`auto` 仅当存在路由 / WebSocket 路由 / 站点挂载 /
+   根跳转时启动；`off` 关闭（来自 gradle `enabled = false`）
+6. 其余（含 `--plugins` 模式未指定端口）不启动
+
+显式来源（1/2）端口被占用时报错、不换端口；其余来源（3/4/5）遇到占用会自动分配一个可用端口。
+
+### 7.3 端口分配与写回配置
+
+- 启动时若首选端口被占用，自动改用随机可用端口（`port = 0` 同理），并把**实际端口**写回
+  `<dataRoot>/application.yaml` 的 `server.port`（值未变时不写文件）；
+- 同时写 `<dataRoot>/http-endpoint.json`：`{ "host": "...", "port": 7191, "url": "http://127.0.0.1:7191" }`，
+  供外部工具读取真实端口；监听 `0.0.0.0` 时 `url` 的主机名回填为 `127.0.0.1`；
+- 插件读取实际端口：`ctx.server.config.read(Int.serializer(), "server.port")`（主线配置）；
+- HTTP 绑定失败只记录错误、不再拖垮整个进程（避免窗口已弹出后崩溃）。
+
+### 7.4 尚未落地
+
+- 单实例互斥（Windows 命名互斥量 / Linux 锁文件）与打包期「一个 exe 只承载一个前台应用插件」校验；
+- Host 统一窗口管理；
+- `lolosia-live` 自身的 7191 硬编码改造与 `kigers-live-helper` 构建脚本调整（对应仓库不在本机）。

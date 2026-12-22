@@ -4,6 +4,8 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
+import io.ktor.network.selector.SelectorManager
+import io.ktor.network.sockets.aSocket
 import io.ktor.server.application.*
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.*
@@ -13,7 +15,9 @@ import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import io.ktor.server.websocket.WebSockets
 import io.ktor.utils.io.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
@@ -97,9 +101,36 @@ internal object HostHttp {
 
     private var engine: EmbeddedServer<*, *>? = null
 
-    /** 启动并立即返回；重复调用无副作用。 */
-    fun start(port: Int, pingPluginId: ULong?) {
-        if (engine != null) return
+    /** 实际绑定的端口；`port=0` 时由 Ktor 分配。 */
+    private var boundPort: Int = 0
+
+    /**
+     * 试探 `host:port` 是否可绑定；占用时返回 false。
+     *
+     * Ktor CIO 绑定失败是在引擎内部协程里抛的未捕获异常，K/N 上会直接终止进程，
+     * 所以换端口之前先用一次短连接试探，避免触发那条路径。
+     */
+    fun canBind(host: String, port: Int): Boolean {
+        if (port == 0) return true
+        val selector = SelectorManager(Dispatchers.IO)
+        return try {
+            val socket = runBlocking { aSocket(selector).tcp().bind(hostname = host, port = port) }
+            socket.close()
+            true
+        } catch (_: Throwable) {
+            false
+        } finally {
+            selector.close()
+        }
+    }
+
+    /**
+     * 启动并立即返回实际监听端口；重复调用无副作用（返回已绑定的端口）。
+     *
+     * 绑定失败会抛异常之前先停掉半启动的引擎，调用方可以换端口重试。
+     */
+    fun start(port: Int, host: String, pingPluginId: ULong?): Int {
+        if (engine != null) return boundPort
 
         // 日志镜像到 SSE：只在 HTTP 启用时安装，避免无 SSE 的进程多做一次回调判断
         HostSseLogBridge.install()
@@ -118,7 +149,7 @@ internal object HostHttp {
             configure = {
                 connectors.add(
                     EngineConnectorBuilder().apply {
-                        host = "0.0.0.0"
+                        this.host = host
                         this.port = listenPort
                     },
                 )
@@ -314,10 +345,19 @@ internal object HostHttp {
             }
         }
         server.start(wait = false)
-        // 等连接器真正绑定：Ktor 的「Responding at」在绑定后输出，启动完成日志要排在它之后
-        runBlocking { server.engine.resolvedConnectors() }
+        // 等连接器真正绑定：Ktor 的「Responding at」在绑定后输出，启动完成日志要排在它之后；
+        // port=0 时真实端口要等这里才能拿到
+        val actualPort = try {
+            val connectors = runBlocking { server.engine.resolvedConnectors() }
+            connectors.firstOrNull()?.port ?: listenPort
+        } catch (e: Throwable) {
+            runCatching { server.stop(0, 0) }
+            throw e
+        }
         engine = server
-        Log.info("http listening on 0.0.0.0:$port", tag = "Http")
+        boundPort = actualPort
+        Log.info("http listening on $host:$actualPort", tag = "Http")
+        return actualPort
     }
 
     /** 先停止接收新请求，再交给插件 shutdown。 */
@@ -325,6 +365,7 @@ internal object HostHttp {
         runBlocking { HostSse.closeAll() }
         engine?.stop(500, 2000)
         engine = null
+        boundPort = 0
     }
 
     /** 从 `/api/sse/registry` 的请求体里取 `sseId`；解析失败按未登记处理。 */

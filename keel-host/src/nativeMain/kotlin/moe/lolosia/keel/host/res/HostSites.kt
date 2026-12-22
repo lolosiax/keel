@@ -64,6 +64,9 @@ internal object HostSites {
         this.dataRoot = dataRoot.trimEnd('/', '\\').ifEmpty { "." }
     }
 
+    /** 是否有任何站点挂载或根跳转（AUTO 模式判断插件是否用到 HTTP）。 */
+    fun hasAny(): Boolean = mounts.isNotEmpty() || redirects.isNotEmpty()
+
     /**
      * 注册 `plugin.json` 的声明式挂载。
      *
