@@ -115,6 +115,8 @@ kotlin {
             api(libs.kotlinx.serialization.json)
             // ctx.classpath / server.classpath 的类型来自独立 classpath 库
             api("moe.lolosia.keel:keel-classpath:${libs.versions.keel.get()}")
+            // UI 页面描述 / RPC 协议与 handler 类型（wasmJs 与 Native 共用）
+            api("moe.lolosia.keel:keel-ui:${libs.versions.keel.get()}")
         }
     }
 }

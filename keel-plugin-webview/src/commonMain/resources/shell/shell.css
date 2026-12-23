@@ -1,0 +1,93 @@
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #101418;
+  color: #e6edf3;
+  font-family: "Segoe UI", system-ui, sans-serif;
+}
+
+#app {
+  display: flex;
+  width: 100%;
+  height: 100%;
+}
+
+#sidebar {
+  width: 210px;
+  flex: 0 0 210px;
+  background: #141b22;
+  border-right: 1px solid #24303b;
+  display: flex;
+  flex-direction: column;
+  padding: 14px 10px;
+  box-sizing: border-box;
+}
+
+#brand {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: #7cc4fa;
+  padding: 4px 10px 16px;
+}
+
+#nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.nav-item {
+  appearance: none;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #c9d1d9;
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  padding: 9px 12px;
+  cursor: pointer;
+}
+
+.nav-item:hover {
+  background: #1c2732;
+}
+
+.nav-item.active {
+  background: #21384d;
+  color: #ffffff;
+}
+
+#content {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+}
+
+#empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #7d8b99;
+  font-size: 14px;
+}
+
+#page-frame {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #101418;
+}
+
+.hidden {
+  display: none;
+}

@@ -204,4 +204,20 @@ object HostSubjects {
      * `moe.lolosia.keel.api.PluginListReply`（JVM 调试回路先落地）。
      */
     const val PLUGIN_LIST: Long = 0x1037L
+
+    /** 通知：登记本插件的一个 UI 页面；载荷是 CBOR 的 `UiPage`。 */
+    const val UI_PAGE_REGISTER: Long = 0x1038L
+
+    /** 通知：注销页面（为空表示清空本插件全部页面）；载荷是 CBOR 的 `UiPageUnregisterRequest`。 */
+    const val UI_PAGE_UNREGISTER: Long = 0x1039L
+
+    /** 请求：Host 聚合后的全部 UI 页面；应答是 CBOR 的 `UiPagesReply`。 */
+    const val UI_PAGES_LIST: Long = 0x103AL
+
+    /**
+     * 请求：UI RPC 调用（WebView 壳插件 → Host → 目标插件）。
+     *
+     * 载荷是 CBOR 的 `UiCallRequest`，应答是 CBOR 的 `UiCallReply`。
+     */
+    const val UI_CALL: Long = 0x103BL
 }

@@ -9,14 +9,19 @@ package moe.lolosia.keel.host.plugin
 internal object HostPluginIds {
 
     private val names = mutableMapOf<ULong, String>()
+    private val ids = mutableMapOf<String, ULong>()
 
     fun register(pluginId: ULong, name: String) {
         names[pluginId] = name
+        ids[name] = pluginId
     }
 
     fun nameOf(pluginId: ULong): String? = names[pluginId]
 
+    fun idOf(name: String): ULong? = ids[name]
+
     fun release(pluginId: ULong) {
-        names.remove(pluginId)
+        val name = names.remove(pluginId)
+        if (name != null && ids[name] == pluginId) ids.remove(name)
     }
 }

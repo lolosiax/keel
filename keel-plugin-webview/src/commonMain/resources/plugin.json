@@ -1,0 +1,17 @@
+{
+  "id": "webview",
+  "name": "Keel WebView",
+  "logTag": "WebView",
+  "color": "#4FC3F7",
+  "version": "0.1.0-SNAPSHOT",
+  "abiVersion": 1,
+  "entry": "keel_plugin_worker_main",
+  "provides": [],
+  "lib": {
+    "mingwX64": "lib/mingwX64/keel-plugin-webview.dll"
+  },
+  "resources": "resources/",
+  "requires": [],
+  "authors": ["lolosia"],
+  "description": "通用 WebView2 壳：侧边栏路由 + 插件页面 + UI RPC 转发"
+}

@@ -61,6 +61,11 @@ internal class JvmPluginContext(
 
     override val routes: Routes get() = JvmRoutes
 
+    override val ui: moe.lolosia.keel.api.ui.UiRegistry =
+        moe.lolosia.keel.api.ui.PluginUiRegistry(metadata.id, host).also {
+            moe.lolosia.keel.api.ui.PluginUiRuntime.router = it.router
+        }
+
     override val resources: ResourceMounts get() = JvmResources
 
     override val scheduler: Scheduler get() = JvmScheduler

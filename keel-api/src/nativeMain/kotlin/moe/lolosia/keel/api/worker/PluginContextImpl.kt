@@ -40,6 +40,10 @@ internal class PluginContextImpl(
     }
     override val classpath: Classpath by lazy { PluginClasspath() }
     override val routes: Routes get() = PluginRoutes
+    override val ui: moe.lolosia.keel.api.ui.UiRegistry =
+        moe.lolosia.keel.api.ui.PluginUiRegistry(metadata.id, host).also {
+            moe.lolosia.keel.api.ui.PluginUiRuntime.router = it.router
+        }
     override val scripts: Scripts get() = PluginScripts
     override val resources: ResourceMounts get() = PluginResources
     override val scheduler: Scheduler get() = WorkerScheduler

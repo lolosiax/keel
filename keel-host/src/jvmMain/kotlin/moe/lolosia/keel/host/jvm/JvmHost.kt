@@ -50,6 +50,8 @@ import moe.lolosia.keel.api.host.PluginListEntry
 import moe.lolosia.keel.api.host.PluginListReply
 import moe.lolosia.keel.api.host.SseBroadcastRequest
 import moe.lolosia.keel.api.host.WsSendWire
+import moe.lolosia.keel.api.ui.UiPageUnregisterRequest
+import moe.lolosia.keel.api.ui.UiPagesReply
 import moe.lolosia.keel.api.http.HttpFetchCloseRequest
 import moe.lolosia.keel.api.http.HttpFetchOpenReply
 import moe.lolosia.keel.api.http.HttpFetchPullRequest
@@ -119,6 +121,8 @@ import moe.lolosia.keel.host.outbound.JvmHostOutbound
 import moe.lolosia.keel.host.script.JvmScriptEngine
 import moe.lolosia.keel.host.script.JvmScriptHost
 import moe.lolosia.keel.host.sse.HostSse
+import moe.lolosia.keel.host.ui.HostUiRegistry
+import moe.lolosia.keel.ui.UiPage
 
 private val json = Json {
     ignoreUnknownKeys = true
@@ -603,6 +607,7 @@ internal class JvmHost(private val dirs: HostDirs) {
 
         plugins.remove(moduleId)
         byManifestId.remove(plugin.manifest.id, plugin)
+        HostUiRegistry.clearPlugin(plugin.manifest.id)
         val handles = shared.filterValues { it.owner == moduleId }.keys.toSet()
         handles.forEach { shared.remove(it) }
         singletons.entries.removeIf { it.value in handles }
@@ -735,6 +740,16 @@ internal class JvmHost(private val dirs: HostDirs) {
                     .onSuccess { JvmLogHub.unsubscribe(it.subscriptionId) }
             }
 
+            HostSubjects.UI_PAGE_REGISTER -> {
+                runCatching { ServiceWire.decode(UiPage.serializer(), payload) }
+                    .onSuccess { HostUiRegistry.register(plugin.manifest.id, it) }
+            }
+
+            HostSubjects.UI_PAGE_UNREGISTER -> {
+                runCatching { ServiceWire.decode(UiPageUnregisterRequest.serializer(), payload) }
+                    .onSuccess { HostUiRegistry.unregister(plugin.manifest.id, it.pageId) }
+            }
+
             else -> Unit
         }
     }
@@ -825,6 +840,11 @@ internal class JvmHost(private val dirs: HostDirs) {
                 val chunk = JvmRequestBodies.read(pluginId, request.streamId)
                 HttpBodyWire.encode(chunk.bytes, chunk.eof, chunk.pending)
             }
+            HostSubjects.UI_PAGES_LIST -> ServiceWire.encode(
+                UiPagesReply.serializer(),
+                UiPagesReply(HostUiRegistry.snapshot()),
+            )
+
             HostSubjects.PERMISSION_CATALOG -> ServiceWire.encode(
                 PermissionCatalogReply.serializer(),
                 PermissionCatalogReply(plugins.values.flatMap { it.permissions }),

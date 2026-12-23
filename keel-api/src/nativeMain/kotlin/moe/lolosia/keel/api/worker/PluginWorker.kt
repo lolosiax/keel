@@ -312,6 +312,7 @@ private fun dispatchEventBody(e: KeelEvent) {
             KEEL_SUBJECT_AUTHZ.toULong() -> handleAuthz(e)
             KEEL_SUBJECT_LOG_WAKE.toULong() -> LogSubscriptions.signal(e.correlation.toLong())
             KEEL_SUBJECT_MESSAGE.toULong() -> handleMessage(e)
+            HostSubjects.UI_CALL.toULong() -> handleUiCall(e)
             HostSubjects.INJECT_REFRESH.toULong() -> {
                 PluginWorker.refreshInjections()
                 if (e.correlation != 0uL) replyComplete(e, KEEL_OK.toInt())
@@ -645,6 +646,42 @@ private fun handleSharedStreamClose(event: KeelEvent) {
     val ref = ServiceWire.decode(SharedStreamRef.serializer(), payloadOf(event))
     SharedStreams.close(ref)
     replyComplete(event, KEEL_OK.toInt())
+}
+
+/**
+ * 处理来自 WebView 壳插件的 UI RPC 调用。
+ *
+ * 解码 `UiCallRequest` 后在插件协程里执行已注册的 `UiApiHandler`，
+ * 再把 `UiCallReply` 作为同 correlation 的 COMPLETE 回给 Host，由 Host 转回调用方。
+ */
+private fun handleUiCall(event: KeelEvent) {
+    val subject = event.subject
+    val correlation = event.correlation
+    val request = try {
+        moe.lolosia.keel.ui.UiWire.decodeRequest(payloadOf(event))
+    } catch (t: Throwable) {
+        val reply = moe.lolosia.keel.ui.UiCallReply(
+            callId = "",
+            ok = false,
+            error = moe.lolosia.keel.ui.UiError(400, "UI RPC 请求解码失败：${t.message}"),
+        )
+        replyCompleteWithPayload(subject, correlation, moe.lolosia.keel.ui.UiWire.encodeReply(reply))
+        return
+    }
+    WorkerScope.launch {
+        val reply = try {
+            val router = moe.lolosia.keel.api.ui.PluginUiRuntime.router
+                ?: throw IllegalStateException("插件尚未创建 UI 路由器")
+            router.handle(request)
+        } catch (t: Throwable) {
+            moe.lolosia.keel.ui.UiCallReply(
+                callId = request.callId,
+                ok = false,
+                error = moe.lolosia.keel.ui.UiError(500, t.message ?: "UI 调用失败"),
+            )
+        }
+        replyCompleteWithPayload(subject, correlation, moe.lolosia.keel.ui.UiWire.encodeReply(reply))
+    }
 }
 
 /** 处理 Host 的认证请求：交给插件提供的 [Authenticator]，回 `AuthnReply`。 */

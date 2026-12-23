@@ -38,6 +38,8 @@
 | `keel-router-ksp/` | `keel-router-ksp` | Web 路由 KSP 处理器（构建期，不是 Gradle 插件） | 是 |
 | `keel-plugin-ksp/` | `keel-plugin-ksp` | Worker 入口 KSP 处理器：`@KeelPluginMain` → 生成 `keel_plugin_worker_main` | 是 |
 | `keel-ai-ksp/` | `keel-ai-ksp` | AI 工具 KSP 处理器：`@Tool` → 各目标 `generatedTools()` | 是 |
+| `keel-ui-ksp/` | `keel-ui-ksp` | UI 接口 KSP 处理器：`@UiApi` → `<Base>UiProxy` / `<Base>UiDispatcher`（页面 wasmJs ↔ 插件 Native 的 suspend 风格 RPC） | 是 |
+| `keel-ui/` | `keel-ui` | 公共 UI 运行时：`@UiApi` / `UiPage`、CBOR 协议、`KeelUiClient`、`UiRpcRouter`、`LocalUiTransport`、`WasmUiTransport`；不依赖 keel-api / Compose | 是 |
 | `keel-abi-gradle-plugin/` | `keel-abi-gradle-plugin` | ABI 注入插件 `moe.lolosia.keel.abi`（解出静态库并挂 linkerOpts） | 是 |
 | `keel-logger-gradle-plugin/` | `keel-logger-gradle-plugin` | 日志改写插件 `moe.lolosia.keel.logger`（把编译器插件挂到 KMP native） | 是 |
 | `keel-logger-compiler-plugin/` | `keel-logger-compiler-plugin` | 日志调用 IR 改写：`Log.x(...)` → `Log.of(来源...).x(...)` | 是 |
@@ -54,10 +56,12 @@
 | `keel-database-mariadb/` | `keel-database-mariadb` | `kind: capability` 的 MariaDB 驱动包（纯 C，打成 `.keel`） | 是（`.keel`） |
 | `keel-database-sqlite/` | `keel-database-sqlite` | `kind: capability` 的 SQLite 驱动包（纯 C + 静态 amalgamation，打成 `.keel`） | 是（`.keel`） |
 | `keel-plugin-basic-rbac/` | `keel-plugin-basic-rbac` + `api/`（坐标 `keel-plugin-rbac-api`） | rbac 默认实现（`provides: ["authz"]`）与契约；坐标是中性的，第三方实现可原位替代 | 是 |
+| `keel-plugin-webview/` | `keel-plugin-webview` | 通用 WebView2 壳插件（Windows）：唯一窗口 + 侧边栏 / iframe 页面区，物化各插件 `ui/` 资源，把页面 RPC 经 Host `UI_CALL` 转发到目标插件 | 是（`.keel`） |
 | `keel-plugin-basic-biz/` | `keel-plugin-basic-biz` + `api/`（坐标 `keel-plugin-basic-biz-api`） | 用户 / 账户 / 设置插件；契约与 DTO 在 impl，api 由 KSP 生成 | 是 |
 | `keel-host/` | `keel-host` | 主进程：插件加载、生命周期、Ktor 引擎、上下文注入 | 是（作为库） |
 | `keel-launcher/` | `keel-launcher` | 单文件发行版入口，静态链接 Host 并内嵌插件 | 是（可执行文件） |
 | `keel-example-hello/` | `keel-example-hello` | 最小示例插件（不发布）：新插件模板，兼作 `keel-api` 编译校验 | 是 |
+| `keel-template-ui/` | `keel-template-ui` | UI 公共功能配置测试模板（不发布）：`core`（共享 `@UiApi` + KSP）/ `ui`（Compose wasm 页面）/ `plugin`（Dispatcher + 本地 RPC 自检 + `ui/` 资源打包） | 否 |
 | `keel-example-animal/` | `keel-example-animal` + `api/`（坐标 `keel-example-animal-api`） | `@PublicApi` 声明方示例（不发布） | 是 |
 | `keel-example-dog/` | `keel-example-dog` | `@PublicApi` 消费方示例（不发布）：继承 animal 并实现 `Callable` | 是 |
 | `keel-idea-plugin/` | `keel-idea-plugin` | IntelliJ IDEA 插件：识别插件工程、构建 / 运行分离 | 否（不参与 `buildAll`） |
@@ -532,7 +536,7 @@ keel.password=<password>
 - 自建 Maven 通常是内网 HTTP 或自签 HTTPS，仓库配置需 `isAllowInsecureProtocol = true`（各 `keel-*-gradle-plugin` / `keel-router-ksp` / `keel-plugin-ksp` / `keel-ai-ksp` 的 `build.gradle.kts` 与各构建的 `settings.gradle.kts` 已处理）。
 - **凭据、内网地址、口令一律不入库**，包括本文档与 `doc/`；用占位符。
 - 构建期工具各自在自己的 `build.gradle.kts` 里配置发布仓库，没有统一入口；功能插件用 `moe.lolosia.keel.publish` 插件，不要在业务构建里手写 `publishing {}`。
-- 发布顺序：`keel-gradle-common` → `keel-*-gradle-plugin` / `keel-router-ksp` / `keel-plugin-ksp` / `keel-ai-ksp` / `keel-orm-ksp` → `keel-abi` → `keel-classpath` / `keel-image` → `keel-api` → `keel-database-api` → `keel-orm` → `keel-classpath-full` → `keel-host` → `keel-plugin-*` → `keel-launcher`；`keel-thirdparty`（sqlite 等原生库）必须先于 `keel-database-*` 驱动发布。改了 `keel-api` 必须确认消费方重新编译。
+- 发布顺序：`keel-gradle-common` → `keel-*-gradle-plugin` / `keel-router-ksp` / `keel-plugin-ksp` / `keel-ai-ksp` / `keel-ui-ksp` / `keel-orm-ksp` → `keel-abi` → `keel-classpath` / `keel-image` / `keel-ui` → `keel-api` → `keel-database-api` → `keel-orm` → `keel-classpath-full` → `keel-host` → `keel-plugin-*` → `keel-launcher`；`keel-thirdparty`（sqlite 等原生库）必须先于 `keel-database-*` 驱动发布。改了 `keel-api` 必须确认消费方重新编译。
 - **干净检出或删过 `keel-api/build/` 后不要直接跑 `publishAllToMavenLocal`**：`keel-api` 的 provider 源码（`RequestContextImplProvider` / `WebRequestComponentImplProvider`）由 KSP 在**目标编译**时生成到 `keel-api/build/generated/keel/provider`，而 `compileNativeMainKotlinMetadata` 没有依赖该 KSP 任务，会先执行并报 `Unresolved reference` 导致整条发布失败。先跑一次 `gradlew -p keel-api compileKotlinMingwX64`（任一 native 目标，或先跑 `buildAll`）生成后再发布。
 
 ## 8. Monorepo 与 Sparse Checkout
