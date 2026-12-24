@@ -136,6 +136,6 @@ val consoleHelper by tasks.registering(Exec::class) {
     )
 }
 
-tasks.named("keelPackage") {
+tasks.matching { it.name == "keelPackage" || it.name == "keelPackageRelease" }.configureEach {
     dependsOn(consoleHelper)
 }
