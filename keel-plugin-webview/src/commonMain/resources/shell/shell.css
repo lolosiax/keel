@@ -79,7 +79,12 @@ html, body {
   font-size: 14px;
 }
 
-#page-frame {
+#pages {
+  position: absolute;
+  inset: 0;
+}
+
+.page-frame {
   position: absolute;
   inset: 0;
   width: 100%;

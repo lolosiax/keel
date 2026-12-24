@@ -2,10 +2,15 @@
   'use strict';
 
   var nav = document.getElementById('nav');
-  var frame = document.getElementById('page-frame');
+  var pagesContainer = document.getElementById('pages');
   var empty = document.getElementById('empty');
   var pages = [];
-  var activeEntry = null;
+  // 每个插件页面只创建一次 iframe，切页只切换显隐，保留 Compose / 字体加载后的状态。
+  var frames = new Map();
+  var activeKey = null;
+  // 不同 iframe 的 RPC id 各自从 1 开始，壳统一换成全局唯一的 id 并记住来源窗口。
+  var pending = new Map();
+  var nextOuterId = 1;
 
   function postToHost(envelope) {
     if (window.chrome && window.chrome.webview) {
@@ -22,6 +27,11 @@
     return bytes;
   }
 
+  function pageKey(entry) {
+    var page = (entry && entry.page) || {};
+    return (entry.pluginId || '') + '/' + (page.id || '');
+  }
+
   // iframe 内的 wasm 页面经 parent.postMessage 发来外层信封，壳只做转发。
   window.addEventListener('message', function (event) {
     var data = event.data;
@@ -36,14 +46,40 @@
       return;
     }
     if (data.type === 'rpc') {
-      postToHost(data);
+      var outerId = nextOuterId++;
+      pending.set(outerId, { source: event.source, id: data.id });
+      postToHost({
+        keelUi: 1,
+        type: 'rpc',
+        id: outerId,
+        payload: data.payload || ''
+      });
     } else if (data.type === 'shell.ready') {
       postToHost(data);
     }
   });
 
+  function ensureFrame(entry) {
+    var key = pageKey(entry);
+    var record = frames.get(key);
+    if (record) return record;
+
+    var page = entry.page || {};
+    var entryPath = (page.entry || 'index.html').replace(/^\/+/, '');
+    var frame = document.createElement('iframe');
+    frame.className = 'page-frame hidden';
+    frame.title = page.title || page.id || key;
+    frame.src = 'https://keel.local/ui/' + encodeURIComponent(entry.pluginId) + '/' + entryPath;
+    pagesContainer.appendChild(frame);
+
+    record = { frame: frame, entry: entry };
+    frames.set(key, record);
+    return record;
+  }
+
   function openPage(entry, button) {
-    activeEntry = entry;
+    var key = pageKey(entry);
+    activeKey = key;
     var items = document.querySelectorAll('.nav-item');
     for (var i = 0; i < items.length; i++) {
       items[i].classList.remove('active');
@@ -52,10 +88,12 @@
       button.classList.add('active');
     }
     empty.classList.add('hidden');
-    var page = entry.page || {};
-    var entryPath = (page.entry || 'index.html').replace(/^\/+/, '');
-    frame.src = 'https://keel.local/ui/' + encodeURIComponent(entry.pluginId) + '/' + entryPath;
-    frame.classList.remove('hidden');
+
+    frames.forEach(function (record) {
+      record.frame.classList.add('hidden');
+    });
+    var record = ensureFrame(entry);
+    record.frame.classList.remove('hidden');
   }
 
   function render() {
@@ -63,19 +101,31 @@
     if (!pages.length) {
       empty.textContent = 'No UI pages registered';
       empty.classList.remove('hidden');
-      frame.classList.add('hidden');
+      pagesContainer.classList.add('hidden');
       return;
     }
+    pagesContainer.classList.remove('hidden');
+    var activeButton = null;
+    var activeEntry = null;
     pages.forEach(function (entry) {
       var button = document.createElement('button');
       button.className = 'nav-item';
-      button.textContent = (entry.page && entry.page.title) || entry.page.id;
+      var page = entry.page || {};
+      button.textContent = page.title || page.id;
       button.addEventListener('click', function () {
         openPage(entry, button);
       });
       nav.appendChild(button);
+      if (pageKey(entry) === activeKey) {
+        activeButton = button;
+        activeEntry = entry;
+      }
     });
-    openPage(pages[0], nav.firstChild);
+    if (!activeEntry) {
+      activeEntry = pages[0];
+      activeButton = nav.firstChild;
+    }
+    openPage(activeEntry, activeButton);
   }
 
   if (window.chrome && window.chrome.webview) {
@@ -102,8 +152,18 @@
           empty.classList.remove('hidden');
         }
       } else if (data.type === 'reply') {
-        if (frame.contentWindow) {
-          frame.contentWindow.postMessage(data, '*');
+        var route = pending.get(data.id);
+        if (!route) return;
+        pending.delete(data.id);
+        var replyEnvelope = {};
+        for (var key in data) {
+          if (Object.prototype.hasOwnProperty.call(data, key)) {
+            replyEnvelope[key] = data[key];
+          }
+        }
+        replyEnvelope.id = route.id;
+        if (route.source && route.source.postMessage) {
+          route.source.postMessage(replyEnvelope, '*');
         }
       }
     });

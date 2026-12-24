@@ -36,6 +36,9 @@ kotlin {
             api(libs.kotlinx.serialization.cbor)
             api(libs.kotlinx.serialization.json)
         }
+        wasmJsMain.dependencies {
+            implementation(libs.kotlinx.browser)
+        }
         commonTest.dependencies {
             implementation(kotlin("test"))
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:${libs.versions.kotlinx.coroutines.get()}")

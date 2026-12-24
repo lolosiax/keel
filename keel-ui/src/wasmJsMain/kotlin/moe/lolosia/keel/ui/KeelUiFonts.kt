@@ -2,24 +2,10 @@
 
 package moe.lolosia.keel.ui
 
-import kotlin.coroutines.resume
-import kotlinx.coroutines.suspendCancellableCoroutine
-
-@JsFun(
-    """(url, callback) => {
-      fetch(url).then(async (response) => {
-        if (!response.ok) { callback(''); return; }
-        const bytes = new Uint8Array(await response.arrayBuffer());
-        let binary = '';
-        const chunk = 0x8000;
-        for (let i = 0; i < bytes.length; i += chunk) {
-          binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
-        }
-        callback(btoa(binary));
-      }).catch(() => callback(''));
-    }"""
-)
-private external fun fetchFontBase64(url: String, callback: (String) -> Unit)
+import kotlinx.browser.window
+import kotlinx.coroutines.await
+import org.khronos.webgl.Int8Array
+import org.khronos.webgl.toByteArray
 
 /**
  * Compose wasm 公共字体加载。
@@ -35,17 +21,16 @@ object KeelUiFonts {
     /**
      * 载入壳提供的系统字体字节。
      *
+     * 直接走 fetch → ArrayBuffer → Int8Array，不经过 base64 字符串往返：
+     * 系统字体约十几 MB，base64 编解码与跨 wasm 边界复制会带来明显启动延迟。
+     *
      * @param query 页面的查询串（如 `?font=simsun`），原样透传给壳，便于切换点阵宋体对比
      */
-    suspend fun fetchSystemFont(query: String = ""): ByteArray? {
+    suspend fun fetchSystemFont(query: String = ""): ByteArray? = runCatching {
         val url = if (query.startsWith("?")) "$SYSTEM_FONT_URL$query" else SYSTEM_FONT_URL
-        return suspendCancellableCoroutine { continuation ->
-            fetchFontBase64(url) { base64 ->
-                if (continuation.isActive) {
-                    val bytes = if (base64.isEmpty()) null else runCatching { UiBase64.decode(base64) }.getOrNull()
-                    continuation.resume(bytes?.takeIf { it.isNotEmpty() })
-                }
-            }
-        }
-    }
+        val response = window.fetch(url).await()
+        if (!response.ok) return@runCatching null
+        val bytes = Int8Array(response.arrayBuffer().await()).toByteArray()
+        bytes.takeIf { it.isNotEmpty() }
+    }.getOrNull()
 }
