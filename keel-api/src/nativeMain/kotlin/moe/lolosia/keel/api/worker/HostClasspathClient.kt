@@ -10,7 +10,7 @@ import moe.lolosia.keel.classpath.*
  * 只读 Host 已注册的命名空间：自己的 `.keel`、`of(id)` 指定的插件，或 Host 自身；
  * Host 校验 generation，卸载后读取会以远程异常失败，不会返回旧数据。
  *
- * 所有读取都走事件泵，**只能在 Worker 线程调用**。
+ * 所有读取都走事件泵；非 Worker 线程调用时会切回 Worker 后同步等待。
  *
  * @param namespace 目标插件 id；为空表示调用插件自己的 `.keel`
  */
@@ -33,14 +33,12 @@ internal class HostClasspathClient(
 
     override fun of(pluginId: String): Classpath = HostClasspathClient(pluginId)
 
-    private fun request(op: ClasspathOp, path: String): ClasspathReply =
-        ClasspathWire.decode(
-            callHost(
-                HostSubjects.CLASSPATH.toULong(),
-                ServiceWire.encode(
-                    ClasspathRequest.serializer(),
-                    ClasspathRequest(op = op, path = path, pluginId = namespace),
-                ),
-            ),
+    private fun request(op: ClasspathOp, path: String): ClasspathReply {
+        val payload = ServiceWire.encode(
+            ClasspathRequest.serializer(),
+            ClasspathRequest(op = op, path = path, pluginId = namespace),
         )
+        val reply = onWorkerBlocking { callHost(HostSubjects.CLASSPATH.toULong(), payload) }
+        return ClasspathWire.decode(reply)
+    }
 }

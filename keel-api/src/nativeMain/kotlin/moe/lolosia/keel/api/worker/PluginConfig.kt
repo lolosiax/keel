@@ -56,7 +56,7 @@ internal class PluginConfig(
                 value = json.encodeToString(JsonElement.serializer(), element),
             ),
         )
-        val reply = link.request(HostSubjects.CONFIG_WRITE, payload)
+        val reply = onWorkerBlocking { link.request(HostSubjects.CONFIG_WRITE, payload) }
         document = json.parseToJsonElement(ServiceWire.decode(ConfigDocReply.serializer(), reply).document)
     }
 
@@ -74,7 +74,7 @@ internal class PluginConfig(
         )
         val reply = ServiceWire.decode(
             ConfigReadReply.serializer(),
-            link.request(HostSubjects.CONFIG_READ, payload),
+            onWorkerBlocking { link.request(HostSubjects.CONFIG_READ, payload) },
         )
         return reply.value?.let { json.parseToJsonElement(it) } ?: JsonObject(emptyMap())
     }

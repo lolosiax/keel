@@ -29,7 +29,7 @@ internal object LogSubscriptions {
 
     private val handles = mutableMapOf<Long, Handle>()
 
-    fun open(startId: Long): Handle {
+    fun open(startId: Long): Handle = onWorkerBlocking {
         val reply = ServiceWire.decode(
             LogSubscribeReply.serializer(),
             callHost(
@@ -42,18 +42,20 @@ internal object LogSubscriptions {
         )
         val handle = Handle(reply.subscriptionId, reply.cursor)
         handles[handle.id] = handle
-        return handle
+        handle
     }
 
     fun close(handle: Handle) {
-        handles.remove(handle.id)
-        postToHost(
-            HostSubjects.LOG_UNSUBSCRIBE.toULong(),
-            ServiceWire.encode(
-                LogUnsubscribeRequest.serializer(),
-                LogUnsubscribeRequest(handle.id),
-            ),
-        )
+        onWorkerBlocking {
+            handles.remove(handle.id)
+            postToHost(
+                HostSubjects.LOG_UNSUBSCRIBE.toULong(),
+                ServiceWire.encode(
+                    LogUnsubscribeRequest.serializer(),
+                    LogUnsubscribeRequest(handle.id),
+                ),
+            )
+        }
     }
 
     fun signal(subscriptionId: Long) {
@@ -61,25 +63,20 @@ internal object LogSubscriptions {
     }
 
     /** 一次性拉取（[subscriptionId] 为 0）或订阅内拉取。 */
-    fun page(subscriptionId: Long, cursor: Long, limit: Int, format: LogFormat): LogPage =
-        ServiceWire.decode(
-            LogPage.serializer(),
-            callHost(
-                HostSubjects.LOG_FETCH.toULong(),
-                ServiceWire.encode(
-                    LogFetchRequest.serializer(),
-                    LogFetchRequest(subscriptionId, cursor, format, limit.coerceAtLeast(1)),
-                ),
-            ),
+    fun page(subscriptionId: Long, cursor: Long, limit: Int, format: LogFormat): LogPage {
+        val payload = ServiceWire.encode(
+            LogFetchRequest.serializer(),
+            LogFetchRequest(subscriptionId, cursor, format, limit.coerceAtLeast(1)),
         )
+        val reply = onWorkerBlocking { callHost(HostSubjects.LOG_FETCH.toULong(), payload) }
+        return ServiceWire.decode(LogPage.serializer(), reply)
+    }
 
-    fun get(id: Long): LogRecord? = ServiceWire.decode(
-        LogGetReply.serializer(),
-        callHost(
-            HostSubjects.LOG_GET.toULong(),
-            ServiceWire.encode(LogGetRequest.serializer(), LogGetRequest(id)),
-        ),
-    ).record
+    fun get(id: Long): LogRecord? {
+        val payload = ServiceWire.encode(LogGetRequest.serializer(), LogGetRequest(id))
+        val reply = onWorkerBlocking { callHost(HostSubjects.LOG_GET.toULong(), payload) }
+        return ServiceWire.decode(LogGetReply.serializer(), reply).record
+    }
 
     /** 插件停用 / 卸载时丢弃订阅；Host 侧也会在收到离线信号后自行清理。 */
     fun reset() {

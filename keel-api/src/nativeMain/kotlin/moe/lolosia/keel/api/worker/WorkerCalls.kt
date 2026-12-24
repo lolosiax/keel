@@ -12,6 +12,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import moe.lolosia.keel.abi.c.*
@@ -47,6 +48,16 @@ private var warnedSyncOffWorker = false
 internal fun postToHost(subject: ULong, payload: ByteArray) {
     sendToHost(subject, payload)
 }
+
+/**
+ * 在 Worker 线程上同步执行 [block]；非 Worker 线程调用时切回 Worker 再阻塞等待。
+ *
+ * 供框架内的同步 API（配置、classpath、日志订阅）保持 Worker 线程亲和，
+ * 避免调用方在 compute / IO 协程里触发 `HostLink.request` 的非 Worker 兜底路径。
+ */
+internal fun <T> onWorkerBlocking(block: () -> T): T =
+    if (PluginThreads.isWorker()) block()
+    else runBlocking { withContext(WorkerDispatcher) { block() } }
 
 /**
  * 请求 Host 并等待同 correlation 的 COMPLETE。
