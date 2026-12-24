@@ -1,11 +1,16 @@
 package moe.lolosia.keel.plugins.webview
 
+import kotlin.concurrent.Volatile
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import moe.lolosia.keel.api.Log
 import moe.lolosia.keel.api.Plugin
 import moe.lolosia.keel.api.PluginContext
 import moe.lolosia.keel.api.annotation.KeelPluginMain
+import moe.lolosia.keel.api.host.HostSubjects
 import moe.lolosia.keel.api.messaging.Message
 import moe.lolosia.keel.api.onWorker
 import moe.lolosia.keel.api.ui.HostUiTransport
@@ -28,7 +33,11 @@ import moe.lolosia.keel.ui.UiWire
 class WebViewPlugin : Plugin {
 
     private var context: PluginContext? = null
+    private var closeWatcher: Job? = null
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    @Volatile
+    private var exitRequested = false
 
     override fun onLoad(context: PluginContext) {
         this.context = context
@@ -47,22 +56,23 @@ class WebViewPlugin : Plugin {
         // 只有 Windows 需要从磁盘加载的 DLL 才物化；壳 / 页面资源常驻内存，不落盘。
         val nativeDir = context.onWorker { context.materialize("native") }
         val pages = context.ui.pages()
-        val resources = LinkedHashMap<String, ByteArray>()
-
-        val shellClasspath = context.classpath
-        shellClasspath.list("shell").forEach { entry ->
-            val relative = entry.removePrefix("shell/")
-            if (relative.isEmpty() || relative.endsWith("/")) return@forEach
-            shellClasspath.read(entry)?.let { resources["shell/$relative"] = it }
-        }
-
-        pages.map { it.pluginId }.distinct().forEach { pluginId ->
-            val classpath = context.classpath.of(pluginId)
-            classpath.list("ui").forEach { entry ->
-                val relative = entry.removePrefix("ui/")
+        val resources = context.onWorker {
+            val loaded = LinkedHashMap<String, ByteArray>()
+            val shellClasspath = context.classpath
+            shellClasspath.list("shell").forEach { entry ->
+                val relative = entry.removePrefix("shell/")
                 if (relative.isEmpty() || relative.endsWith("/")) return@forEach
-                classpath.read(entry)?.let { resources["ui/$pluginId/$relative"] = it }
+                shellClasspath.read(entry)?.let { loaded["shell/$relative"] = it }
             }
+            pages.map { it.pluginId }.distinct().forEach { pluginId ->
+                val classpath = context.classpath.of(pluginId)
+                classpath.list("ui").forEach { entry ->
+                    val relative = entry.removePrefix("ui/")
+                    if (relative.isEmpty() || relative.endsWith("/")) return@forEach
+                    classpath.read(entry)?.let { loaded["ui/$pluginId/$relative"] = it }
+                }
+            }
+            loaded
         }
 
         WebViewPlatform.setResources(nativeDir, resources)
@@ -82,6 +92,29 @@ class WebViewPlugin : Plugin {
                 " resources=${resources.size}（内存）",
             tag = "WebView",
         )
+        startCloseWatcher(context)
+    }
+
+    /** 用户点窗口关闭按钮时仅销毁了 WebView 窗口，这里轮询到窗口退出后请求 Host 停机。 */
+    private fun startCloseWatcher(context: PluginContext) {
+        closeWatcher?.cancel()
+        closeWatcher = context.scope.launch(context.dispatchers.worker) {
+            while (isActive) {
+                delay(300)
+                if (!WebViewPlatform.isRunning()) {
+                    Log.info("WebView 窗口已关闭，通知 Host 退出", tag = "WebView")
+                    requestHostExit(context)
+                    break
+                }
+            }
+        }
+    }
+
+    private fun requestHostExit(context: PluginContext) {
+        if (exitRequested) return
+        exitRequested = true
+        Log.info("正在请求 Host 退出", tag = "WebView")
+        context.host.post(HostSubjects.CONSOLE_INPUT, "stop".encodeToByteArray())
     }
 
     override fun onMessage(message: Message): ByteArray? {
@@ -109,6 +142,8 @@ class WebViewPlugin : Plugin {
             }
 
             "rpc" -> handleRpc(context, envelope.id, envelope.payload)
+
+            "shell.exit" -> requestHostExit(context)
 
             else -> Log.warn("未知的 WebView 外层消息：${envelope.type}", tag = "WebView")
         }
@@ -143,6 +178,8 @@ class WebViewPlugin : Plugin {
     }
 
     override fun onDisable() {
+        closeWatcher?.cancel()
+        closeWatcher = null
         val code = WebViewPlatform.stop()
         Log.info("WebView 插件已停止（stop=$code）", tag = "WebView")
     }

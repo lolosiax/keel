@@ -62,6 +62,30 @@ html, body {
   color: #ffffff;
 }
 
+#exit-button {
+  margin-top: auto;
+  appearance: none;
+  border: 1px solid #2f3b47;
+  border-radius: 8px;
+  background: transparent;
+  color: #c9d1d9;
+  font: inherit;
+  font-size: 13px;
+  padding: 9px 12px;
+  cursor: pointer;
+}
+
+#exit-button:hover {
+  background: #4a2026;
+  border-color: #7a2f38;
+  color: #ffd7db;
+}
+
+#exit-button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 #content {
   position: relative;
   flex: 1 1 auto;

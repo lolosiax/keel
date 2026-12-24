@@ -2,6 +2,7 @@
   'use strict';
 
   var nav = document.getElementById('nav');
+  var exitButton = document.getElementById('exit-button');
   var pagesContainer = document.getElementById('pages');
   var empty = document.getElementById('empty');
   var pages = [];
@@ -166,6 +167,15 @@
           route.source.postMessage(replyEnvelope, '*');
         }
       }
+    });
+  }
+
+  if (exitButton) {
+    exitButton.addEventListener('click', function () {
+      if (exitButton.disabled) return;
+      exitButton.disabled = true;
+      exitButton.textContent = '正在退出…';
+      postToHost({ keelUi: 1, type: 'shell.exit', id: 0, payload: '' });
     });
   }
 
