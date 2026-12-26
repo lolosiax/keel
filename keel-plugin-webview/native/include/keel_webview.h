@@ -31,6 +31,20 @@ extern "C" {
 #define KEEL_WEBVIEW_E_ALREADY_RUNNING (-5)
 #define KEEL_WEBVIEW_E_NOT_RUNNING (-6)
 #define KEEL_WEBVIEW_E_TIMEOUT (-7)
+#define KEEL_WEBVIEW_E_BUFFER_TOO_SMALL (-8)
+#define KEEL_WEBVIEW_E_UNCHANGED (-9)
+
+/* 镜像指针输入动作；x / y 为相对当前页面视口左上角的 0~1 归一化坐标 */
+#define KEEL_WEBVIEW_POINTER_MOVE 0
+#define KEEL_WEBVIEW_POINTER_DOWN 1
+#define KEEL_WEBVIEW_POINTER_UP 2
+#define KEEL_WEBVIEW_POINTER_WHEEL 3
+#define KEEL_WEBVIEW_POINTER_LEAVE 4
+
+/* 指针按钮位掩码，同时用于 down/up 的 button 参数与组合键状态 */
+#define KEEL_WEBVIEW_BUTTON_LEFT 1
+#define KEEL_WEBVIEW_BUTTON_RIGHT 2
+#define KEEL_WEBVIEW_BUTTON_MIDDLE 4
 
 typedef void (*keel_webview_message_fn)(const char* text, void* user_data);
 
@@ -61,6 +75,37 @@ KEEL_WEBVIEW_API int32_t keel_webview_is_running(void);
 KEEL_WEBVIEW_API int32_t keel_webview_show(void);
 KEEL_WEBVIEW_API int32_t keel_webview_send(const char* text);
 KEEL_WEBVIEW_API const char* keel_webview_last_error(void);
+
+/*
+ * 画面镜像：把当前 WebView 页面按 fps 定时截图为 RGBA 8bit 帧（行距 width * 4，对应
+ * DXGI_FORMAT_R8G8B8A8_UNORM），供同进程的 OpenVR / overlay 消费者把页面画进 VR。
+ * 供同进程消费者直接经 GetModuleHandleW(L"keel_webview.dll") 解析导出使用。
+ */
+KEEL_WEBVIEW_API int32_t keel_webview_mirror_set_enabled(int32_t enabled, int32_t fps);
+
+/*
+ * 拉取最新一帧：
+ *   - known_seq 与当前帧一致返回 KEEL_WEBVIEW_E_UNCHANGED；
+ *   - 缓冲不足返回 KEEL_WEBVIEW_E_BUFFER_TOO_SMALL，并回填 width / height 供扩容重试；
+ *   - 成功返回 KEEL_WEBVIEW_OK，像素复制到 dst（紧排 width * 4 字节行）；
+ *   - 尚未产生帧或 WebView 未运行时返回 KEEL_WEBVIEW_E_NOT_RUNNING。
+ */
+KEEL_WEBVIEW_API int32_t keel_webview_mirror_copy_frame(uint64_t known_seq,
+                                                        uint8_t* dst,
+                                                        int32_t capacity,
+                                                        int32_t* width,
+                                                        int32_t* height,
+                                                        uint64_t* seq);
+
+/*
+ * 向页面注入指针输入（内部经 DevTools Protocol 派发，不依赖桌面窗口焦点）；
+ * wheel_delta 使用 CSS 像素单位，正数向下滚动。
+ */
+KEEL_WEBVIEW_API int32_t keel_webview_input_pointer(int32_t action,
+                                                    float x,
+                                                    float y,
+                                                    int32_t button,
+                                                    int32_t wheel_delta);
 
 #ifdef __cplusplus
 }

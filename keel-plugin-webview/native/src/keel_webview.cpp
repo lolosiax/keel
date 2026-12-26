@@ -16,18 +16,21 @@
 #include <shlobj.h>
 #include <shellapi.h>
 #include <shlwapi.h>
+#include <wincodec.h>
 #include <wrl/client.h>
 #include <wrl/event.h>
 #include <wrl/implements.h>
 
 #include <WebView2.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
+#include <cwctype>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -44,6 +47,10 @@ using Microsoft::WRL::ComPtr;
 constexpr UINT kWmSendText = WM_APP + 11;
 constexpr UINT kWmShowWindow = WM_APP + 12;
 constexpr UINT kWmStopAndDestroy = WM_APP + 13;
+constexpr UINT kWmMirrorConfig = WM_APP + 14;
+constexpr UINT kWmInputPointer = WM_APP + 15;
+constexpr UINT_PTR kMirrorTimerId = 0x4B57;
+constexpr int kDefaultMirrorFps = 12;
 constexpr const wchar_t* kWindowClass = L"KeelWebViewWindow";
 constexpr const wchar_t* kBaseUrl = L"https://keel.local";
 constexpr const wchar_t* kStartUrl = L"https://keel.local/shell/index.html";
@@ -86,6 +93,24 @@ void Log(const char* format, ...) {
 
 std::mutex g_error_lock;
 std::string g_last_error;
+
+// 镜像帧在 UI 线程写入、消费方（如 vrc-panel 的 OpenVR 渲染线程）拉取，统一由该锁保护。
+std::mutex g_mirror_lock;
+std::vector<uint8_t> g_mirror_pixels;
+int g_mirror_width = 0;
+int g_mirror_height = 0;
+uint64_t g_mirror_seq = 0;
+std::atomic<bool> g_mirror_enabled{false};
+std::atomic<int32_t> g_mirror_fps{kDefaultMirrorFps};
+std::atomic<ULONGLONG> g_mirror_enabled_since{0};
+
+struct PointerInput {
+    int32_t action = KEEL_WEBVIEW_POINTER_MOVE;
+    float x = 0.0f;
+    float y = 0.0f;
+    int32_t button = 0;
+    int32_t wheel_delta = 0;
+};
 
 // 页面资源常驻内存，虚拟主机直接返回内存流；不把明文 JS / wasm 释放到用户磁盘。
 std::mutex g_resource_lock;
@@ -154,6 +179,17 @@ struct UiContext {
     ComPtr<ICoreWebView2Environment> environment;
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2> webview;
+    ComPtr<IWICImagingFactory> wic_factory;
+
+    // 以下仅 UI 线程访问：页面 CSS 视口尺寸用于归一化输入坐标。
+    int viewport_width = 0;
+    int viewport_height = 0;
+    int pressed_buttons = 0;
+
+    bool mirror_timer_running = false;
+    bool mirror_capture_in_flight = false;
+    int mirror_timer_fps = 0;
+    uint64_t mirror_token = 0;
 };
 
 std::atomic<bool> g_running{false};
@@ -379,6 +415,202 @@ void ServeResource(UiContext* context, ICoreWebView2WebResourceRequestedEventArg
 }
 
 // ---------------------------------------------------------------------------
+// 画面镜像与指针输入（供同进程 VR overlay 消费者使用）
+// ---------------------------------------------------------------------------
+
+void ParseViewportText(const std::wstring& text, int& width, int& height) {
+    const wchar_t* cursor = text.c_str();
+    while (*cursor != L'\0' && !iswdigit(*cursor)) ++cursor;
+    if (*cursor == L'\0') return;
+    wchar_t* end = nullptr;
+    const long first = wcstol(cursor, &end, 10);
+    if (end == nullptr || *end == L'\0') return;
+    cursor = end;
+    while (*cursor != L'\0' && !iswdigit(*cursor)) ++cursor;
+    if (*cursor == L'\0') return;
+    const long second = wcstol(cursor, &end, 10);
+    if (first > 0 && second > 0) {
+        width = static_cast<int>(first);
+        height = static_cast<int>(second);
+    }
+}
+
+void RefreshViewportSize(UiContext* context) {
+    if (context == nullptr || context->webview == nullptr) return;
+    ComPtr<ICoreWebView2ExecuteScriptCompletedHandler> handler =
+        Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+            [context](HRESULT result, LPCWSTR json) -> HRESULT {
+                if (SUCCEEDED(result) && json != nullptr && g_ui == context) {
+                    int width = 0;
+                    int height = 0;
+                    ParseViewportText(json, width, height);
+                    if (width > 0 && height > 0) {
+                        context->viewport_width = width;
+                        context->viewport_height = height;
+                    }
+                }
+                return S_OK;
+            });
+    context->webview->ExecuteScript(L"window.innerWidth + 'x' + window.innerHeight", handler.Get());
+}
+
+bool DecodeMirrorStream(UiContext* context, IStream* stream, std::vector<uint8_t>& out, int& width, int& height) {
+    if (context == nullptr || stream == nullptr) return false;
+    if (context->wic_factory == nullptr) {
+        IWICImagingFactory* factory = nullptr;
+        if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) ||
+            factory == nullptr) {
+            return false;
+        }
+        context->wic_factory.Attach(factory);
+    }
+    LARGE_INTEGER start = {};
+    stream->Seek(start, STREAM_SEEK_SET, nullptr);
+
+    ComPtr<IWICBitmapDecoder> decoder;
+    if (FAILED(context->wic_factory->CreateDecoderFromStream(stream, nullptr, WICDecodeMetadataCacheOnLoad, &decoder)) ||
+        decoder == nullptr) {
+        return false;
+    }
+    ComPtr<IWICBitmapFrameDecode> frame;
+    if (FAILED(decoder->GetFrame(0, &frame)) || frame == nullptr) return false;
+    ComPtr<IWICFormatConverter> converter;
+    if (FAILED(context->wic_factory->CreateFormatConverter(&converter)) || converter == nullptr) return false;
+    if (FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0.0,
+                                     WICBitmapPaletteTypeCustom))) {
+        return false;
+    }
+    UINT frame_width = 0;
+    UINT frame_height = 0;
+    if (FAILED(converter->GetSize(&frame_width, &frame_height)) || frame_width == 0 || frame_height == 0) return false;
+    if (frame_width > 8192 || frame_height > 8192) return false;
+    out.resize(static_cast<size_t>(frame_width) * frame_height * 4);
+    if (FAILED(converter->CopyPixels(nullptr, frame_width * 4, static_cast<UINT>(out.size()), out.data()))) return false;
+    width = static_cast<int>(frame_width);
+    height = static_cast<int>(frame_height);
+    return true;
+}
+
+// WebView2 初始化时页面是纯白的；刚开始镜像的前几秒忽略纯白帧，避免 VR 面板短暂闪白。
+bool FrameLooksBlank(const std::vector<uint8_t>& pixels, int width, int height) {
+    const int step_x = std::max(width / 32, 1);
+    const int step_y = std::max(height / 24, 1);
+    int sampled = 0;
+    int white = 0;
+    for (int y = 0; y < height; y += step_y) {
+        const uint8_t* row = pixels.data() + static_cast<size_t>(y) * static_cast<size_t>(width) * 4;
+        for (int x = 0; x < width; x += step_x) {
+            const uint8_t* pixel = row + static_cast<size_t>(x) * 4;
+            if (pixel[0] >= 248 && pixel[1] >= 248 && pixel[2] >= 248) ++white;
+            ++sampled;
+        }
+    }
+    return sampled > 0 && white * 100 >= sampled * 98;
+}
+
+void RequestMirrorCapture(UiContext* context) {
+    if (context == nullptr || context->webview == nullptr || context->mirror_capture_in_flight || !g_mirror_enabled.load()) {
+        return;
+    }
+    ComPtr<IStream> stream;
+    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) || stream == nullptr) return;
+    context->mirror_capture_in_flight = true;
+    const uint64_t token = context->mirror_token;
+    ComPtr<ICoreWebView2CapturePreviewCompletedHandler> handler =
+        Callback<ICoreWebView2CapturePreviewCompletedHandler>([context, stream, token](HRESULT result) -> HRESULT {
+            if (token == context->mirror_token) context->mirror_capture_in_flight = false;
+            if (FAILED(result) || token != context->mirror_token || !g_mirror_enabled.load()) return S_OK;
+            std::vector<uint8_t> pixels;
+            int width = 0;
+            int height = 0;
+            if (!DecodeMirrorStream(context, stream.Get(), pixels, width, height)) return S_OK;
+            const ULONGLONG enabled_since = g_mirror_enabled_since.load();
+            const bool warming_up = enabled_since != 0 && GetTickCount64() - enabled_since < 3000;
+            if (warming_up && FrameLooksBlank(pixels, width, height)) return S_OK;
+            {
+                std::lock_guard<std::mutex> lock(g_mirror_lock);
+                g_mirror_pixels = std::move(pixels);
+                g_mirror_width = width;
+                g_mirror_height = height;
+                g_mirror_seq += 1;
+            }
+            return S_OK;
+        });
+    const HRESULT capture = context->webview->CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, stream.Get(),
+                                                              handler.Get());
+    if (FAILED(capture)) {
+        if (token == context->mirror_token) context->mirror_capture_in_flight = false;
+    }
+}
+
+void ApplyMirrorConfig(HWND hwnd, UiContext* context) {
+    if (context == nullptr) return;
+    const bool enabled = g_mirror_enabled.load() && context->webview != nullptr;
+    const int fps = std::clamp(g_mirror_fps.load(), 1, 30);
+    if (enabled && context->mirror_timer_running && context->mirror_timer_fps == fps) return;
+    if (!enabled && !context->mirror_timer_running) return;
+    context->mirror_token += 1;
+    context->mirror_capture_in_flight = false;
+    if (enabled) {
+        const UINT interval = static_cast<UINT>(std::max(1000 / fps, 16));
+        if (context->mirror_timer_running) KillTimer(hwnd, kMirrorTimerId);
+        SetTimer(hwnd, kMirrorTimerId, interval, nullptr);
+        context->mirror_timer_running = true;
+        context->mirror_timer_fps = fps;
+        g_mirror_enabled_since.store(GetTickCount64());
+        RequestMirrorCapture(context);
+    } else if (context->mirror_timer_running) {
+        KillTimer(hwnd, kMirrorTimerId);
+        context->mirror_timer_running = false;
+        context->mirror_timer_fps = 0;
+        g_mirror_enabled_since.store(0);
+    }
+}
+
+const wchar_t* PointerButtonName(int32_t button) {
+    if (button == KEEL_WEBVIEW_BUTTON_LEFT) return L"left";
+    if (button == KEEL_WEBVIEW_BUTTON_RIGHT) return L"right";
+    if (button == KEEL_WEBVIEW_BUTTON_MIDDLE) return L"middle";
+    return L"none";
+}
+
+void DispatchPointerInput(UiContext* context, const PointerInput& input) {
+    if (context == nullptr || context->webview == nullptr) return;
+    const int viewport_width = context->viewport_width > 0 ? context->viewport_width : 1120;
+    const int viewport_height = context->viewport_height > 0 ? context->viewport_height : 760;
+    const float normalized_x = std::clamp(input.x, 0.0f, 1.0f);
+    const float normalized_y = std::clamp(input.y, 0.0f, 1.0f);
+    const double px = static_cast<double>(normalized_x) * viewport_width;
+    const double py = static_cast<double>(normalized_y) * viewport_height;
+
+    wchar_t parameters[512] = {};
+    if (input.action == KEEL_WEBVIEW_POINTER_WHEEL) {
+        swprintf_s(parameters, L"{\"type\":\"mouseWheel\",\"x\":%.2f,\"y\":%.2f,\"deltaX\":0,\"deltaY\":%d}", px, py,
+                   input.wheel_delta);
+    } else if (input.action == KEEL_WEBVIEW_POINTER_LEAVE) {
+        swprintf_s(parameters, L"{\"type\":\"mouseMoved\",\"x\":-1,\"y\":-1,\"button\":\"none\",\"buttons\":0}");
+    } else if (input.action == KEEL_WEBVIEW_POINTER_DOWN || input.action == KEEL_WEBVIEW_POINTER_UP) {
+        const int32_t bit = input.button & (KEEL_WEBVIEW_BUTTON_LEFT | KEEL_WEBVIEW_BUTTON_RIGHT | KEEL_WEBVIEW_BUTTON_MIDDLE);
+        if (bit == 0) return;
+        if (input.action == KEEL_WEBVIEW_POINTER_DOWN) context->pressed_buttons |= bit;
+        else context->pressed_buttons &= ~bit;
+        swprintf_s(parameters,
+                   L"{\"type\":\"%s\",\"x\":%.2f,\"y\":%.2f,\"button\":\"%s\",\"buttons\":%d,\"clickCount\":1}",
+                   input.action == KEEL_WEBVIEW_POINTER_DOWN ? L"mousePressed" : L"mouseReleased", px, py,
+                   PointerButtonName(bit), context->pressed_buttons);
+    } else {
+        swprintf_s(parameters,
+                   L"{\"type\":\"mouseMoved\",\"x\":%.2f,\"y\":%.2f,\"button\":\"none\",\"buttons\":%d,\"clickCount\":0}",
+                   px, py, context->pressed_buttons);
+    }
+
+    ComPtr<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler> handler =
+        Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+            [](HRESULT, LPCWSTR) -> HRESULT { return S_OK; });
+    context->webview->CallDevToolsProtocolMethod(L"Input.dispatchMouseEvent", parameters, handler.Get());
+}
+
+// ---------------------------------------------------------------------------
 // 窗口与 WebView2
 // ---------------------------------------------------------------------------
 
@@ -394,6 +626,7 @@ void ResizeWebView(UiContext* context, HWND hwnd) {
         }
     }
     context->controller->put_Bounds(bounds);
+    RefreshViewportSize(context);
 }
 
 void ConfigureWebView(UiContext* context) {
@@ -465,7 +698,18 @@ void ConfigureWebView(UiContext* context) {
             .Get(),
         &navigation_token);
 
+    EventRegistrationToken navigation_done_token{};
+    context->webview->add_NavigationCompleted(
+        Callback<ICoreWebView2NavigationCompletedEventHandler>(
+            [](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs*) -> HRESULT {
+                RefreshViewportSize(g_ui);
+                return S_OK;
+            })
+            .Get(),
+        &navigation_done_token);
+
     context->webview->Navigate(kStartUrl);
+    ApplyMirrorConfig(g_hwnd.load(), context);
 }
 
 void CreateWebView(UiContext* context) {
@@ -567,7 +811,25 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
             }
             return 0;
         }
+        case kWmMirrorConfig:
+            ApplyMirrorConfig(hwnd, g_ui);
+            return 0;
+        case kWmInputPointer: {
+            std::unique_ptr<PointerInput> input(reinterpret_cast<PointerInput*>(lparam));
+            if (g_ui != nullptr && input != nullptr) DispatchPointerInput(g_ui, *input);
+            return 0;
+        }
+        case WM_TIMER:
+            if (wparam == kMirrorTimerId && g_ui != nullptr) {
+                RequestMirrorCapture(g_ui);
+                return 0;
+            }
+            break;
         case WM_DESTROY:
+            if (g_ui != nullptr && g_ui->mirror_timer_running) {
+                KillTimer(hwnd, kMirrorTimerId);
+                g_ui->mirror_timer_running = false;
+            }
             PostQuitMessage(0);
             return 0;
         default:
@@ -655,6 +917,15 @@ void UiThreadMain(UiContext* context) {
     UnregisterClassW(kWindowClass, ModuleHandle());
     g_hwnd.store(nullptr);
     g_ui = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_mirror_lock);
+        g_mirror_pixels.clear();
+        g_mirror_width = 0;
+        g_mirror_height = 0;
+        g_mirror_seq += 1;
+    }
+    g_mirror_enabled.store(false);
+    g_mirror_enabled_since.store(0);
     delete context;
     CoUninitialize();
     g_running.store(false);
@@ -708,6 +979,16 @@ int32_t keel_webview_start(const keel_webview_config* config) {
     if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) {
         Log("[keel-webview] 进程 DPI 感知设置失败：%lu", GetLastError());
     }
+
+    {
+        std::lock_guard<std::mutex> mirror_guard(g_mirror_lock);
+        g_mirror_pixels.clear();
+        g_mirror_width = 0;
+        g_mirror_height = 0;
+        g_mirror_seq += 1;
+    }
+    g_mirror_enabled.store(false);
+    g_mirror_enabled_since.store(0);
 
     auto* context = new UiContext();
     context->data_dir = AbsolutePath(Utf8ToWide(config->data_dir));
@@ -775,6 +1056,55 @@ int32_t keel_webview_send(const char* text) {
     auto* payload = new std::string(text);
     if (!PostMessageW(hwnd, kWmSendText, 0, reinterpret_cast<LPARAM>(payload))) {
         delete payload;
+        return KEEL_WEBVIEW_E_NOT_RUNNING;
+    }
+    return KEEL_WEBVIEW_OK;
+}
+
+int32_t keel_webview_mirror_set_enabled(int32_t enabled, int32_t fps) {
+    if (fps > 0) g_mirror_fps.store(std::clamp(fps, 1, 30));
+    HWND hwnd = g_hwnd.load();
+    if (hwnd == nullptr) {
+        g_mirror_enabled.store(false);
+        g_mirror_enabled_since.store(0);
+        return enabled != 0 ? KEEL_WEBVIEW_E_NOT_RUNNING : KEEL_WEBVIEW_OK;
+    }
+    const bool was_enabled = g_mirror_enabled.exchange(enabled != 0);
+    if (enabled != 0 && !was_enabled) g_mirror_enabled_since.store(GetTickCount64());
+    if (enabled == 0) g_mirror_enabled_since.store(0);
+    PostMessageW(hwnd, kWmMirrorConfig, 0, 0);
+    return KEEL_WEBVIEW_OK;
+}
+
+int32_t keel_webview_mirror_copy_frame(uint64_t known_seq,
+                                       uint8_t* dst,
+                                       int32_t capacity,
+                                       int32_t* width,
+                                       int32_t* height,
+                                       uint64_t* seq) {
+    std::lock_guard<std::mutex> lock(g_mirror_lock);
+    if (width != nullptr) *width = g_mirror_width;
+    if (height != nullptr) *height = g_mirror_height;
+    if (seq != nullptr) *seq = g_mirror_seq;
+    if (g_mirror_width <= 0 || g_mirror_height <= 0 || g_mirror_pixels.empty()) return KEEL_WEBVIEW_E_NOT_RUNNING;
+    if (known_seq == g_mirror_seq) return KEEL_WEBVIEW_E_UNCHANGED;
+    const int64_t required = static_cast<int64_t>(g_mirror_width) * static_cast<int64_t>(g_mirror_height) * 4;
+    if (dst == nullptr || static_cast<int64_t>(capacity) < required) return KEEL_WEBVIEW_E_BUFFER_TOO_SMALL;
+    memcpy(dst, g_mirror_pixels.data(), static_cast<size_t>(required));
+    return KEEL_WEBVIEW_OK;
+}
+
+int32_t keel_webview_input_pointer(int32_t action, float x, float y, int32_t button, int32_t wheel_delta) {
+    HWND hwnd = g_hwnd.load();
+    if (hwnd == nullptr) return KEEL_WEBVIEW_E_NOT_RUNNING;
+    auto* input = new PointerInput();
+    input->action = action;
+    input->x = x;
+    input->y = y;
+    input->button = button;
+    input->wheel_delta = wheel_delta;
+    if (!PostMessageW(hwnd, kWmInputPointer, 0, reinterpret_cast<LPARAM>(input))) {
+        delete input;
         return KEEL_WEBVIEW_E_NOT_RUNNING;
     }
     return KEEL_WEBVIEW_OK;

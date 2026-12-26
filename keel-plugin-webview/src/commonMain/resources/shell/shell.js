@@ -8,6 +8,8 @@
   var pages = [];
   // 每个插件页面只创建一次 iframe，切页只切换显隐，保留 Compose / 字体加载后的状态。
   var frames = new Map();
+  var navButtons = new Map();
+  var pendingNavigate = null;
   var activeKey = null;
   // 不同 iframe 的 RPC id 各自从 1 开始，壳统一换成全局唯一的 id 并记住来源窗口。
   var pending = new Map();
@@ -97,8 +99,20 @@
     record.frame.classList.remove('hidden');
   }
 
+  function findPage(pluginId, pageId) {
+    for (var i = 0; i < pages.length; i++) {
+      var entry = pages[i];
+      var page = entry.page || {};
+      if ((entry.pluginId || '') === pluginId && (page.id || '') === pageId) {
+        return entry;
+      }
+    }
+    return null;
+  }
+
   function render() {
     nav.innerHTML = '';
+    navButtons = new Map();
     if (!pages.length) {
       empty.textContent = 'No UI pages registered';
       empty.classList.remove('hidden');
@@ -117,11 +131,20 @@
         openPage(entry, button);
       });
       nav.appendChild(button);
+      navButtons.set(pageKey(entry), button);
       if (pageKey(entry) === activeKey) {
         activeButton = button;
         activeEntry = entry;
       }
     });
+    if (pendingNavigate) {
+      var target = findPage(pendingNavigate.pluginId, pendingNavigate.pageId);
+      pendingNavigate = null;
+      if (target) {
+        activeEntry = target;
+        activeButton = navButtons.get(pageKey(target)) || null;
+      }
+    }
     if (!activeEntry) {
       activeEntry = pages[0];
       activeButton = nav.firstChild;
@@ -151,6 +174,15 @@
         } catch (e) {
           empty.textContent = 'Invalid page list: ' + e.message;
           empty.classList.remove('hidden');
+        }
+      } else if (data.type === 'shell.navigate') {
+        // 插件（例如 VRC Panel 轮盘）请求切到某个插件的某个页面；壳只切 iframe 显隐，不重载页面。
+        var request = { pluginId: data.pluginId || '', pageId: data.pageId || '' };
+        var target = findPage(request.pluginId, request.pageId);
+        if (target) {
+          openPage(target, navButtons.get(pageKey(target)) || null);
+        } else if (!pages.length) {
+          pendingNavigate = request;
         }
       } else if (data.type === 'reply') {
         var route = pending.get(data.id);

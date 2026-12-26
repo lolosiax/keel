@@ -38,6 +38,7 @@ target_link_libraries(keel_webview PRIVATE
     shell32
     shlwapi
     dwmapi
+    windowscodecs
     "${WEBVIEW2_DIR}/WebView2Loader.dll.lib"
 )
 
