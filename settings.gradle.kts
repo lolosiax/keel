@@ -42,9 +42,8 @@ includeBuild("keel-abi")
 // Host ↔ 插件在 JVM 调试回路里的唯一跨 ClassLoader ABI（见 doc/jvm-debug-runtime-design.md）
 includeBuild("keel-abi-jvm")
 includeBuild("keel-classpath-full")
-// UI 公共运行时与 KSP 生成器（WebView 页面 ↔ 插件的 suspend 风格 RPC）
-includeBuild("keel-ui")
-includeBuild("keel-ui-ksp")
+// keel-ui / keel-ui-ksp / keel-plugin-webview 已迁入 keel-xr 仓库；本仓库从 Maven 消费其工件
+// （moe.lolosia.keel:keel-ui、moe.lolosia.keel.toolchain:keel-ui-ksp、moe.lolosia.keel.plugins:keel-plugin-webview）
 includeBuild("keel-api")
 includeBuild("keel-database-api")
 includeBuild("keel-orm")
@@ -54,7 +53,6 @@ includeBuild("keel-example-hello")
 includeBuild("keel-example-animal")
 includeBuild("keel-example-dog")
 includeBuild("keel-plugin-console")
-includeBuild("keel-plugin-webview")
 includeBuild("keel-plugin-basic-biz")
 includeBuild("keel-plugin-basic-rbac")
 includeBuild("keel-plugin-image")

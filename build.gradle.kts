@@ -34,10 +34,8 @@ val publishableBuilds = listOf(
     "keel-plugin-ksp",
     "keel-ai-ksp",
     "keel-orm-ksp",
-    "keel-ui-ksp",
     "keel-classpath",
     "keel-image",
-    "keel-ui",
     "keel-abi",
     // JVM 调试回路消费的 ABI；普通 KMP jvm 变体不随 publishAll 推远程（见 gradle/publishing.gradle.kts）
     "keel-abi-jvm",
@@ -52,7 +50,6 @@ val publishableBuilds = listOf(
     "keel-plugin-lua",
     "keel-plugin-image",
     "keel-plugin-console",
-    "keel-plugin-webview",
     "keel-plugin-basic-biz",
     "keel-plugin-basic-rbac",
     "keel-plugin-ai",
