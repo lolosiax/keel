@@ -76,9 +76,11 @@ internal object JvmLogSource : LogHistory {
                     } catch (_: Exception) {
                         return@flow
                     }
-                    if (page.lines.isEmpty() && page.records.isEmpty()) break
+                    // 游标按本页最后一条推进：page.nextId 是归档的全局下一个 id，不是本页末尾
+                    val lastId = page.lines.lastOrNull()?.id ?: page.records.lastOrNull()?.id
+                    if (lastId == null) break
                     emit(page)
-                    current = page.nextId - 1
+                    current = lastId
                 }
                 handle.awaitWake()
             }

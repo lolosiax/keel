@@ -32,13 +32,19 @@ internal class LogPump(
     }
 
     private suspend fun collect() {
+        // 游标始终跟着最后一条实际收到的日志走，重新订阅时不会跳过截断点之后的日志
         var cursor = startId
         if (cursor >= 0 && maxReplayLines > 0) {
             Log.observe(LogTextFormat.ANSI, cursor)
                 .take(maxReplayLines)
-                .collect { queue.offer(it.second) }
+                .collect { (id, text) ->
+                    cursor = id
+                    queue.offer(text)
+                }
         }
-        cursor = if (cursor >= 0 && maxReplayLines > 0) -1 else cursor
-        Log.observe(LogTextFormat.ANSI, cursor).collect { queue.offer(it.second) }
+        Log.observe(LogTextFormat.ANSI, cursor).collect { (id, text) ->
+            cursor = id
+            queue.offer(text)
+        }
     }
 }
