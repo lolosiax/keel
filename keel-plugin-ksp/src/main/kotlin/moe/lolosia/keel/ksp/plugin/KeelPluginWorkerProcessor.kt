@@ -45,6 +45,8 @@ class KeelPluginWorkerProcessorProvider : SymbolProcessorProvider {
                 false
             }
         }
+        // JVM 调试目标不生成 C 入口：Host 通过反射调用 keel-api 的 JvmPluginWorker
+        val jvm = environment.platforms.any { it.platformName.equals("jvm", ignoreCase = true) }
         return KeelPluginWorkerProcessor(
             codeGenerator = environment.codeGenerator,
             logger = environment.logger,
@@ -53,6 +55,7 @@ class KeelPluginWorkerProcessorProvider : SymbolProcessorProvider {
             providerDir = environment.options[PROVIDER_DIR_OPTION]?.takeIf { it.isNotBlank() },
             contractFirst = contractFirst,
             ormEnabled = environment.options[ORM_ENABLED_OPTION]?.trim() == "true",
+            jvm = jvm,
         )
     }
 }
@@ -65,6 +68,7 @@ private class KeelPluginWorkerProcessor(
     private val providerDir: String?,
     private val contractFirst: Boolean,
     private val ormEnabled: Boolean,
+    private val jvm: Boolean,
 ) : SymbolProcessor {
 
     private var generated = false
@@ -112,6 +116,12 @@ private class KeelPluginWorkerProcessor(
 
         // 消费方子类（如 Dog : Animal）的 overrides / dispatcher，写进提交制的源码目录
         subclass.generate(resolver)
+
+        // JVM 没有 C 入口，也不需要第二个入口类；直接结束
+        if (jvm) {
+            generated = true
+            return emptyList()
+        }
 
         val file = codeGenerator.createNewFile(
             dependencies = Dependencies(false, *listOfNotNull(main.containingFile).toTypedArray()),

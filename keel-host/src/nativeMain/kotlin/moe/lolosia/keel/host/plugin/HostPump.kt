@@ -27,6 +27,8 @@ import moe.lolosia.keel.api.scripts.*
 import moe.lolosia.keel.api.service.ServiceWire
 import moe.lolosia.keel.api.share.*
 import moe.lolosia.keel.api.storage.*
+import moe.lolosia.keel.api.ui.UiPageUnregisterRequest
+import moe.lolosia.keel.api.ui.UiPagesReply
 import moe.lolosia.keel.api.web.RouteRegistration
 import moe.lolosia.keel.host.HostLogSource
 import moe.lolosia.keel.host.HostMetrics
@@ -45,7 +47,12 @@ import moe.lolosia.keel.host.shared.HostShared
 import moe.lolosia.keel.host.shared.HostSharedStreams
 import moe.lolosia.keel.host.sse.HostSse
 import moe.lolosia.keel.host.storage.HostStorage
+import moe.lolosia.keel.host.ui.HostUiRegistry
 import moe.lolosia.keel.host.ws.HostWebSockets
+import moe.lolosia.keel.ui.UiCallReply
+import moe.lolosia.keel.ui.UiError
+import moe.lolosia.keel.ui.UiPage
+import moe.lolosia.keel.ui.UiWire
 
 /** 插件间调用的 Host 侧兜底超时；调用方自己的 3s 超时通常先到。 */
 private const val SERVICE_TIMEOUT_MS = 5000L
@@ -312,14 +319,24 @@ internal object HostPump {
     fun handleSnapshot(event: HostEvent): Boolean {
         val routeRegister = event.subject == KEEL_SUBJECT_ROUTE_REGISTER.toULong()
         val resourceRegister = event.subject == HostSubjects.RESOURCE_REGISTER.toULong()
+        val uiRegister = event.subject == HostSubjects.UI_PAGE_REGISTER.toULong()
+        val uiUnregister = event.subject == HostSubjects.UI_PAGE_UNREGISTER.toULong()
         if (event.kind != KEEL_EVENT_COMMAND.toInt() ||
             event.target != 0uL ||
-            (!routeRegister && !resourceRegister)
+            (!routeRegister && !resourceRegister && !uiRegister && !uiUnregister)
         ) {
             return false
         }
 
         val payload = event.payload ?: return true
+        if (uiRegister || uiUnregister) {
+            handleUiPageNotification(
+                event.source,
+                if (uiRegister) HostSubjects.UI_PAGE_REGISTER else HostSubjects.UI_PAGE_UNREGISTER,
+                payload,
+            )
+            return true
+        }
         if (event.subject == HostSubjects.RESOURCE_REGISTER.toULong()) {
             try {
                 HostSites.registerProgrammatic(
@@ -929,6 +946,7 @@ internal object HostPump {
             }
         }
         forwards.entries.removeAll { it.value.callerId == pluginId || it.value.providerId == pluginId }
+        HostPluginIds.nameOf(pluginId)?.let(HostUiRegistry::clearPlugin)
         HostOutbound.cancelPlugin(pluginId)
     }
 
@@ -947,6 +965,11 @@ internal object HostPump {
         // 共享对象调用同样要按句柄转发，不能在 Host 本地作答
         if (event.subject == HostSubjects.SHARED_CALL.toULong()) {
             routeSharedCall(event)
+            return
+        }
+        // UI RPC：WebView 壳插件 → Host → 目标插件，由目标插件异步回包
+        if (event.subject == HostSubjects.UI_CALL.toULong()) {
+            routeUiCall(event)
             return
         }
         // 远程构造要等提供者实例化，回执里才有句柄
@@ -1106,9 +1129,119 @@ internal object HostPump {
         }
     }
 
+    /** 处理 UI 页面登记 / 注销通知；启动等待期与正常运行期共用。 */
+    private fun handleUiPageNotification(source: ULong, subject: Long, payload: ByteArray) {
+        val pluginId = HostPluginIds.nameOf(source) ?: run {
+            Log.warn("UI 页面通知来自未登记插件 source=$source", tag = "UI")
+            return
+        }
+        try {
+            when (subject) {
+                HostSubjects.UI_PAGE_REGISTER -> {
+                    val page = ServiceWire.decode(UiPage.serializer(), payload)
+                    HostUiRegistry.register(pluginId, page)
+                    Log.debug("UI 页面已登记：$pluginId/${page.id} (${page.title})", tag = "UI")
+                }
+
+                HostSubjects.UI_PAGE_UNREGISTER -> {
+                    val request = ServiceWire.decode(UiPageUnregisterRequest.serializer(), payload)
+                    HostUiRegistry.unregister(pluginId, request.pageId)
+                    Log.debug("UI 页面已注销：$pluginId/${request.pageId ?: "*"}", tag = "UI")
+                }
+            }
+        } catch (err: Throwable) {
+            Log.warn("UI 页面通知处理失败（subject=$subject）：${err.message}", tag = "UI")
+        }
+    }
+
+    /**
+     * UI RPC：把页面请求转发给目标插件，由目标插件的 Worker 在协程里执行并回包。
+     *
+     * 找不到目标 / 离线时 Host 直接合成一个 `UiCallReply(ok=false)`，让调用方拿到统一信封。
+     */
+    private fun routeUiCall(event: HostEvent) {
+        val request = try {
+            UiWire.decodeRequest(event.payload ?: ByteArray(0))
+        } catch (err: Throwable) {
+            replyUiCall(
+                event,
+                UiCallReply(
+                    callId = "",
+                    ok = false,
+                    error = UiError(400, "UI RPC 请求解码失败：${err.message}"),
+                ),
+            )
+            return
+        }
+        val target = HostPluginIds.idOf(request.pluginId)
+        if (target == null || pluginInbox(target) == null) {
+            replyUiCall(
+                event,
+                UiCallReply(
+                    callId = request.callId,
+                    ok = false,
+                    error = UiError(404, "目标插件不在线：${request.pluginId}"),
+                ),
+            )
+            return
+        }
+        val correlation = nextCorrelation()
+        if (!pushToPlugin(
+                pluginId = target,
+                kind = KEEL_EVENT_COMMAND.toInt(),
+                subject = HostSubjects.UI_CALL.toULong(),
+                correlation = correlation,
+                payload = event.payload ?: ByteArray(0),
+                source = event.source,
+            )
+        ) {
+            replyUiCall(
+                event,
+                UiCallReply(
+                    callId = request.callId,
+                    ok = false,
+                    error = UiError(503, "目标插件收件箱不可用：${request.pluginId}"),
+                ),
+            )
+            return
+        }
+        forwards[correlation] = Forward(
+            callerId = event.source,
+            callerCorrelation = event.correlation,
+            providerId = target,
+            deadlineMs = nowMs() + debugTimeoutMs(SERVICE_TIMEOUT_MS),
+            subject = HostSubjects.UI_CALL.toULong(),
+        )
+    }
+
+    private fun replyUiCall(event: HostEvent, reply: UiCallReply) {
+        if (event.correlation == 0uL) return
+        sendReply(
+            event.source,
+            HostSubjects.UI_CALL.toULong(),
+            event.correlation,
+            payload = UiWire.encodeReply(reply),
+        )
+    }
+
     /** 内置 subject 的实现；后续的 Storage 等加在这里。 */
     private fun dispatchHostSubject(source: ULong, subject: ULong, payload: ByteArray?): ByteArray =
         when (subject.toLong()) {
+            HostSubjects.UI_PAGE_REGISTER -> {
+                handleUiPageNotification(source, subject.toLong(), payload ?: ByteArray(0))
+                ByteArray(0)
+            }
+
+            HostSubjects.UI_PAGE_UNREGISTER -> {
+                handleUiPageNotification(source, subject.toLong(), payload ?: ByteArray(0))
+                ByteArray(0)
+            }
+
+            HostSubjects.UI_PAGES_LIST -> ServiceWire.encode(
+                UiPagesReply.serializer(),
+                UiPagesReply(HostUiRegistry.snapshot()),
+            )
+
             HostSubjects.PERMISSION_CATALOG -> ServiceWire.encode(
                 PermissionCatalogReply.serializer(),
                 PermissionCatalogReply(HostPermissionCatalog.snapshot()),

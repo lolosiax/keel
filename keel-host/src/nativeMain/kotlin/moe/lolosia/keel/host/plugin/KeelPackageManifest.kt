@@ -50,6 +50,8 @@ data class PluginBuildInfo(
  * @property mounts 声明式站点 / 静态资源挂载；Host 直接解析 classpath / storage / file
  * @property rootRedirect `GET /` 的 302 目标；与其它插件冲突时由 `server.plugin-priority` 仲裁
  * @property scripts 插件内嵌脚本的默认装载声明；null 表示不使用脚本
+ * @property http 插件是否需要 HTTP 入口（需要端口 / 对外提供路由或站点）；为 true 时
+ *   Host 会绕过 bundle 的关闭 / AUTO 默认值启动 HTTP，并在端口冲突时分配新端口写回配置
  */
 @Serializable
 data class KeelPackageManifest(
@@ -71,6 +73,7 @@ data class KeelPackageManifest(
     val scripts: ScriptManifest? = null,
     val mounts: List<ResourceMountSpec> = emptyList(),
     val rootRedirect: String? = null,
+    val http: Boolean = false,
     val authors: List<String> = emptyList(),
     val sha256: String? = null,
     val buildInfo: PluginBuildInfo? = null,

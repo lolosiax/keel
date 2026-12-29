@@ -2,7 +2,7 @@ package moe.lolosia.keel.plugins.hello
 
 import moe.lolosia.keel.api.Log
 import moe.lolosia.keel.database.DbValue
-import moe.lolosia.keel.database.KeelDatabase
+import moe.lolosia.keel.database.Database
 import moe.lolosia.keel.database.currentDatabase
 import moe.lolosia.keel.database.currentDialect
 import moe.lolosia.keel.orm.Decimal
@@ -42,7 +42,7 @@ internal actual fun checkDatabase() {
     }
 }
 
-private fun conformance(database: KeelDatabase) {
+private fun conformance(database: Database) {
     val dialect = currentDialect()
     val ping = database.query("select 1").use { result ->
         if (!result.next()) error("select 1 没有返回行")
@@ -111,7 +111,7 @@ private fun conformance(database: KeelDatabase) {
     )
 }
 
-private fun count(database: KeelDatabase): Long =
+private fun count(database: Database): Long =
     database.query("select count(*) from keel_check").use { result ->
         if (!result.next()) error("count 没有返回行")
         result.row?.long(0) ?: 0L
@@ -121,7 +121,7 @@ private fun count(database: KeelDatabase): Long =
  * ORM 垂直切片：建表（DDL 不交给 ORM）→ 插入 → 条件 / OR 分组 / 排序 / 分页 →
  * 更新为 NULL → 删除 → 事务回滚。
  */
-private fun ormConformance(database: KeelDatabase) {
+private fun ormConformance(database: Database) {
     val dialect = currentDialect()
     database.exec("drop table if exists hell_user")
     database.exec(

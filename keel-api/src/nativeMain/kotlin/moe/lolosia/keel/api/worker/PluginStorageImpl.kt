@@ -20,9 +20,9 @@ internal class PluginStorageImpl(private val link: HostLink) : PluginStorage {
         request(StorageOp.DELETE, path, null)
     }
 
-    private fun request(op: StorageOp, path: String, data: ByteArray?): ByteArray? {
+    private suspend fun request(op: StorageOp, path: String, data: ByteArray?): ByteArray? {
         val payload = StorageWire.encodeRequest(StorageRequest(op = op, path = path, data = data))
-        val reply = StorageWire.decodeReply(link.request(HostSubjects.STORAGE, payload))
+        val reply = StorageWire.decodeReply(link.requestAsync(HostSubjects.STORAGE, payload))
         return reply.data
     }
 }

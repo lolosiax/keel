@@ -27,6 +27,8 @@ publishing {
 // 目标 / sharedLib / keel-api 依赖 / opt-in 由 moe.lolosia.keel.plugin 自动补齐
 keel {
     plugin {
+        // JVM 调试回路通过反射加载这个类（plugin.json.mainClass）
+        jvmMainClass = "moe.lolosia.keel.plugins.image.ImagePlugin"
         // Windows 开发机直接验证；Linux 目标供生产与 CI
         target("mingwX64")
         target("linuxX64")
@@ -37,6 +39,10 @@ keel {
 }
 
 kotlin {
+    // ImageFs 是 expect object（Native POSIX / JVM NIO 两套实现），需要这个开关去掉 Beta 告警
+    compilerOptions {
+        freeCompilerArgs.add("-Xexpect-actual-classes")
+    }
     sourceSets {
         commonMain.dependencies {
             // 内置 codec 静态链进本插件的 dylib；消费方只依赖 api 工件，不会带上 codec

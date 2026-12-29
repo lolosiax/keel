@@ -81,8 +81,15 @@ open class KeelExecutableExtension(private val project: Project) {
     /** 本地 launcher 路径；为空时按 `keelVersion` 从 Maven 解析。 */
     var launcher: String? = null
 
+    /** 单 exe 的 HTTP 入口配置；默认 AUTO。 */
+    val http = KeelHttpExtension()
+
     /** Windows 版本信息 / 图标；与 `keel { classpath { windows {} } }` 同形。 */
     val windows = KeelWindowsExtension()
+
+    fun http(action: Action<KeelHttpExtension>) {
+        action.execute(http)
+    }
 
     /** `File` / `FileCollection` 输入；工程输入取 `keelPackage` / `keelPackageRelease`。 */
     val inputs: ConfigurableFileCollection = project.objects.fileCollection()

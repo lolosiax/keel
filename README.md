@@ -773,6 +773,10 @@ keel/
 ├── keel-logger-compiler-plugin/     log call-site IR transformation
 ├── keel-logger-gradle-plugin/       logger compiler plugin attachment
 ├── keel-plugin-gradle-plugin/       .keel packaging and bundling
+├── keel-ui/                         shared UI RPC runtime (CBOR / suspend-style calls)
+├── keel-ui-ksp/                     @UiApi codegen (proxy + dispatcher)
+├── keel-plugin-webview/             generic WebView2 shell plugin (Windows)
+├── keel-template-ui/                UI runtime config-test template (not published)
 ├── keel-example-hello/               example plugin
 ├── keel-plugin-basic-biz/           default user / account / setting plugin
 ├── keel-plugin-basic-rbac/          replaceable RBAC implementation

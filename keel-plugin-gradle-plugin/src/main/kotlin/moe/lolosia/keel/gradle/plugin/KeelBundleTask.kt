@@ -55,6 +55,18 @@ abstract class KeelBundleTask : DefaultTask() {
     @get:Input
     abstract val compressionLevel: Property<Int>
 
+    /** bundle 默认的 HTTP 模式：`auto` / `on` / `off`。 */
+    @get:Input
+    abstract val httpMode: Property<String>
+
+    /** bundle 默认的 HTTP 端口；`0` 表示随机。 */
+    @get:Input
+    abstract val httpPort: Property<Int>
+
+    /** bundle 默认的 HTTP 监听地址。 */
+    @get:Input
+    abstract val httpHost: Property<String>
+
     @get:OutputFile
     abstract val outputFile: RegularFileProperty
 
@@ -126,9 +138,16 @@ abstract class KeelBundleTask : DefaultTask() {
             }
         }
 
+        // bundle 级 HTTP 默认配置：Host 打开内嵌 bundle 后按它决定是否监听端口
+        val http = mapOf(
+            "mode" to httpMode.get(),
+            "port" to httpPort.get(),
+            "host" to httpHost.get(),
+        )
         val bundle = mapOf(
             "format" to 1,
             "target" to targetName,
+            "http" to http,
             "plugins" to plugins,
         )
         entries["bundle.json"] = (JsonOutput.prettyPrint(JsonOutput.toJson(bundle)) + "\n")

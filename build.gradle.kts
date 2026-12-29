@@ -37,6 +37,8 @@ val publishableBuilds = listOf(
     "keel-classpath",
     "keel-image",
     "keel-abi",
+    // JVM 调试回路消费的 ABI；普通 KMP jvm 变体不随 publishAll 推远程（见 gradle/publishing.gradle.kts）
+    "keel-abi-jvm",
     "keel-classpath-full",
     "keel-api",
     "keel-host",

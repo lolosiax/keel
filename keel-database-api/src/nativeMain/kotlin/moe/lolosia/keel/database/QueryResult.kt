@@ -4,22 +4,20 @@ import kotlinx.cinterop.*
 import moe.lolosia.keel.database.c.*
 
 /**
- * 查询结果集。
+ * C 指针实现的结果集。
  *
  * 必须调用 [close] 释放能力包里的资源；推荐用 `use { }`。未读完就关闭是允许的。
  */
-class QueryResult internal constructor(
+internal class NativeQueryResult(
     private val api: CPointer<KeelDbApi>,
     private val handle: CPointer<KeelDbResult>,
     private val database: KeelDatabase,
-) : AutoCloseable {
+) : QueryResult {
 
-    /** 当前行的列数；第一次 [next] 成功后才有意义。 */
-    var columns: Int = 0
+    override var columns: Int = 0
         private set
 
-    /** 当前行；[next] 返回 false 后为 null。 */
-    var row: Row? = null
+    override var row: Row? = null
         private set
 
     private var closed = false
@@ -30,7 +28,7 @@ class QueryResult internal constructor(
      * @return false 表示没有更多行
      * @throws DatabaseException 能力包返回错误
      */
-    fun next(): Boolean = memScoped {
+    override fun next(): Boolean = memScoped {
         check(!closed) { "结果集已关闭" }
         val out = alloc<CPointerVar<KeelDbValue>>()
         val count = alloc<UIntVar>()

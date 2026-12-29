@@ -7,7 +7,7 @@ import moe.lolosia.keel.classpath.ClasspathResource
 /**
  * 插件自己的资源视图：自身 `.keel` 优先，缺失时回落 Host。
  *
- * `of(id)` 只查对方命名空间，不回落 Host。读取经反向请求，只能在 Worker 线程调用。
+ * `of(id)` 只查对方命名空间，不回落 Host。读取经反向请求，非 Worker 线程会切回 Worker 执行。
  */
 internal class PluginClasspath : Classpath {
 

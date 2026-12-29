@@ -12,6 +12,7 @@ version = libs.versions.keel.get()
 // 目标 / sharedLib / keel-api 依赖 / opt-in 由 moe.lolosia.keel.plugin 自动补齐
 keel {
     plugin {
+        jvmMainClass = "moe.lolosia.keel.plugins.animal.AnimalPlugin"
         target("mingwX64")
         // 固定产物名：另一个独立构建要按路径直接取这个包
         packageName = "keel-example-animal.keel"

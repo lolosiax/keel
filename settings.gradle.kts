@@ -39,7 +39,11 @@ includeBuild("keel-orm-ksp")
 includeBuild("keel-classpath")
 includeBuild("keel-image")
 includeBuild("keel-abi")
+// Host ↔ 插件在 JVM 调试回路里的唯一跨 ClassLoader ABI（见 doc/jvm-debug-runtime-design.md）
+includeBuild("keel-abi-jvm")
 includeBuild("keel-classpath-full")
+// keel-ui / keel-ui-ksp / keel-plugin-webview 已迁入 keel-xr 仓库；本仓库从 Maven 消费其工件
+// （moe.lolosia.keel:keel-ui、moe.lolosia.keel.toolchain:keel-ui-ksp、moe.lolosia.keel.plugins:keel-plugin-webview）
 includeBuild("keel-api")
 includeBuild("keel-database-api")
 includeBuild("keel-orm")
@@ -56,5 +60,7 @@ includeBuild("keel-plugin-ai")
 includeBuild("keel-database-mariadb")
 includeBuild("keel-database-sqlite")
 includeBuild("keel-plugin-lua")
+// UI 配置测试模板（core / ui / plugin 子工程）
+includeBuild("keel-template-ui")
 // IDEA 插件依赖 IntelliJ 平台，默认不参与 buildAll（见根 build.gradle.kts）
 includeBuild("keel-idea-plugin")

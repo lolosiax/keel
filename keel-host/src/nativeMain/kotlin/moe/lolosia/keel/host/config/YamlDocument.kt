@@ -23,8 +23,10 @@ internal class YamlDocument private constructor(
     fun render(merged: JsonElement): String {
         if (merged !is JsonObject) return renderWhole(merged)
 
-        val hadTrailingNewline = text.isEmpty() || text.endsWith("\n")
-        val lines = if (text.isEmpty()) mutableListOf() else text.split('\n').toMutableList()
+        // Windows 配置可能是 CRLF；先归一化为 LF，避免行尾 \r 干扰键冒号与块边界解析。
+        val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
+        val hadTrailingNewline = normalized.isEmpty() || normalized.endsWith("\n")
+        val lines = if (normalized.isEmpty()) mutableListOf() else normalized.split('\n').toMutableList()
         if (hadTrailingNewline && lines.isNotEmpty() && lines.last().isEmpty()) {
             lines.removeAt(lines.lastIndex)
         }

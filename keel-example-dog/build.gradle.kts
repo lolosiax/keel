@@ -18,6 +18,7 @@ extensions.configure<KspExtension> {
 // 目标 / sharedLib / keel-api 依赖 / opt-in 由 moe.lolosia.keel.plugin 自动补齐
 keel {
     plugin {
+        jvmMainClass = "moe.lolosia.keel.plugins.dog.DogPlugin"
         target("mingwX64")
         // 联调本仓库的 Host 源码：直接用本地 debug Host，并带上它的位置表
         localHost()

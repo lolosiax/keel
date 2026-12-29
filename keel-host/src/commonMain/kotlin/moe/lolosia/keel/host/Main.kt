@@ -29,13 +29,43 @@ internal expect fun inspectKeelPackage(path: String)
  */
 internal expect fun resolveHostDirs(pluginsDir: String?, cacheDir: String?): HostDirs
 
+/** `--http` 的解析结果：未指定 / 显式关闭 / 指定端口。 */
+internal sealed interface HttpOption {
+    data object Unspecified : HttpOption
+    data object Off : HttpOption
+    data class Port(val port: Int) : HttpOption
+}
+
+/**
+ * 解析 `--http=<端口>` / `--http=off` / `--no-http`；不是 HTTP 选项时返回 null。
+ *
+ * @throws IllegalStateException 取值不是 `0..65535` 的端口号或 `off`
+ */
+internal fun parseHttpOption(arg: String): HttpOption? = when {
+    arg == "--no-http" -> HttpOption.Off
+    arg.startsWith("--http=") -> {
+        val raw = arg.substringAfter('=').trim()
+        if (raw.equals("off", ignoreCase = true)) {
+            HttpOption.Off
+        } else {
+            val port = raw.toIntOrNull()
+            if (port == null || port !in 0..65535) {
+                error("--http 需要端口号（0..65535）或 off：$arg")
+            }
+            HttpOption.Port(port)
+        }
+    }
+
+    else -> null
+}
+
 /**
  * `--plugins <dir> [cacheDir] [--once] [--http=<port>] [--serve-ms=<n>]`：
  * 扫描目录下的 `.keel`，校验后解出动态库并启动插件。
  *
  * 启动是「投 START、等 COMPLETE」，Host 线程从不进入插件运行时。
  * 默认常驻（事件循环），`--once` 表示启动、体检后立即退出；
- * 带 `--http` 时同时启动 Ktor。
+ * `--http=<端口>` 同时启动 Ktor，`--http=off` / `--no-http` 显式关闭。
  *
  * @param serveMillis null 表示不常驻（`--once`）；0 表示一直服务；其它值表示服务时长
  */
@@ -43,7 +73,7 @@ internal expect fun loadPluginsFromCli(
     pluginsDir: String,
     cacheDir: String?,
     serveMillis: Long?,
-    httpPort: Int?,
+    http: HttpOption,
 )
 
 /** 读取当前可执行文件内嵌 classpath 中的资源；未嵌入时返回 null。 */
@@ -58,7 +88,7 @@ internal expect fun hasEmbeddedPluginBundle(): Boolean
  * 外部 `plugins/` 仍然参与扫描，可覆盖同 id 的内嵌包；
  * 参数语义与 `--plugins` 一致，null 表示不常驻。
  */
-internal expect fun runEmbeddedPlugins(serveMillis: Long?, httpPort: Int?)
+internal expect fun runEmbeddedPlugins(serveMillis: Long?, http: HttpOption)
 
 /** 读取 `application.yaml` 的 `log.*` 并应用；在安装日志出口之后调用。 */
 internal expect fun applyLogConfig(dataRoot: String)
@@ -109,7 +139,7 @@ fun main(args: Array<String>) {
             if (args.size < 2) {
                 println(
                     "用法：keel-host --plugins <插件目录> [缓存目录] " +
-                        "[--once] [--http=<端口>] [--serve-ms=<毫秒>]"
+                        "[--once] [--http=<端口>|off] [--serve-ms=<毫秒>]"
                 )
                 return
             }
@@ -117,18 +147,16 @@ fun main(args: Array<String>) {
             var cache: String? = null
             var once = false
             var serveMillis: Long? = null
-            var httpPort: Int? = null
+            var http: HttpOption = HttpOption.Unspecified
             args.drop(2).forEach { arg ->
+                val httpOption = parseHttpOption(arg)
                 when {
+                    httpOption != null -> http = httpOption
                     arg == "--once" -> once = true
                     arg == "--serve" -> serveMillis = 0L
                     arg.startsWith("--serve-ms=") ->
                         serveMillis = arg.substringAfter('=').toLongOrNull()
                             ?: error("--serve-ms 需要毫秒数：$arg")
-
-                    arg.startsWith("--http=") ->
-                        httpPort = arg.substringAfter('=').toIntOrNull()
-                            ?: error("--http 需要端口号：$arg")
 
                     arg == "--console" || arg == "--no-console" -> {
                         // 控制台开关由 prepareConsole 处理
@@ -140,7 +168,7 @@ fun main(args: Array<String>) {
             }
             // 默认常驻；--once 才「启动、体检后退出」
             val effectiveServe = serveMillis ?: if (once) null else 0L
-            loadPluginsFromCli(dir, cache, effectiveServe, httpPort)
+            loadPluginsFromCli(dir, cache, effectiveServe, http)
             return
         }
     }
@@ -149,7 +177,7 @@ fun main(args: Array<String>) {
     if (hasEmbeddedPluginBundle()) {
         val options = parseRunOptions(args)
         val effectiveServe = options.serveMillis ?: if (options.once) null else 0L
-        runEmbeddedPlugins(effectiveServe, options.httpPort)
+        runEmbeddedPlugins(effectiveServe, options.http)
         return
     }
 
@@ -158,7 +186,7 @@ fun main(args: Array<String>) {
     if (args.isNotEmpty()) {
         println(
             "用法：keel-host [--plugins <插件目录> | --inspect <.keel 路径>]\n" +
-                "      [--once] [--http=<端口>] [--serve-ms=<毫秒>]"
+                "      [--once] [--http=<端口>|off | --no-http] [--serve-ms=<毫秒>]"
         )
     }
 }
@@ -180,29 +208,27 @@ private fun cacheDirArgument(args: Array<String>): String? {
 private class RunOptions(
     val once: Boolean,
     val serveMillis: Long?,
-    val httpPort: Int?,
+    val http: HttpOption,
 )
 
 /**
- * 解析 `--once` / `--serve` / `--serve-ms=` / `--http=`。
+ * 解析 `--once` / `--serve` / `--serve-ms=` / `--http=` / `--no-http`。
  *
  * @throws IllegalStateException 出现无法识别的参数或取值非法
  */
 private fun parseRunOptions(args: Array<String>): RunOptions {
     var once = false
     var serveMillis: Long? = null
-    var httpPort: Int? = null
+    var http: HttpOption = HttpOption.Unspecified
     args.forEach { arg ->
+        val httpOption = parseHttpOption(arg)
         when {
+            httpOption != null -> http = httpOption
             arg == "--once" -> once = true
             arg == "--serve" -> serveMillis = 0L
             arg.startsWith("--serve-ms=") ->
                 serveMillis = arg.substringAfter('=').toLongOrNull()
                     ?: error("--serve-ms 需要毫秒数：$arg")
-
-            arg.startsWith("--http=") ->
-                httpPort = arg.substringAfter('=').toIntOrNull()
-                    ?: error("--http 需要端口号：$arg")
 
             arg == "--console" || arg == "--no-console" -> {
                 // 控制台开关由 prepareConsole 处理
@@ -211,5 +237,5 @@ private fun parseRunOptions(args: Array<String>): RunOptions {
             else -> error("无法识别的参数：$arg")
         }
     }
-    return RunOptions(once, serveMillis, httpPort)
+    return RunOptions(once, serveMillis, http)
 }

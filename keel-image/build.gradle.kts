@@ -19,10 +19,17 @@ kotlin {
     mingwX64()
     linuxX64()
     linuxArm64()
+    // JVM 调试回路：JDK ImageIO + webp-imageio（JNI 绑定 libwebp，读 / 写都支持）
+    jvm()
 
     sourceSets {
         all {
             languageSettings.optIn("kotlinx.cinterop.ExperimentalForeignApi")
+        }
+        // WebP 走 JNI（自带各平台原生库，首次使用时解压到临时目录再 System.load）；
+        // 纯 Java 的 ImageIO 插件只能读，缩略图编码需要写，所以选 JNI 版
+        getByName("jvmMain").dependencies {
+            implementation(libs.webp.imageio)
         }
         // cinterop 的结构体在 commonMain 的契约里会被降级成不透明类型，
         // 因此 native 侧实现放在目标源集；同一份 actual 通过 srcDir 被三个目标共享。

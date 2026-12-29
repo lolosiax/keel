@@ -15,5 +15,6 @@ package moe.lolosia.keel.api.annotation
 @PublicApi
 @Singleton
 @Target(AnnotationTarget.CLASS)
-@Retention(AnnotationRetention.BINARY)
+// RUNTIME：JVM 调试回路需要运行时发现插件类；Native 的 KSP 仍在编译期读取
+@Retention(AnnotationRetention.RUNTIME)
 annotation class KeelPluginMain

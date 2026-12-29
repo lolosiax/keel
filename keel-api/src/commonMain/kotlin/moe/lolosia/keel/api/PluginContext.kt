@@ -113,6 +113,11 @@ interface PluginContext {
     val routes: Routes
 
     /**
+     * 本插件的 UI 能力：向 Host 登记页面、注册 UI API 分发器。
+     */
+    val ui: moe.lolosia.keel.api.ui.UiRegistry
+
+    /**
      * 本插件的只读文件挂载表。
      *
      * 与 [routes] 一样只在 `onLoad` / `onEnable` 阶段注册；Host 负责 Range、ETag、

@@ -20,14 +20,12 @@ import platform.posix.rmdir
 import platform.posix.utime
 
 /**
- * 图片服务的最小文件工具。
- *
- * 只覆盖内容寻址需要的动作；不引通用 IO 抽象，也不碰 Host 的工作目录。
+ * Native 侧的文件工具实现：POSIX `FILE*` / `dirent`，不碰 Host 的工作目录。
  */
 @OptIn(ExperimentalForeignApi::class)
-internal object ImageFs {
+internal actual object ImageFs {
 
-    fun exists(path: String): Boolean {
+    actual fun exists(path: String): Boolean {
         val file = fopen(path, "rb")
         if (file != null) {
             fclose(file)
@@ -39,7 +37,7 @@ internal object ImageFs {
         return true
     }
 
-    fun readBytes(path: String): ByteArray? {
+    actual fun readBytes(path: String): ByteArray? {
         val file = fopen(path, "rb") ?: return null
         try {
             val chunks = mutableListOf<ByteArray>()
@@ -65,7 +63,7 @@ internal object ImageFs {
         }
     }
 
-    fun writeBytes(path: String, bytes: ByteArray) {
+    actual fun writeBytes(path: String, bytes: ByteArray) {
         val file = fopen(path, "wb") ?: throw IllegalStateException("cannot write $path")
         try {
             writeFully(file, bytes, path)
@@ -75,7 +73,7 @@ internal object ImageFs {
     }
 
     /** 追加写入；用于流式 ingest 边收边落盘。 */
-    fun appendBytes(path: String, bytes: ByteArray) {
+    actual fun appendBytes(path: String, bytes: ByteArray) {
         if (bytes.isEmpty()) return
         val file = fopen(path, "ab") ?: throw IllegalStateException("cannot write $path")
         try {
@@ -93,13 +91,13 @@ internal object ImageFs {
         check(written.toInt() == bytes.size) { "short write: $path" }
     }
 
-    fun move(from: String, to: String): Boolean {
+    actual fun move(from: String, to: String): Boolean {
         remove(to)
         return rename(from, to) == 0
     }
 
     /** 先写临时文件再替换，避免读到半个文件。 */
-    fun writeAtomic(path: String, bytes: ByteArray) {
+    actual fun writeAtomic(path: String, bytes: ByteArray) {
         val tmp = "$path.tmp"
         writeBytes(tmp, bytes)
         remove(path)
@@ -109,15 +107,15 @@ internal object ImageFs {
         }
     }
 
-    fun delete(path: String): Boolean = remove(path) == 0
+    actual fun delete(path: String): Boolean = remove(path) == 0
 
-    fun deleteTree(path: String) {
+    actual fun deleteTree(path: String) {
         if (!exists(path)) return
         listNames(path).orEmpty().forEach { deleteTree("$path/$it") }
         rmdir(path)
     }
 
-    fun fileSize(path: String): Long {
+    actual fun fileSize(path: String): Long {
         val file = fopen(path, "rb") ?: return 0L
         try {
             if (!seekEnd(file)) return 0L
@@ -128,10 +126,13 @@ internal object ImageFs {
     }
 
     /** 把访问时间 / 修改时间刷新到现在；缩略图 LRU 用它记录命中。 */
-    fun touch(path: String): Boolean = utime(path, null) == 0
+    actual fun touch(path: String): Boolean = utime(path, null) == 0
+
+    /** 最后修改时间（毫秒）；文件不存在返回 0。 */
+    actual fun modifiedMillis(path: String): Long = fileModifiedMillis(path)
 
     /** 读取 `[offset, offset + length)`；越界或文件不存在返回 null。 */
-    fun readRange(path: String, offset: Long, length: Long): ByteArray? {
+    actual fun readRange(path: String, offset: Long, length: Long): ByteArray? {
         if (offset < 0L || length < 0L || length > Int.MAX_VALUE.toLong()) return null
         val file = fopen(path, "rb") ?: return null
         try {
@@ -148,7 +149,7 @@ internal object ImageFs {
         }
     }
 
-    fun listNames(dir: String): List<String>? {
+    actual fun listNames(dir: String): List<String>? {
         val handle = opendir(dir) ?: return null
         val result = mutableListOf<String>()
         try {
@@ -164,7 +165,7 @@ internal object ImageFs {
         return result
     }
 
-    fun mkdirs(path: String) {
+    actual fun mkdirs(path: String) {
         if (path.isEmpty()) return
         val parent = path.substringBeforeLast('/', "")
         if (parent.isNotEmpty()) mkdirs(parent)

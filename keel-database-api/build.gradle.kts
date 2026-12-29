@@ -14,6 +14,8 @@ val dbIncludeDir = file("src/nativeCpp")
 val cinteropDef = file("src/nativeInterop/cinterop/keeldatabase.def")
 
 kotlin {
+    // 仅用于 JVM 调试回路：JDBC 实现与 common SPI 共用同一套门面
+    jvm()
     mingwX64 {
         compilations.getByName("main").cinterops.create("keeldatabase") {
             defFile = cinteropDef
@@ -40,6 +42,14 @@ kotlin {
         nativeMain.dependencies {
             // 读取 Host 下发的能力指针（PluginCapabilities），并复用 keel-api 的运行时类型
             api("moe.lolosia.keel:keel-api:${libs.versions.keel.get()}")
+        }
+        // 门面类型（Database / DbValue / Row）与原生目标无关，统一放 commonMain
+        commonMain.dependencies {
+            api("moe.lolosia.keel:keel-api:${libs.versions.keel.get()}")
+        }
+        jvmMain.dependencies {
+            // Host 注入的 JDBC 提供者放在 parent-first 的 abi-jvm 包里
+            implementation("moe.lolosia.keel:keel-abi-jvm:${libs.versions.keel.get()}")
         }
         // 函数指针表的解引用放在目标源集：KMP 的元数据编译会把 commonized cinterop 结构体
         // 降级成不透明类型（字段全丢），所以 nativeMain 只保留 expect 声明。

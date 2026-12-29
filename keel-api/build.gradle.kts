@@ -69,6 +69,8 @@ val abiIncludeDir = file("../keel-abi/src/nativeCpp")
 val abiDef = file("src/nativeInterop/cinterop/keelabi.def")
 
 kotlin {
+    // 仅用于本地调试回路（见 doc/jvm-debug-runtime-design.md），不进入 Native 发布真源
+    jvm()
     mingwX64 {
         compilations.getByName("main").cinterops.create("keelabi") {
             defFile = abiDef
@@ -100,6 +102,10 @@ kotlin {
             // 提供者侧 dispatcher / 注册由 KSP 写到构建目录
             kotlin.srcDir(layout.buildDirectory.dir("generated/keel/provider"))
         }
+        jvmMain.dependencies {
+            // Host ↔ 插件的唯一跨 ClassLoader ABI（parent-first）
+            implementation("moe.lolosia.keel:keel-abi-jvm:${libs.versions.keel.get()}")
+        }
         commonMain.dependencies {
             api(libs.kotlinx.coroutines.core)
             api(libs.kotlinx.serialization.core)
@@ -109,6 +115,8 @@ kotlin {
             api(libs.kotlinx.serialization.json)
             // ctx.classpath / server.classpath 的类型来自独立 classpath 库
             api("moe.lolosia.keel:keel-classpath:${libs.versions.keel.get()}")
+            // UI 页面描述 / RPC 协议与 handler 类型（wasmJs 与 Native 共用）
+            api("moe.lolosia.keel:keel-ui:${libs.versions.keel.get()}")
         }
     }
 }

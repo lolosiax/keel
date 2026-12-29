@@ -255,16 +255,14 @@ fun observeRecords(startId: Long): Flow<Pair<Long, LogRecord>> = flow {
         while (true) {                                  // 第一轮：把历史追平
             val page = fetch(cursor, raw = true)         // callHost(LOG_FETCH)
             page.records.forEach { emit(it.id to it) }
-            cursor = page.nextId - 1
-            if (page.nextId <= sub.cursor) break
+            cursor = page.records.lastOrNull()?.id ?: break
         }
         while (true) {                                  // 之后：等唤醒再拉
             sub.awaitWake()                             // Channel<Unit>(CONFLATED).receive()
             while (true) {
                 val page = fetch(cursor, raw = true)
                 page.records.forEach { emit(it.id to it) }
-                cursor = page.nextId - 1
-                if (page.nextId <= cursor + 1) break
+                cursor = page.records.lastOrNull()?.id ?: break
             }
         }
     } finally {

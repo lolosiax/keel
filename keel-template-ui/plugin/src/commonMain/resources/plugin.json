@@ -1,0 +1,16 @@
+{
+  "id": "template-ui",
+  "name": "Template UI",
+  "logTag": "TemplateUI",
+  "color": "#4FC3F7",
+  "version": "0.1.0",
+  "abiVersion": 1,
+  "entry": "keel_plugin_worker_main",
+  "lib": {
+    "mingwX64": "lib/mingwX64/plugin.dll"
+  },
+  "resources": "resources/",
+  "requires": [],
+  "authors": ["lolosia"],
+  "description": "keel-ui 公共功能配置测试模板"
+}
